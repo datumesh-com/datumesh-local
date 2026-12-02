@@ -37,12 +37,17 @@
 //!   read by production's `/x/interval`, `fetch_range`) whose interval requests get 429 past the patience
 //!   fails with `E_RATE_LIMITED` naming the host, never `E_INPUT_UNAVAILABLE` "status 429", never
 //!   `E_FORMULA_ABSENT`; one whose interval request gets 429 twice and then succeeds answers the value;
+//! * (f) the MCP tool `interval` (`Resolver::interval`, its own `/x/interval` read): every request 429 is a
+//!   refusal naming `E_RATE_LIMITED`, the host and the last Retry-After, after the test patience; 429 twice
+//!   and then answered returns the members;
 //! * define then calc: `datumesh define` and at once `datumesh calc` of the function just defined, 20 rounds
 //!   with no sleep, then 20 calcs of it in a tight loop; every run answers (a guard).
 
 mod common;
 #[path = "support/prod_mesh.rs"]
 mod prod_mesh;
+#[path = "support/tools.rs"]
+mod tools;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -53,7 +58,8 @@ use std::time::{Duration, Instant};
 use common::*;
 use datumesh_core::json::{self, Value};
 use prod_mesh::{
-    bank_value_on_or_before, fresh_home, objects_with, ProdMesh, TREASURY_LICENCE, TREASURY_REGISTER_HASH,
+    agent_refusal, bank_value_on_or_before, fresh_home, objects_with, ProdMesh, TREASURY_LICENCE,
+    TREASURY_REGISTER_HASH,
 };
 
 /// The name of the test-only patience setting (see the module documentation).
@@ -434,6 +440,57 @@ fn a_range_read_rate_limited_twice_then_answered_gets_the_value() {
     let got = parse(&out);
     assert_eq!(s(&got, "kind"), "calculation", "{out}");
     assert_eq!(s(&got, "value"), bank_value_on_or_before("2026-11-05"), "{out}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// (f): the MCP tool `interval`
+// ---------------------------------------------------------------------------------------------
+
+/// The ten-year par yield over 2026-11-16..2026-11-24: six members on the fake production mesh.
+const INTERVAL_ARGS: &str =
+    r#"{"function":"treasury/par_yield","keys":{"tenor":"10Y"},"from":"2026-11-16","to":"2026-11-24"}"#;
+
+fn mcp_server(origin: &str) -> (TempDir, datumesh_local::mcp::McpServer) {
+    let dir = fresh_home(&[("datumesh.com", origin)]);
+    let r = datumesh_local::Resolver::open(datumesh_local::Config::in_dir(dir.path()).unwrap()).unwrap();
+    (dir, datumesh_local::mcp::McpServer::new(Arc::new(r)))
+}
+
+#[test]
+fn the_interval_tool_refuses_with_e_rate_limited_when_the_mesh_stays_rate_limited() {
+    short_patience();
+    let prod = ProdMesh::start(true);
+    let gate = Gate::start(&prod.origin, None, is_interval);
+    let (_dir, srv) = mcp_server(&gate.origin);
+    let started = Instant::now();
+    let v = tools::tool(&srv, "interval", INTERVAL_ARGS);
+    let took = started.elapsed();
+    let text = agent_refusal(&v);
+    assert!(gate.refused() >= 1, "the interval was asked through the gate: {text}");
+    assert!(text.contains("E_RATE_LIMITED"), "the refusal names E_RATE_LIMITED: {text}");
+    // (Outside the function's own name, which the request path has.)
+    assert!(text.replace("datumesh.com/relay/", "").contains("datumesh.com"), "the refusal names the host: {text}");
+    assert!(text.to_lowercase().contains("retry after"), "the refusal names the last Retry-After: {text}");
+    assert!(gate.refused() >= 2, "more than one attempt: {} refused", gate.refused());
+    assert!(
+        took >= Duration::from_millis(PATIENCE_MS),
+        "the read waited until the patience ({PATIENCE_VAR}={PATIENCE_MS}) had passed: {took:?}"
+    );
+    assert!(took < Duration::from_secs(30), "{PATIENCE_VAR} shortens the 60 s patience: {took:?}");
+}
+
+#[test]
+fn the_interval_tool_rate_limited_twice_then_answered_returns_the_members() {
+    short_patience();
+    let prod = ProdMesh::start(true);
+    let gate = Gate::start(&prod.origin, Some(2), is_interval);
+    let (_dir, srv) = mcp_server(&gate.origin);
+    let v = tools::tool(&srv, "interval", INTERVAL_ARGS);
+    assert!(!tools::is_error(&v), "{}", tools::everything(&v));
+    assert_eq!(gate.refused(), 2, "the interval was refused twice first");
+    assert!(gate.forwarded_picked() >= 1, "then it was read");
+    let sc = tools::structured(&v);
+    assert_eq!(tools::arr(sc, "members").len(), 6, "{}", tools::jcs(sc));
 }
 
 // ---------------------------------------------------------------------------------------------
