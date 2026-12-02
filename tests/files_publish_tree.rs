@@ -219,8 +219,14 @@ fn the_static_host_files_say_how_to_cache() {
     assert!(folder.join(".nojekyll").is_file(), ".nojekyll, so that GitHub Pages serves .well-known");
     let headers = String::from_utf8(read(&folder, "_headers")).unwrap();
     let block = |path: &str| -> String {
-        let start = headers.find(&format!("{path}\n")).unwrap_or_else(|| panic!("_headers has a rule for {path}:\n{headers}"));
-        headers[start..].lines().skip(1).take_while(|l| l.starts_with(' ') || l.starts_with('\t')).collect::<Vec<_>>().join("\n")
+        let start =
+            headers.find(&format!("{path}\n")).unwrap_or_else(|| panic!("_headers has a rule for {path}:\n{headers}"));
+        headers[start..]
+            .lines()
+            .skip(1)
+            .take_while(|l| l.starts_with(' ') || l.starts_with('\t'))
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     for immutable in ["/receipts/*", "/descriptors/*"] {
         let b = block(immutable);
@@ -269,7 +275,10 @@ fn the_key_is_made_when_absent_saved_0600_and_never_printed() {
     assert!(!err2.contains("made a key"), "{err2}");
     assert_eq!(std::fs::read_to_string(&key_file).unwrap(), text, "the key is kept");
     let r = report(&out2);
-    assert!(strings(&r, "added").is_empty() && strings(&r, "changed").is_empty(), "nothing new, nothing written: {out2}");
+    assert!(
+        strings(&r, "added").is_empty() && strings(&r, "changed").is_empty(),
+        "nothing new, nothing written: {out2}"
+    );
     assert_eq!(snapshot(&folder), before, "the folder is unchanged");
 }
 
@@ -317,7 +326,10 @@ fn the_catalogue_lists_the_functions_with_their_cell_counts() {
     let (_kd, _keys, files) = resolved(&folder);
     let text = std::fs::read(file_of(&folder, &files["catalog"])).unwrap();
     let (generated, entries) = check_catalog(&text, FILES_HOST).unwrap_or_else(|e| panic!("the catalogue: {e}"));
-    assert!(generated.as_str() >= "2026-12-01T00:00:00.000000Z", "generated is the instant it was written: {generated}");
+    assert!(
+        generated.as_str() >= "2026-12-01T00:00:00.000000Z",
+        "generated is the instant it was written: {generated}"
+    );
     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, vec![HOLIDAY, RATE, TEMP], "every function under the host, ascending by name");
     let by: BTreeMap<&str, &CatalogEntry> = entries.iter().map(|e| (e.name.as_str(), e)).collect();
@@ -331,7 +343,11 @@ fn the_catalogue_lists_the_functions_with_their_cell_counts() {
     assert_eq!(facets.as_deref(), Some(r#"{"domain":["finance"],"measure":["exchange_rate"]}"#));
     assert_eq!(by[TEMP].label.as_deref(), Some("daily temperature"));
     assert_eq!(by[TEMP].facets, None);
-    assert_eq!((by[HOLIDAY].label.as_ref(), by[HOLIDAY].description.as_ref()), (None, None), "no catalog line, no text");
+    assert_eq!(
+        (by[HOLIDAY].label.as_ref(), by[HOLIDAY].description.as_ref()),
+        (None, None),
+        "no catalog line, no text"
+    );
     // cells is a JSON integer, as 5.5 writes integers (not a string).
     let raw = json::parse(&text).unwrap();
     let Some(Value::Array(es)) = raw.get("entries") else { panic!("entries") };

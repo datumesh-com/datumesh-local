@@ -76,7 +76,8 @@ fn a_second_run_adds_versions_and_a_close_and_changes_no_immutable_file() {
             assert_eq!(sha256_hex(now), sha256_hex(bytes), "{rel}: a content-addressed file never changes");
         }
     }
-    for fixed in [".well-known/datumesh.json", ".well-known/datumesh-files.json", ".nojekyll", "_headers", "README.txt"] {
+    for fixed in [".well-known/datumesh.json", ".well-known/datumesh-files.json", ".nojekyll", "_headers", "README.txt"]
+    {
         assert_eq!(after[fixed], before[fixed], "{fixed} is unchanged");
     }
 
@@ -121,7 +122,10 @@ fn a_second_run_adds_versions_and_a_close_and_changes_no_immutable_file() {
     let old = bindings_of(&before[rel], HOLIDAY).unwrap();
     let new = bindings_of(&after[rel], HOLIDAY).unwrap();
     assert_eq!(new.len(), old.len(), "a close adds no binding");
-    assert_eq!((old[0].until.as_ref(), new[0].since.as_str(), new[0].hash.as_str()), (None, BOUND, old[0].hash.as_str()));
+    assert_eq!(
+        (old[0].until.as_ref(), new[0].since.as_str(), new[0].hash.as_str()),
+        (None, BOUND, old[0].hash.as_str())
+    );
     let until = new[0].until.clone().expect("the close: the binding gains until");
     assert!(until >= start, "the close is at the command's clock, never backdated: {until} < {start}");
     assert_eq!(check_bindings(&after[rel], HOLIDAY, &until).unwrap(), None, "unbound from its until on");

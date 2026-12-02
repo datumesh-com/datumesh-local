@@ -280,9 +280,13 @@ fn the_publish_to_folder_walkthrough_runs_as_written() {
                                 .envs(vars.iter().filter(|(k, _)| k.as_str() != "PWD"))
                                 .output()
                                 .unwrap();
-                            let (out, err) =
-                                (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-                            assert!(o.status.success(), "{PAGE}:{}: the script exits {}\n{script}\n{out}\n{err}", b.at, o.status);
+                            let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                            assert!(
+                                o.status.success(),
+                                "{PAGE}:{}: the script exits {}\n{script}\n{out}\n{err}",
+                                b.at,
+                                o.status
+                            );
                             output.push_str(&out);
                             output.push_str(&err);
                         }

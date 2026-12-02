@@ -139,7 +139,8 @@ fn cell_id_of(env: &Value) -> String {
 fn get_of_a_cell_reads_the_files_verifies_and_equals_the_mesh() {
     let w = World::new("files-read-cell");
     let m = mesh_side(&w);
-    for request in [rate_call("EUR", "USD", &day(3)), rate_call("EUR", "USD", &day(0)), rate_call("EUR", "GBP", &day(24))]
+    for request in
+        [rate_call("EUR", "USD", &day(3)), rate_call("EUR", "USD", &day(0)), rate_call("EUR", "GBP", &day(24))]
     {
         let (fenv, fhash) = get_ok_from_files(&w, &w.reader(), &request);
         let (menv, mhash) = get_ok_from_mesh(&m.home, &request);
@@ -184,7 +185,11 @@ fn get_of_a_cell_as_of_a_past_instant_takes_the_version_of_the_asof_rule() {
     let (fenv, fhash) = get_ok_from_files(&w, &w.reader(), &request);
     let want = w.picked(&cell_id_of(&fenv), Some("2026-10-04T00:00:00.000000Z"));
     assert_eq!(want.picked.as_deref(), Some(fhash.as_str()));
-    assert_eq!(st(fenv.get("receipt").unwrap(), "tx"), first_tx(&day(1)), "the first version, not the one at {GBP2_TX}");
+    assert_eq!(
+        st(fenv.get("receipt").unwrap(), "tx"),
+        first_tx(&day(1)),
+        "the first version, not the one at {GBP2_TX}"
+    );
 }
 
 /// The members of a slice answer: (call, value, receipt hash) of each.
@@ -210,7 +215,8 @@ fn get_of_a_slice_reads_the_members_file_and_equals_the_mesh() {
         assert_eq!(mcode, 0, "{merr}");
         assert_eq!(files, slice_members(&mout), "{request}: the mesh's members, values and receipts");
         for (call, _, hash) in &files {
-            let bytes = std::fs::read(w.receipt_file(hash)).unwrap_or_else(|_| panic!("{call}: {hash} is in the folder"));
+            let bytes =
+                std::fs::read(w.receipt_file(hash)).unwrap_or_else(|_| panic!("{call}: {hash} is in the folder"));
             assert_eq!(verify_signed(&bytes, &w.keys()).unwrap(), *hash);
         }
     }
@@ -290,17 +296,20 @@ fn a_mesh_document_failing_otherwise_is_e_mesh_doc_and_the_files_document_is_not
     w.server.clear_log();
     let (code, out, err) = get(&w.reader(), &rate_call("EUR", "USD", &day(3)));
     assert_refused_with(code, &out, &err, &["E_MESH_DOC"]);
-    assert!(!w.server.paths().iter().any(|p| p == FILES_DOC), "only a 404 turns to the files document: {:?}", w.server.paths());
+    assert!(
+        !w.server.paths().iter().any(|p| p == FILES_DOC),
+        "only a 404 turns to the files document: {:?}",
+        w.server.paths()
+    );
 }
 
 #[test]
 fn a_files_document_failing_its_checks_is_e_files_doc() {
     let w = World::new("files-read-bad-doc");
     let doc = std::fs::read_to_string(w.folder.join(".well-known/datumesh-files.json")).unwrap();
-    let other = doc.replace("\"host\":\"example.org\"", "\"host\":\"example.net\"").replace(
-        "\"host\": \"example.org\"",
-        "\"host\": \"example.net\"",
-    );
+    let other = doc
+        .replace("\"host\":\"example.org\"", "\"host\":\"example.net\"")
+        .replace("\"host\": \"example.org\"", "\"host\": \"example.net\"");
     assert_ne!(other, doc, "the document names its host");
     w.server.answer(FILES_DOC, 200, other.as_bytes());
     let (code, out, err) = get(&w.reader(), &rate_call("EUR", "USD", &day(3)));

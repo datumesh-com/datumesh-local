@@ -139,7 +139,10 @@ pub fn reader_home(dir: &Path, name: &str, origin: &str) -> PathBuf {
     let path = home.join("config.json");
     let text = std::fs::read_to_string(&path).unwrap();
     let text = text
-        .replace(r#""allowlist": ["datumesh.com", "mesh-test.datumesh.com"]"#, &format!(r#""allowlist": ["{FILES_HOST}"]"#))
+        .replace(
+            r#""allowlist": ["datumesh.com", "mesh-test.datumesh.com"]"#,
+            &format!(r#""allowlist": ["{FILES_HOST}"]"#),
+        )
         .replace(r#""peers": {}"#, &format!(r#""peers": {{"{FILES_HOST}": "{origin}"}}"#));
     assert!(text.contains(&format!(r#""peers": {{"{FILES_HOST}""#)), "peers written");
     std::fs::write(&path, text).unwrap();
@@ -258,7 +261,13 @@ pub fn first_lines() -> Vec<String> {
         let d = day(i);
         let tx = first_tx(&d);
         let v = if i % 7 == 5 || i % 7 == 6 { "true" } else { "false" };
-        lines.push(cell_line(HOLIDAY, &holiday_args(&d), &format!(r#"{{"type": "boolean", "value": "{v}"}}"#), &tx, &tx));
+        lines.push(cell_line(
+            HOLIDAY,
+            &holiday_args(&d),
+            &format!(r#"{{"type": "boolean", "value": "{v}"}}"#),
+            &tx,
+            &tx,
+        ));
     }
     let usd1 = rate_args("EUR", "USD", &day(0));
     lines.push(cell_line(RATE, &usd1, &number("1.1111"), USD1_V2, USD1_V2));
@@ -300,7 +309,12 @@ pub fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
             if p.is_dir() {
                 walk(root, &p, out);
             } else {
-                let rel = p.strip_prefix(root).unwrap().components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>();
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap()
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>();
                 out.insert(rel.join("/"), std::fs::read(&p).unwrap());
             }
         }

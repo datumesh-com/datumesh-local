@@ -576,7 +576,10 @@ pub fn pick(
     let r = json::parse(&text).or_else(|e| files_doc(e.to_string()))?;
     let cell = r.get("cell").and_then(|c| Cell::from_value(c).ok()).map(|c| c.id());
     let field = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_string);
-    if cell.as_deref() != Some(cell_id) || field("tx").as_ref() != Some(&entry.tx) || field("asof").as_ref() != Some(&entry.asof) {
+    if cell.as_deref() != Some(cell_id)
+        || field("tx").as_ref() != Some(&entry.tx)
+        || field("asof").as_ref() != Some(&entry.asof)
+    {
         return files_doc("the receipt's cell, tx and asof are the entry's");
     }
     let withdrawn = r.get("withdrawn").is_some();
