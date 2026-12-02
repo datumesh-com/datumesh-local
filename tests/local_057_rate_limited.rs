@@ -344,10 +344,7 @@ fn licence_accept_with_the_register_refused_says_so_and_still_records() {
     );
     assert!(next.to_lowercase().contains("rate limited"), "the reason is the rate limit: {next}");
     assert!(!lines.iter().any(|l| is_hash_line(l)), "no hash is printed: {all}");
-    assert!(
-        out.contains(&format!("recorded: {TREASURY_LICENCE} accepted at")),
-        "the acceptance is recorded: {all}"
-    );
+    assert!(out.contains(&format!("recorded: {TREASURY_LICENCE} accepted at")), "the acceptance is recorded: {all}");
     let rec = licence_records(&dir, TREASURY_LICENCE);
     assert_eq!(rec.len(), 1, "{rec:?}");
     assert!(
