@@ -1,5 +1,5 @@
 Copied from the Datumesh specification, branch spec-0.7.1 (not yet released), commit
-8a175cf5de4e9894a281d540b13c56c02b4b278f ("Tests: two more old pins follow spec-0.7.1"):
+0edfd281585f4d4e134a88631543436263ef20ae ("Members files in publication order, never reordered (9.10, D130)"):
 
 - vectors/{files,files-bindings,files-versions,files-members,catalog,asof-pick}/*.json, the
   matching vectors/invalid/{files-,catalog-,asof-pick-}*.json and

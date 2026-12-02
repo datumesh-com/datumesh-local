@@ -406,8 +406,9 @@ pub fn check_members_page(text: &[u8], name: &str, host: &str) -> Checked<(Strin
         if parsed.id() != cell_id {
             return files_doc(format!("{p}.cell_id: the id of the member's cell (4.4)"));
         }
-        if out.last().is_some_and(|prev| cell_id <= prev.cell_id) {
-            return files_doc(format!("{p}: strictly ascending by cell id"));
+        // Publication order, never reordered (9.10, D130 as amended 2 Dec): a cell appears once; no sort is assumed.
+        if out.iter().any(|prev: &Member| prev.cell_id == cell_id) {
+            return files_doc(format!("{p}: a cell appears once among the members"));
         }
         out.push(Member { cell_id, args: args.clone() });
     }

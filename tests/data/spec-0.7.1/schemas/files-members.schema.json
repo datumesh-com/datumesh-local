@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://datumesh.com/schemas/1/files-members.schema.json",
   "title": "Datumesh members file (one page)",
-  "description": "One page of the stored cells of a function on a host of plain files (SPEC.md 9.10, spec-0.7.1), in place of slices: as of the last write, sorted by cell id, at most 1,000 a page, exactly 1,000 on a page with next. Each cell_id is the id (4.4) of the cell {args, fn, fn_hash, ns} that name, fn_hash and args make, which the procedure checks (E_FILES_DOC). Unknown members are ignored.",
+  "description": "One page of the stored cells of a function on a host of plain files (SPEC.md 9.10, spec-0.7.1), in place of slices: as of the last write, in publication order (appended, never reordered; each cell once), at most 1,000 a page, exactly 1,000 on a page with next. Each cell_id is the id (4.4) of the cell {args, fn, fn_hash, ns} that name, fn_hash and args make, which the procedure checks (E_FILES_DOC). Unknown members are ignored.",
   "type": "object",
   "required": [
     "fn_hash",
