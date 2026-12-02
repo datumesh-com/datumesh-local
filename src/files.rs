@@ -1,0 +1,898 @@
+//! Hosts of plain files (CONTRACT-files-publishing; SPEC.md 9.10, D129 to D131): `datumesh publish --to-folder <dir>
+//! --host <domain>` writes a folder that any static web server serves at the domain, and the files reader (see
+//! [`read`]) reads a cell from such a host.
+//!
+//! The folder is the state. A run re-reads it and verifies it first (every receipt by section 10 with the folder's key
+//! document, every descriptor by its hash, every index file in its layout), derives every index file from the receipts,
+//! the bindings and the descriptors, and writes only what is new: content-addressed files once, index files only when
+//! they grow. A run that would rewrite or remove an immutable file, or grow an index file other than at its end, is
+//! refused before anything is written.
+//!
+//! The signing is `publish-stored`'s: the lines go through `datumesh_http::publish::publish_stored_with` into a store
+//! of this run alone, seeded with the folder's descriptors, bindings and key document, so the receipts and their hashes
+//! are the ones `publish` makes for the same lines, key and host.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use datumesh_core::json::{self, Value};
+use datumesh_core::{lexical, Cell, Keys};
+use datumesh_engine::Clock;
+use datumesh_store::{SqliteStore, Store};
+
+use crate::config::Config;
+use crate::key::{key_entries, local_key_document, MachineKey};
+use crate::Error;
+
+/// The protocol of the key document and the files document.
+pub(crate) const PROTO: &str = "datumesh/1";
+/// Entries a page of a versions or members file holds at most (9.10, D130).
+pub(crate) const PAGE: usize = 1000;
+/// The keys of the files document's members, each with its placeholder (9.10).
+const TEMPLATES: &[(&str, &str)] = &[
+    ("bindings", "bindings/{name}.json"),
+    ("catalog", "catalog.json"),
+    ("descriptor", "descriptors/{hash}.json"),
+    ("members", "members/{name}.json"),
+    ("receipt", "receipts/{hash}.json"),
+    ("versions", "versions/{cell_id}.json"),
+];
+
+const HEADERS: &str = "/receipts/*
+  Cache-Control: public, max-age=31536000, immutable
+/descriptors/*
+  Cache-Control: public, max-age=31536000, immutable
+/bindings/*
+  Cache-Control: public, max-age=300
+/versions/*
+  Cache-Control: public, max-age=300
+/members/*
+  Cache-Control: public, max-age=300
+/catalog.json
+  Cache-Control: public, max-age=300
+/.well-known/*
+  Cache-Control: public, max-age=300
+";
+
+const README: &str = "This folder is a host of plain files for the Datumesh mesh protocol (SPEC.md 9.10), written by
+`datumesh publish --to-folder`. Serve it as it is, at the domain named in .well-known/datumesh.json.
+
+- .well-known/datumesh.json: the key document (the public keys that signed the receipts).
+- .well-known/datumesh-files.json: where the other files are, as templates.
+- receipts/<hash>.json: a signed receipt, named by its hash. Never changes: cache it for ever.
+- descriptors/<fn_hash>.json: a function's descriptor, named by its hash. Never changes: cache it for ever.
+- bindings/<name>.json: the bindings of a function name (which function it is bound to, and since when). Grows.
+- versions/<cell_id>.json: the versions of a cell, with their receipts. Grows; a long one has pages (@2, @3, ...).
+- members/<name>.json: the stored cells of a function. Grows; a long one has pages (@2, @3, ...).
+- catalog.json: the functions under this host, with their cell counts. Changes when a function is added.
+- .nojekyll and _headers: for GitHub Pages and Netlify (the cache rules above). Keep them.
+
+Cache receipts/ and descriptors/ for ever; cache the index files (bindings/, versions/, members/, catalog.json) only
+briefly, since new versions are added to them.
+";
+
+/// A binding of a function name (SPEC 9.10): its function hash, `since`, and `until` when it was closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub(crate) fn_hash: String,
+    pub(crate) since: String,
+    pub(crate) until: Option<String>,
+}
+
+/// The binding open at `at` (9.10): the last whose `since` is at or before it, unless its `until` is at or before it.
+pub(crate) fn binding_at<'a>(list: &'a [Binding], at: &str) -> Option<&'a Binding> {
+    let b = list.iter().filter(|b| b.since.as_str() <= at).next_back()?;
+    match &b.until {
+        Some(u) if u.as_str() <= at => None,
+        _ => Some(b),
+    }
+}
+
+/// One receipt of a folder: its cell (as the receipt writes it, and read), its instants and its hash.
+#[derive(Clone, Debug)]
+pub(crate) struct Version {
+    pub(crate) cell: Cell,
+    pub(crate) cell_json: Value,
+    pub(crate) tx: String,
+    pub(crate) asof: String,
+    pub(crate) hash: String,
+}
+
+impl Version {
+    /// The full function name (2.3) of the cell.
+    pub(crate) fn name(&self) -> String {
+        format!("{}/{}", self.cell.ns, self.cell.fn_name)
+    }
+}
+
+/// The publish lines' kinds this writer takes (the publish-stored format).
+const LINE_KINDS: &[&str] = &["function", "formula", "catalog", "cell", "close"];
+
+/// `datumesh publish --to-folder`: writes or grows the folder `folder` as a host of plain files of `host`. Returns the
+/// report (`{added, cells, changed, folder, functions, host, key, versions}`). `inputs` are publish lines.
+pub(crate) fn publish_to_folder(
+    config: &Config,
+    folder: &Path,
+    host: &str,
+    key_arg: Option<&Path>,
+    inputs: &[PathBuf],
+    err: &mut dyn Write,
+) -> Result<Value, Error> {
+    let lines = read_lines(inputs, host)?;
+    let functions = lines.iter().filter(|l| l.get("function").is_some()).count();
+    let cells: Vec<&Value> = lines.iter().filter(|l| l.get("cell").is_some()).collect();
+
+    // The key: the one given, or this host's key in the configuration (made when absent, and said so on stderr).
+    let key_path = match key_arg {
+        Some(p) => {
+            if !p.is_file() {
+                return Err(Error::Key(format!("{}: no such key file", p.display())));
+            }
+            p.to_path_buf()
+        }
+        None => config.config_dir.join("keys").join(format!("{host}.key")),
+    };
+    let fresh = key_arg.is_none() && !key_path.exists();
+    let key = MachineKey::load_or_create(&key_path)?;
+    if fresh {
+        writeln!(err, "made a key for {host}: {}; keep it secret, it is never printed", key_path.display())
+            .map_err(|e| Error::Request(e.to_string()))?;
+    }
+
+    // The folder as it is, verified first.
+    let state = FolderState::read(folder, host, &key)?;
+    let now = datumesh_engine::SystemClock.now();
+    // The publish clock: the earliest start the lines give (as the mesh's own seeds publish with a clock of their
+    // history, tests/common), so that a folder can carry a binding bound in the past; no start is refused as earlier
+    // than the clock. The instants this run writes (a close, the catalogue's `generated`) are `now`.
+    let earliest = lines
+        .iter()
+        .filter_map(|l| l.get("bound").and_then(Value::as_str))
+        .min()
+        .map(str::to_string)
+        .unwrap_or_else(|| now.clone());
+    let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FixedClock(earliest));
+
+    // A store of this run, seeded with the folder's descriptors, bindings and key document.
+    let tmp = config.data_dir.join(format!("files-publish-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).map_err(|e| Error::Request(format!("{}: {e}", tmp.display())))?;
+    let result = publish_in(&tmp, config, folder, host, &key, &state, &lines, &cells, functions, clock, &now);
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (writes, mut report) = result?;
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
+    for (rel, bytes, existed) in writes {
+        let path = folder.join(&rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::Request(format!("{}: {e}", parent.display())))?;
+        }
+        std::fs::write(&path, &bytes).map_err(|e| Error::Request(format!("{}: {e}", path.display())))?;
+        if existed {
+            changed.push(rel);
+        } else {
+            added.push(rel);
+        }
+    }
+    added.sort();
+    changed.sort();
+    let strs = |v: Vec<String>| Value::Array(v.into_iter().map(Value::String).collect());
+    report.push(("added".into(), strs(added)));
+    report.push(("changed".into(), strs(changed)));
+    report.push(("folder".into(), Value::String(folder.to_string_lossy().into_owned())));
+    report.push(("host".into(), Value::String(host.into())));
+    report.push(("key".into(), Value::String(key_path.to_string_lossy().into_owned())));
+    report.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Value::Object(report))
+}
+
+/// The lines of the inputs, each checked to be a publish line under `host`.
+fn read_lines(inputs: &[PathBuf], host: &str) -> Result<Vec<Value>, Error> {
+    let mut out = Vec::new();
+    for path in inputs {
+        let text = std::fs::read_to_string(path).map_err(|e| Error::Request(format!("{}: {e}", path.display())))?;
+        for (i, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let at = format!("{}:{}", path.display(), i + 1);
+            let v = json::parse(line.as_bytes()).map_err(|e| Error::Request(format!("{at}: {e}")))?;
+            check_line(&v, host).map_err(|why| Error::Request(format!("{at}: {why}")))?;
+            out.push(v);
+        }
+    }
+    Ok(out)
+}
+
+/// A publish line: one of the kinds, and every name in it a full name under `host`.
+fn check_line(v: &Value, host: &str) -> Result<(), String> {
+    let Value::Object(members) = v else { return Err("not an object".into()) };
+    let kinds: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).filter(|k| LINE_KINDS.contains(k)).collect();
+    if kinds.is_empty() {
+        return Err("not a publish line (function, formula, catalog, cell or close)".into());
+    }
+    let under = |name: &str| -> Result<(), String> {
+        if name.contains('/') && crate::fetch::host_of(name) == host {
+            Ok(())
+        } else {
+            Err(format!("{name}: a full name under {host}"))
+        }
+    };
+    for k in ["function", "formula", "catalog", "close"] {
+        if let Some(n) = v.get(k) {
+            under(n.as_str().ok_or_else(|| format!("{k}: a name"))?)?;
+        }
+    }
+    if let Some(c) = v.get("cell") {
+        let fn_name = c.get("fn").and_then(Value::as_str).ok_or("cell.fn: a name")?;
+        under(fn_name)?;
+    }
+    Ok(())
+}
+
+/// The clock of one run: every instant it writes is this one.
+struct FixedClock(String);
+
+impl Clock for FixedClock {
+    fn now(&self) -> String {
+        self.0.clone()
+    }
+}
+
+/// The folder as it is, verified (9.10: receipts by section 10, descriptors by their hash, index files in layout).
+pub(crate) struct FolderState {
+    /// Every file of the folder, by its path with `/`.
+    pub(crate) files: BTreeMap<String, Vec<u8>>,
+    /// The folder's key document (when there is one) and its keys.
+    pub(crate) keydoc: Option<Vec<u8>>,
+    pub(crate) keys: Keys,
+    /// Every receipt, by hash.
+    pub(crate) receipts: BTreeMap<String, Version>,
+    /// Every descriptor, by its `fn_hash`.
+    pub(crate) descriptors: BTreeMap<String, Vec<u8>>,
+    /// The bindings file of each name.
+    pub(crate) bindings: BTreeMap<String, Vec<Binding>>,
+}
+
+impl FolderState {
+    fn read(folder: &Path, host: &str, key: &MachineKey) -> Result<FolderState, Error> {
+        let files = snapshot(folder)?;
+        let keydoc = files.get(".well-known/datumesh.json").cloned();
+        let keys = match &keydoc {
+            Some(doc) => {
+                let entries = key_entries(doc);
+                if !entries.iter().any(|e| e.get("id").and_then(Value::as_str) == Some(key.key_id())) {
+                    return Err(Error::Request(format!(
+                        "{}: the folder's key document does not hold this key; a rotation is not supported, so the folder cannot be published with another key",
+                        folder.display()
+                    )));
+                }
+                datumesh_core::key_document_from_response(host, 200, Some(doc))
+                    .map_err(|e| Error::Request(format!("{}: the folder's key document: {e}", folder.display())))?;
+                let mut keys = Keys::new();
+                keys.insert_response(host, 200, Some(doc));
+                keys
+            }
+            None => {
+                if files.keys().any(|k| k.starts_with("receipts/")) {
+                    return Err(Error::Request(format!("{}: receipts but no key document", folder.display())));
+                }
+                Keys::new()
+            }
+        };
+        let mut receipts = BTreeMap::new();
+        let mut descriptors = BTreeMap::new();
+        let mut bindings = BTreeMap::new();
+        for (rel, bytes) in &files {
+            if let Some(hash) = rel.strip_prefix("receipts/").and_then(|r| r.strip_suffix(".json")) {
+                let v = verify_receipt(bytes, &keys).map_err(|why| Error::Request(format!("{rel}: {why}")))?;
+                if v.hash != hash {
+                    return Err(Error::Request(format!("{rel}: holds the receipt {}, not this name", v.hash)));
+                }
+                receipts.insert(hash.to_string(), v);
+            } else if let Some(h) = rel.strip_prefix("descriptors/").and_then(|r| r.strip_suffix(".json")) {
+                let got = datumesh_core::function_hash(bytes).map_err(|e| Error::Request(format!("{rel}: {e}")))?;
+                if got != h {
+                    return Err(Error::Request(format!("{rel}: a descriptor whose hash is {got}")));
+                }
+                descriptors.insert(h.to_string(), bytes.clone());
+            } else if let Some(name) = rel.strip_prefix("bindings/").and_then(|r| r.strip_suffix(".json")) {
+                let list = parse_bindings(bytes, name).map_err(|why| Error::Request(format!("{rel}: {why}")))?;
+                bindings.insert(name.to_string(), list);
+            }
+        }
+        for v in receipts.values() {
+            if !descriptors.contains_key(&v.cell.fn_hash) {
+                return Err(Error::Request(format!("{}: its descriptor is not in the folder", v.name())));
+            }
+        }
+        Ok(FolderState { files, keydoc, keys, receipts, descriptors, bindings })
+    }
+}
+
+/// A receipt verified by section 10 with `keys` alone, read as a [`Version`].
+pub(crate) fn verify_receipt(bytes: &[u8], keys: &Keys) -> Result<Version, String> {
+    let v = datumesh_core::verify(bytes, keys, None, None);
+    let hash = match (v.ok, v.hash) {
+        (true, Some(h)) => h,
+        _ => return Err(format!("{}: {}", v.code.map(|c| c.as_str()).unwrap_or("E_SIGNATURE"), v.detail)),
+    };
+    let r = json::parse(bytes).map_err(|e| e.to_string())?;
+    let cell_json = r.get("cell").ok_or("no cell")?.clone();
+    let cell = Cell::from_value(&cell_json).map_err(|e| e.to_string())?;
+    let field = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_string).ok_or(format!("no {k}"));
+    Ok(Version { cell, cell_json, tx: field("tx")?, asof: field("asof")?, hash })
+}
+
+/// Every file under `dir`, by its path with `/` (dotfiles included); none when there is no folder.
+pub(crate) fn snapshot(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, Error> {
+    fn walk(root: &Path, at: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> Result<(), Error> {
+        let entries = std::fs::read_dir(at).map_err(|e| Error::Request(format!("{}: {e}", at.display())))?;
+        for e in entries {
+            let p = e.map_err(|e| Error::Request(e.to_string()))?.path();
+            if p.is_dir() {
+                walk(root, &p, out)?;
+            } else {
+                let rel = p
+                    .strip_prefix(root)
+                    .map_err(|e| Error::Request(e.to_string()))?
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let bytes = std::fs::read(&p).map_err(|e| Error::Request(format!("{}: {e}", p.display())))?;
+                out.insert(rel, bytes);
+            }
+        }
+        Ok(())
+    }
+    let mut out = BTreeMap::new();
+    if dir.exists() {
+        if !dir.is_dir() {
+            return Err(Error::Request(format!("{}: not a folder", dir.display())));
+        }
+        walk(dir, dir, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// A bindings file of `name` (9.10): its bindings, strictly ascending, each closed one before the next begins.
+pub(crate) fn parse_bindings(text: &[u8], name: &str) -> Result<Vec<Binding>, String> {
+    let doc = json::parse(text).map_err(|e| e.to_string())?;
+    if doc.get("name").and_then(Value::as_str) != Some(name) {
+        return Err("a bindings file names its function".into());
+    }
+    let Some(Value::Array(entries)) = doc.get("bindings") else { return Err("bindings is an array".into()) };
+    let mut out: Vec<Binding> = Vec::new();
+    for e in entries {
+        let fn_hash = e.get("fn_hash").and_then(Value::as_str).ok_or("a binding with a fn_hash")?.to_string();
+        let since = instant(e.get("since"))?;
+        let until = match e.get("until") {
+            None => None,
+            Some(u) => Some(instant(Some(u))?),
+        };
+        if until.as_ref().is_some_and(|u| *u <= since) {
+            return Err("a binding's until is later than its since".into());
+        }
+        if let Some(prev) = out.last() {
+            if since <= prev.since {
+                return Err("bindings are strictly ascending by since".into());
+            }
+            if prev.until.as_ref().is_some_and(|u| since < *u) {
+                return Err("a binding begins before the close of the one before".into());
+            }
+        }
+        out.push(Binding { fn_hash, since, until });
+    }
+    Ok(out)
+}
+
+fn instant(v: Option<&Value>) -> Result<String, String> {
+    match v.and_then(Value::as_str) {
+        Some(s) if lexical::check_instant(s, "$").is_ok() => Ok(s.to_string()),
+        _ => Err("an instant".into()),
+    }
+}
+
+/// Publishes the lines into a store of this run and derives the folder's new state. Returns the files to write (path,
+/// bytes, whether it existed) and the report's counts.
+#[allow(clippy::too_many_arguments)]
+fn publish_in(
+    tmp: &Path,
+    config: &Config,
+    folder: &Path,
+    host: &str,
+    key: &MachineKey,
+    state: &FolderState,
+    lines: &[Value],
+    cells: &[&Value],
+    functions: usize,
+    clock: Arc<dyn Clock + Send + Sync>,
+    now: &str,
+) -> Result<(Vec<(String, Vec<u8>, bool)>, Vec<(String, Value)>), Error> {
+    let _ = (config, folder);
+    let store_path = tmp.join("store.sqlite");
+    let sqlite = SqliteStore::open(&store_path).map_err(|e| Error::Store(format!("{}: {e}", store_path.display())))?;
+    datumesh_store::migrate::sqlite::apply(&sqlite).map_err(|e| Error::Store(e.to_string()))?;
+    let store: Arc<dyn Store + Send + Sync> = Arc::new(sqlite);
+    let keydoc = match &state.keydoc {
+        Some(d) => d.clone(),
+        None => local_key_document(host, &[key.entry()])?,
+    };
+    let se = |e: &dyn std::fmt::Display| Error::Store(e.to_string());
+    store.put_namespace(host, &keydoc, now).map_err(|e| se(&e))?;
+    for bytes in state.descriptors.values() {
+        store.put_descriptor(bytes).map_err(|e| se(&e))?;
+    }
+    for (name, list) in &state.bindings {
+        if let Some(open) = list.last().filter(|b| b.until.is_none()) {
+            store.bind_name(name, &open.fn_hash, &open.since).map_err(|e| se(&e))?;
+        }
+    }
+
+    // The lines, through publish-stored with this run's key and clock.
+    let input = tmp.join("lines.jsonl");
+    let text: String = lines.iter().map(|l| format!("{}\n", String::from_utf8_lossy(&l.to_jcs()))).collect();
+    std::fs::write(&input, text).map_err(|e| Error::Request(format!("{}: {e}", input.display())))?;
+    let opts = datumesh_http::publish::PublishOptions { clock, backfill: None };
+    datumesh_http::publish::publish_stored_with(&*store, key.signing_key(), host, &[host.to_string()], &input, &opts)
+        .map_err(|e| Error::Request(e.to_string()))?;
+
+    // Bindings: the folder's, then what this run bound and closed.
+    let mut bindings = state.bindings.clone();
+    let mut touched: BTreeSet<String> = BTreeSet::new();
+    for l in lines.iter().filter(|l| l.get("function").is_some()) {
+        touched.insert(l.get("function").and_then(Value::as_str).unwrap_or_default().to_string());
+    }
+    for name in touched {
+        let stored = store.resolve_binding(&name, "9999-12-31T23:59:59.999999Z").map_err(|e| se(&e))?;
+        let Some(b) = stored else { return Err(Error::Request(format!("{name}: not bound after publishing it"))) };
+        let list = bindings.entry(name.clone()).or_default();
+        match list.last() {
+            Some(last) if last.fn_hash == b.fn_hash && last.since == b.tx => {}
+            Some(last) => {
+                let after = last.until.clone().unwrap_or_else(|| last.since.clone());
+                if b.tx <= after || (last.until.is_none() && b.tx <= last.since) {
+                    return Err(Error::Request(format!("{name}: a binding that does not extend the folder's")));
+                }
+                list.push(Binding { fn_hash: b.fn_hash, since: b.tx, until: None });
+            }
+            None => list.push(Binding { fn_hash: b.fn_hash, since: b.tx, until: None }),
+        }
+    }
+    for l in lines.iter().filter_map(|l| l.get("close").and_then(Value::as_str)) {
+        let list = bindings.entry(l.to_string()).or_default();
+        match list.last_mut() {
+            Some(last) if last.until.is_none() => {
+                if now <= last.since.as_str() {
+                    return Err(Error::Request(format!("{l}: a close before its binding")));
+                }
+                last.until = Some(now.to_string());
+            }
+            _ => return Err(Error::Request(format!("{l}: not bound, so it cannot be closed"))),
+        }
+    }
+
+    // A bindings file only grows: each binding on disk is still there, and the last may gain its until.
+    for (name, old) in &state.bindings {
+        let new = bindings.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        let same_upto = |a: &Binding, b: &Binding| a.fn_hash == b.fn_hash && a.since == b.since;
+        let grows = new.len() >= old.len()
+            && old.iter().zip(new).enumerate().all(|(i, (o, n))| {
+                if i + 1 < old.len() {
+                    o == n
+                } else {
+                    same_upto(o, n) && (o.until == n.until || o.until.is_none())
+                }
+            });
+        if !grows {
+            return Err(Error::Request(format!("{name}: its bindings file would be rewritten, not grown")));
+        }
+    }
+    // Receipts of this run: each cell line's version, bound at its tx, verified with the key document this run writes.
+    let mut seed_keys = Keys::new();
+    seed_keys.insert_response(host, 200, Some(&keydoc));
+    let mut receipts = state.receipts.clone();
+    let mut new_hashes: BTreeSet<String> = BTreeSet::new();
+    for c in cells {
+        let cell = c.get("cell").ok_or_else(|| Error::Request("a cell line".into()))?;
+        let fn_name = cell.get("fn").and_then(Value::as_str).unwrap_or_default();
+        let tx = c.get("tx").and_then(Value::as_str).unwrap_or_default();
+        let fn_hash = store
+            .resolve_name(fn_name, tx)
+            .map_err(|e| se(&e))?
+            .ok_or_else(|| Error::Request(format!("{fn_name}: not bound at {tx}")))?;
+        let (ns, f) = fn_name.rsplit_once('/').unwrap_or(("", fn_name));
+        let args = cell.get("args").cloned().unwrap_or(Value::Object(Vec::new()));
+        let id_cell = Cell::from_value(&Value::Object(vec![
+            ("args".into(), args),
+            ("fn".into(), Value::String(f.into())),
+            ("fn_hash".into(), Value::String(fn_hash.clone())),
+            ("ns".into(), Value::String(ns.into())),
+        ]))
+        .map_err(|e| Error::Request(format!("{fn_name}: {e}")))?;
+        let v = store
+            .version_asof(&id_cell.id(), tx)
+            .map_err(|e| se(&e))?
+            .ok_or_else(|| Error::Request(format!("{fn_name} at {tx}: no version was stored")))?;
+        if v.tx != tx {
+            return Err(Error::Request(format!("{fn_name} at {tx}: the version stored has another tx")));
+        }
+        let bytes = store
+            .receipt(&v.receipt_hash)
+            .map(|b| b.to_vec())
+            .ok_or_else(|| Error::Request("a receipt was not stored".into()))?;
+        let ver = verify_receipt(&bytes, &seed_keys).map_err(|e| Error::Request(format!("{fn_name}: {e}")))?;
+        if ver.hash != v.receipt_hash {
+            return Err(Error::Request(format!("{fn_name} at {tx}: the receipt stored has another hash")));
+        }
+        if json::parse(&bytes).ok().and_then(|r| r.get("value").and_then(|x| x.get("type")).cloned())
+            == Some(Value::String("blob".into()))
+        {
+            return Err(Error::Request(format!("{fn_name}: a blob value is not published to a folder yet")));
+        }
+        let open = binding_at(bindings.get(&format!("{ns}/{f}")).map(Vec::as_slice).unwrap_or(&[]), tx);
+        if open.map(|b| b.fn_hash.as_str()) != Some(fn_hash.as_str()) {
+            return Err(Error::Request(format!("{fn_name}: not bound as of {tx}")));
+        }
+        if !receipts.contains_key(&ver.hash) {
+            new_hashes.insert(ver.hash.clone());
+            receipts.insert(ver.hash.clone(), ver.clone());
+        }
+    }
+    let mut new_receipts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for h in &new_hashes {
+        let bytes = store.receipt(h).map(|b| b.to_vec()).ok_or_else(|| Error::Request("a receipt was not stored".into()))?;
+        new_receipts.insert(h.clone(), bytes);
+    }
+
+    // Descriptors of every bound function: the folder's, and the ones this run bound.
+    let mut descriptors: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for list in bindings.values() {
+        for b in list {
+            if !state.descriptors.contains_key(&b.fn_hash) && !descriptors.contains_key(&b.fn_hash) {
+                let d = store
+                    .descriptor(&b.fn_hash)
+                    .map(|d| d.to_vec())
+                    .ok_or_else(|| Error::Request(format!("{}: no descriptor", b.fn_hash)))?;
+                descriptors.insert(b.fn_hash.clone(), d);
+            }
+        }
+    }
+
+    // What the folder must look like, derived: versions, members, catalogue. Every change is checked to grow.
+    let mut writes: Vec<(String, Vec<u8>, bool)> = Vec::new();
+    let existing = |rel: &str| state.files.get(rel);
+    let push = |rel: String, bytes: Vec<u8>, writes: &mut Vec<(String, Vec<u8>, bool)>| {
+        let old = existing(&rel);
+        if old.map(Vec::as_slice) != Some(bytes.as_slice()) {
+            writes.push((rel, bytes, old.is_some()));
+        }
+    };
+    for (h, bytes) in &new_receipts {
+        push(format!("receipts/{h}.json"), bytes.clone(), &mut writes);
+    }
+    for (h, bytes) in &descriptors {
+        push(format!("descriptors/{h}.json"), bytes.clone(), &mut writes);
+    }
+    let mut by_cell: BTreeMap<String, Vec<&Version>> = BTreeMap::new();
+    for v in receipts.values() {
+        by_cell.entry(v.cell.id()).or_default().push(v);
+    }
+    for (id, versions) in &mut by_cell {
+        versions.sort_by(|a, b| (a.tx.as_str(), a.hash.as_str()).cmp(&(b.tx.as_str(), b.hash.as_str())));
+        let entries: Vec<(String, String, String)> =
+            versions.iter().map(|v| (v.tx.clone(), v.asof.clone(), v.hash.clone())).collect();
+        let old = old_versions(&state.files, id, host)?;
+        if old.len() > entries.len() || old.iter().zip(&entries).any(|(o, n)| o != n) {
+            return Err(Error::Request(format!("{id}: the versions file would be rewritten, not grown")));
+        }
+        let cell = versions[0].cell_json.clone();
+        for (k, chunk) in entries.chunks(PAGE).enumerate() {
+            let next = (k + 1 < entries.len().div_ceil(PAGE)).then(|| page_url(host, &format!("versions/{id}"), k + 2));
+            let page = versions_page(&cell, chunk, next.as_deref());
+            push(page_path(&format!("versions/{id}"), k + 1), page, &mut writes);
+        }
+    }
+    // Members: the stored cells of each function, at the function's current fn_hash.
+    let mut catalog_entries: Vec<(String, usize)> = Vec::new();
+    for (name, list) in &bindings {
+        let Some(current) = list.last() else { continue };
+        let mut members: BTreeMap<String, Value> = BTreeMap::new();
+        for v in receipts.values().filter(|v| v.name() == *name && v.cell.fn_hash == current.fn_hash) {
+            members.entry(v.cell.id()).or_insert_with(|| v.cell_json.get("args").cloned().unwrap_or(Value::Null));
+        }
+        let ordered: Vec<(String, Value)> = members.into_iter().collect();
+        let old = old_members(&state.files, name, host)?;
+        check_members_grow(&old, &ordered, name)?;
+        for (k, chunk) in ordered.chunks(PAGE).enumerate() {
+            let next = (k + 1 < ordered.len().div_ceil(PAGE)).then(|| page_url(host, &format!("members/{name}"), k + 2));
+            let page = members_page(name, &current.fn_hash, chunk, next.as_deref());
+            push(page_path(&format!("members/{name}"), k + 1), page, &mut writes);
+        }
+        catalog_entries.push((name.clone(), ordered.len()));
+        let bfile = format!("bindings/{name}.json");
+        push(bfile, bindings_file(name, list), &mut writes);
+    }
+    let catalog = catalog_file(host, &catalog_entries, &state.files, now, &lines_catalog(lines))?;
+    if let Some(bytes) = catalog {
+        push("catalog.json".into(), bytes, &mut writes);
+    }
+    // The fixed files: written once; a file of another content is never overwritten.
+    let fixed = fixed_files(host, &keydoc)?;
+    for (rel, bytes) in fixed {
+        match state.files.get(&rel) {
+            None => writes.push((rel, bytes, false)),
+            Some(old) if *old == bytes => {}
+            Some(_) if rel == ".well-known/datumesh.json" => {}
+            Some(_) => {
+                return Err(Error::Request(format!("{rel}: exists with other content; it is not overwritten")));
+            }
+        }
+    }
+    let report = vec![
+        ("cells".to_string(), Value::String(cells.len().to_string())),
+        ("functions".to_string(), Value::String(functions.to_string())),
+        ("versions".to_string(), Value::String(new_hashes.len().to_string())),
+    ];
+    Ok((writes, report))
+}
+
+/// The catalogue lines of the input: name to (label, description, facets).
+fn lines_catalog(lines: &[Value]) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    for l in lines {
+        if let Some(name) = l.get("catalog").and_then(Value::as_str) {
+            out.insert(name.to_string(), l.clone());
+        }
+    }
+    out
+}
+
+/// The catalogue of the folder with this run's functions (9.10): its bytes when its entries changed, `None` when not.
+fn catalog_file(
+    host: &str,
+    counts: &[(String, usize)],
+    files: &BTreeMap<String, Vec<u8>>,
+    now: &str,
+    catalog_lines: &BTreeMap<String, Value>,
+) -> Result<Option<Vec<u8>>, Error> {
+    let old = match files.get("catalog.json") {
+        Some(bytes) => json::parse(bytes).ok(),
+        None => None,
+    };
+    let old_entries: BTreeMap<String, Value> = match old.as_ref().and_then(|v| v.get("entries")) {
+        Some(Value::Array(es)) => es
+            .iter()
+            .filter_map(|e| e.get("name").and_then(Value::as_str).map(|n| (n.to_string(), e.clone())))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+    let mut entries: Vec<Value> = Vec::new();
+    for (name, cells) in counts {
+        let line = catalog_lines.get(name);
+        let prev = old_entries.get(name);
+        let pick = |k: &str| -> Option<Value> {
+            line.and_then(|l| l.get(k)).or_else(|| prev.and_then(|p| p.get(k))).cloned()
+        };
+        let mut m = vec![
+            ("cells".to_string(), json::parse(cells.to_string().as_bytes()).unwrap_or(Value::Null)),
+            ("kind".to_string(), Value::String("function".into())),
+            ("name".to_string(), Value::String(name.clone())),
+            ("publisher".to_string(), Value::String(host.into())),
+        ];
+        for k in ["label", "description", "facets"] {
+            if let Some(v) = pick(k) {
+                m.push((k.to_string(), v));
+            }
+        }
+        entries.push(Value::Object(m));
+    }
+    let same = old_entries.len() == entries.len()
+        && entries.iter().all(|e| {
+            let name = e.get("name").and_then(Value::as_str).unwrap_or_default();
+            old_entries.get(name).map(|o| o.to_jcs()) == Some(e.to_jcs())
+        });
+    if same && old.is_some() {
+        return Ok(None);
+    }
+    let doc = Value::Object(vec![
+        ("entries".into(), Value::Array(entries)),
+        ("generated".into(), Value::String(now.into())),
+        ("host".into(), Value::String(host.into())),
+        ("proto".into(), Value::String(PROTO.into())),
+    ]);
+    Ok(Some(doc.to_jcs()))
+}
+
+/// The fixed files of a host: the key document, the files document, `.nojekyll`, `_headers` and `README.txt`.
+fn fixed_files(host: &str, keydoc: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let mut out = Vec::new();
+    let origin = format!("https://{host}");
+    let files = Value::Object(
+        TEMPLATES
+            .iter()
+            .map(|(k, path)| (k.to_string(), Value::String(format!("{origin}/{path}"))))
+            .collect(),
+    );
+    let doc = Value::Object(vec![
+        ("files".into(), files),
+        ("host".into(), Value::String(host.into())),
+        ("proto".into(), Value::String(PROTO.into())),
+    ]);
+    out.push((".well-known/datumesh.json".to_string(), keydoc.to_vec()));
+    out.push((".well-known/datumesh-files.json".to_string(), doc.to_jcs()));
+    out.push((".nojekyll".to_string(), Vec::new()));
+    out.push(("_headers".to_string(), HEADERS.as_bytes().to_vec()));
+    out.push(("README.txt".to_string(), README.as_bytes().to_vec()));
+    Ok(out)
+}
+
+/// The entries of a cell's versions file as they are on disk (all its pages), `(tx, asof, receipt)`.
+fn old_versions(files: &BTreeMap<String, Vec<u8>>, id: &str, host: &str) -> Result<Vec<(String, String, String)>, Error> {
+    let mut out = Vec::new();
+    let mut k = 1;
+    loop {
+        let rel = page_path(&format!("versions/{id}"), k);
+        let Some(bytes) = files.get(&rel) else { break };
+        let (entries, next) = parse_versions(bytes, id, host).map_err(|e| Error::Request(format!("{rel}: {e}")))?;
+        out.extend(entries);
+        if next.is_none() {
+            break;
+        }
+        k += 1;
+    }
+    Ok(out)
+}
+
+/// The members of a function as they are on disk (all its pages), `(cell id, args)`.
+fn old_members(files: &BTreeMap<String, Vec<u8>>, name: &str, host: &str) -> Result<Vec<(String, Value)>, Error> {
+    let mut out = Vec::new();
+    let mut k = 1;
+    loop {
+        let rel = page_path(&format!("members/{name}"), k);
+        let Some(bytes) = files.get(&rel) else { break };
+        let (entries, next) = parse_members(bytes, name, host).map_err(|e| Error::Request(format!("{rel}: {e}")))?;
+        out.extend(entries);
+        if next.is_none() {
+            break;
+        }
+        k += 1;
+    }
+    Ok(out)
+}
+
+/// A members file grows: every member on disk is still there, and a full page on disk is still the same page.
+fn check_members_grow(old: &[(String, Value)], new: &[(String, Value)], name: &str) -> Result<(), Error> {
+    let new_ids: BTreeMap<&str, &Value> = new.iter().map(|(id, a)| (id.as_str(), a)).collect();
+    for (id, _) in old {
+        if !new_ids.contains_key(id.as_str()) {
+            return Err(Error::Request(format!("{name}: a member on the folder is not a stored cell now")));
+        }
+    }
+    let old_ids: BTreeSet<&str> = old.iter().map(|(id, _)| id.as_str()).collect();
+    let mut inserted_before_full = false;
+    let full_pages = old.len() / PAGE;
+    for (i, (id, _)) in new.iter().enumerate() {
+        if !old_ids.contains(id.as_str()) && i < full_pages * PAGE {
+            inserted_before_full = true;
+        }
+    }
+    if inserted_before_full {
+        return Err(Error::Request(format!(
+            "{name}: a new cell would sort into a full members page, which a folder never changes (D130); not supported yet"
+        )));
+    }
+    Ok(())
+}
+
+/// A bindings file's bytes.
+fn bindings_file(name: &str, list: &[Binding]) -> Vec<u8> {
+    let entries: Vec<Value> = list
+        .iter()
+        .map(|b| {
+            let mut m = vec![
+                ("fn_hash".to_string(), Value::String(b.fn_hash.clone())),
+                ("since".to_string(), Value::String(b.since.clone())),
+            ];
+            if let Some(u) = &b.until {
+                m.push(("until".to_string(), Value::String(u.clone())));
+            }
+            Value::Object(m)
+        })
+        .collect();
+    Value::Object(vec![("bindings".into(), Value::Array(entries)), ("name".into(), Value::String(name.into()))]).to_jcs()
+}
+
+/// A versions page of a cell.
+fn versions_page(cell: &Value, entries: &[(String, String, String)], next: Option<&str>) -> Vec<u8> {
+    let vs: Vec<Value> = entries
+        .iter()
+        .map(|(tx, asof, r)| {
+            Value::Object(vec![
+                ("asof".into(), Value::String(asof.clone())),
+                ("receipt".into(), Value::String(r.clone())),
+                ("tx".into(), Value::String(tx.clone())),
+            ])
+        })
+        .collect();
+    let mut m = vec![("cell".to_string(), cell.clone()), ("versions".to_string(), Value::Array(vs))];
+    if let Some(n) = next {
+        m.push(("next".into(), Value::String(n.into())));
+    }
+    Value::Object(m).to_jcs()
+}
+
+/// A members page of a function.
+fn members_page(name: &str, fn_hash: &str, members: &[(String, Value)], next: Option<&str>) -> Vec<u8> {
+    let ms: Vec<Value> = members
+        .iter()
+        .map(|(id, args)| Value::Object(vec![("args".into(), args.clone()), ("cell_id".into(), Value::String(id.clone()))]))
+        .collect();
+    let mut m = vec![
+        ("fn_hash".to_string(), Value::String(fn_hash.into())),
+        ("members".to_string(), Value::Array(ms)),
+        ("name".to_string(), Value::String(name.into())),
+    ];
+    if let Some(n) = next {
+        m.push(("next".into(), Value::String(n.into())));
+    }
+    Value::Object(m).to_jcs()
+}
+
+/// The path of page `k` of an index: `<base>.json` for the first, `<base>@<k>.json` after it.
+pub(crate) fn page_path(base: &str, k: usize) -> String {
+    if k == 1 {
+        format!("{base}.json")
+    } else {
+        format!("{base}@{k}.json")
+    }
+}
+
+/// The URL of page `k` on the host.
+fn page_url(host: &str, base: &str, k: usize) -> String {
+    format!("https://{host}/{}", page_path(base, k))
+}
+
+/// A versions page: its entries and its `next`.
+pub(crate) fn parse_versions(text: &[u8], id: &str, host: &str) -> Result<(Vec<(String, String, String)>, Option<String>), String> {
+    let doc = json::parse(text).map_err(|e| e.to_string())?;
+    let cell = doc.get("cell").ok_or("a cell")?;
+    if Cell::from_value(cell).map_err(|e| e.to_string())?.id() != id {
+        return Err("the cell is not the one asked".into());
+    }
+    let Some(Value::Array(vs)) = doc.get("versions") else { return Err("versions is an array".into()) };
+    let mut out = Vec::new();
+    for v in vs {
+        let g = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string).ok_or(format!("a version's {k}"));
+        out.push((g("tx")?, g("asof")?, g("receipt")?));
+    }
+    let next = doc.get("next").and_then(Value::as_str).map(str::to_string);
+    if next.is_some() && out.len() != PAGE {
+        return Err("a page with next holds 1,000 entries".into());
+    }
+    let _ = host;
+    Ok((out, next))
+}
+
+/// A members page: its entries (cell id and arguments) and its `next`.
+pub(crate) fn parse_members(text: &[u8], name: &str, host: &str) -> Result<(Vec<(String, Value)>, Option<String>), String> {
+    let doc = json::parse(text).map_err(|e| e.to_string())?;
+    if doc.get("name").and_then(Value::as_str) != Some(name) {
+        return Err("a members file names its function".into());
+    }
+    let Some(Value::Array(ms)) = doc.get("members") else { return Err("members is an array".into()) };
+    let mut out = Vec::new();
+    for m in ms {
+        let id = m.get("cell_id").and_then(Value::as_str).ok_or("a member's cell_id")?.to_string();
+        let args = m.get("args").cloned().ok_or("a member's args")?;
+        out.push((id, args));
+    }
+    let next = doc.get("next").and_then(Value::as_str).map(str::to_string);
+    if next.is_some() && out.len() != PAGE {
+        return Err("a page with next holds 1,000 entries".into());
+    }
+    let _ = host;
+    Ok((out, next))
+}

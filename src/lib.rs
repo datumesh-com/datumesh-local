@@ -98,6 +98,8 @@ pub mod config;
 #[cfg(feature = "resolver")]
 mod fetch;
 #[cfg(feature = "resolver")]
+mod files;
+#[cfg(feature = "resolver")]
 pub mod gate;
 #[cfg(feature = "resolver")]
 pub mod index;

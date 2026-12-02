@@ -104,6 +104,37 @@ fn allowlist_span(text: &str) -> Option<(usize, usize)> {
     Some((open, close + 1))
 }
 
+/// `datumesh publish --to-folder <dir> --host <domain> [--key <file>] <file.jsonl>...` (CONTRACT-files-publishing
+/// F2): the folder of plain files of the host, written or grown (see `files`). The report is one JSON line.
+fn publish_to_folder_command(
+    config: &Config,
+    rest: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32, Failure> {
+    let a = Args::parse(rest, &["--to-folder", "--host", "--key"], &[])?;
+    let (Some(folder), Some(host)) = (a.value("--to-folder"), a.value("--host")) else {
+        return Err(Failure::Usage("publish --to-folder: a folder and --host <domain>".into()));
+    };
+    if !valid_domain(host) {
+        return Err(Failure::Usage(format!("publish --to-folder: --host {host} is not a domain")));
+    }
+    if a.positional.is_empty() {
+        return Err(Failure::Usage("publish --to-folder: one or more publish files".into()));
+    }
+    let inputs: Vec<PathBuf> = a.positional.iter().map(PathBuf::from).collect();
+    let report = crate::files::publish_to_folder(
+        config,
+        std::path::Path::new(folder),
+        host,
+        a.value("--key").map(std::path::Path::new),
+        &inputs,
+        err,
+    )?;
+    jline(out, report)?;
+    Ok(0)
+}
+
 /// `datumesh allow add|list|remove <domain>` (datumesh-local 0.5.2, item 30): the allowlist in the
 /// configuration file. Only the array's text changes, so every comment line is kept.
 fn allow_command(config: &Config, rest: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
@@ -337,6 +368,9 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
     }
     if cmd == "allow" {
         return allow_command(&config, rest, out);
+    }
+    if cmd == "publish" && rest.iter().any(|a| a == "--to-folder") {
+        return publish_to_folder_command(&config, rest, out, err);
     }
     let r = Resolver::open(config)?;
     match cmd.as_str() {
