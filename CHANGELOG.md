@@ -14,6 +14,12 @@ The walkthrough is `docs/publish-to-folder.md`.
 - **A second run adds to the folder.** The folder is read and every receipt checked first. A run adds only what is new:
   index files grow, and a content-addressed file is never changed. A run that would rewrite a file, or use another key, is
   refused before anything is written. A run with nothing new writes nothing.
+- **A slice or calc as of an earlier instant after a read of the latest is no longer short.** A held slice answered an
+  as-of read from the store only, and the store keeps no older version once a later one is held (datumesh-store's
+  `NotLater`), so a member whose version was current at the instant was dropped. Such a member's version as of the instant
+  is now fetched and verified, and a calc's inputs are read as of the request's instant. A cell read as of an instant
+  is marked in the local index, and a read of the latest fetches it again, so an older stored version is not taken for
+  the latest. No change to datumesh-store. (Found by the files-publishing tests, which also cover the mesh path.)
 - **The reader.** A name under a host with no mesh document but a files document is read through the files: `get` of a cell,
   of a cell as of an instant, of a slice, and `calc` over its cells. Every receipt is verified with the host's key document
   before it is used, and the answer says it was read from the files, as published.
