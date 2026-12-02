@@ -27,7 +27,9 @@ pub fn datumesh_local::acceptance::AcceptedLicence::fmt(&self, &mut core::fmt::F
 impl core::marker::StructuralPartialEq for datumesh_local::acceptance::AcceptedLicence
 #[non_exhaustive] pub struct datumesh_local::acceptance::RegisteredDataset
 pub datumesh_local::acceptance::RegisteredDataset::clauses: core::option::Option<alloc::string::String>
+pub datumesh_local::acceptance::RegisteredDataset::clauses_note: core::option::Option<alloc::string::String>
 pub datumesh_local::acceptance::RegisteredDataset::code: alloc::string::String
+pub datumesh_local::acceptance::RegisteredDataset::hash_note: core::option::Option<alloc::string::String>
 pub datumesh_local::acceptance::RegisteredDataset::licence_hash: core::option::Option<alloc::string::String>
 pub datumesh_local::acceptance::RegisteredDataset::source: alloc::string::String
 impl core::clone::Clone for datumesh_local::acceptance::RegisteredDataset

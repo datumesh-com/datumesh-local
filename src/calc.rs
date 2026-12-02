@@ -24,7 +24,7 @@ use datumesh_core::{lexical, Arg, Cell, CellRef, Manifest, Receipt, Slice, Type}
 use datumesh_formula::definition::{define_function, Callees as FormulaCallees, Definition};
 use datumesh_formula::{Ast, Code, DefineError, Env, Node, ReadArg, Signature};
 
-use crate::fetch::host_of;
+use crate::fetch::{self, host_of};
 use crate::gate::is_unrooted;
 use crate::resolver::{call_form, call_form_of, client_error, Callees};
 use crate::{Error, Reply, Resolver, Source};
@@ -89,6 +89,10 @@ fn expand_local(text: &str) -> String {
 /// The error of an evaluation that did not answer a value: its code (the envelope's `error` or
 /// `fault`, else its outcome) and its detail.
 fn answer_failure(reply: &Reply) -> Error {
+    // A read the mesh refused for its rate limit is never an absent cell (datumesh-local 0.5.7).
+    if let Some(detail) = reply.detail.as_deref().filter(|d| fetch::refused_detail(d)) {
+        return Error::Client { code: fetch::RATE_LIMITED.into(), detail: detail.to_string() };
+    }
     let envelope = reply.envelope().unwrap_or(Value::Null);
     let code = ["error", "fault"]
         .iter()

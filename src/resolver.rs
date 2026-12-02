@@ -79,6 +79,28 @@ impl Reply {
         }
     }
 
+    /// The reply of a read refused for its rate limit (datumesh-local 0.5.7): `E_RATE_LIMITED`, with the detail
+    /// naming the host and the last Retry-After. It is never an absent cell.
+    pub(crate) fn refused_read(detail: String) -> Reply {
+        Reply {
+            status: 429,
+            body: br#"{"error":"E_RATE_LIMITED","outcome":"error"}"#.to_vec(),
+            source: Source::Local,
+            label: None,
+            detail: Some(detail),
+            canonical: None,
+        }
+    }
+
+    /// The reply of a failed read: a refused one is `E_RATE_LIMITED` ([`Reply::refused_read`]), any other its code.
+    pub(crate) fn client_failure(e: &ClientError) -> Reply {
+        if fetch::is_rate_limited(e) {
+            Reply::refused_read(e.detail.clone())
+        } else {
+            Reply::error(e.code, rejection_detail(e))
+        }
+    }
+
     pub(crate) fn error(code: ErrorCode, detail: String) -> Reply {
         let r = if code == ErrorCode::NameUnbound {
             datumesh_http::envelope::name_unbound_reply(0)
@@ -809,7 +831,7 @@ impl Resolver {
                 if let Err(why) = s.may_fetch(host) {
                     return Ok(BlobContent::Unavailable(why));
                 }
-                match s.patient(|| s.client.blob(host, sha256)) {
+                match s.patient(host, || s.client.blob(host, sha256)) {
                     Ok(b) => {
                         s.store.put_blob(&b).map_err(|e| Error::Store(e.to_string()))?;
                         b
@@ -858,7 +880,7 @@ impl Resolver {
                             return Ok(Reply::unavailable(why));
                         }
                         if e.code != ErrorCode::NameUnbound {
-                            return Ok(Reply::error(e.code, rejection_detail(&e)));
+                            return Ok(Reply::client_failure(&e));
                         }
                     }
                 }
@@ -895,7 +917,7 @@ impl Resolver {
                     Err(e) => {
                         return Ok(match network_failure(&e) {
                             Some(why) => Reply::unavailable(why),
-                            None => Reply::error(e.code, rejection_detail(&e)),
+                            None => Reply::client_failure(&e),
                         })
                     }
                 };
@@ -908,7 +930,7 @@ impl Resolver {
                         if let Err(e) = imported {
                             return Ok(match network_failure(&e) {
                                 Some(why) => Reply::unavailable(why),
-                                None => Reply::error(e.code, rejection_detail(&e)),
+                                None => Reply::client_failure(&e),
                             });
                         }
                         mesh.stored_version_added(&id);
@@ -920,7 +942,7 @@ impl Resolver {
                             if let Err(e) = s.import_withdrawal(w) {
                                 return Ok(match network_failure(&e) {
                                     Some(why) => Reply::unavailable(why),
-                                    None => Reply::error(e.code, rejection_detail(&e)),
+                                    None => Reply::client_failure(&e),
                                 });
                             }
                             mesh.stored_version_added(&id);
@@ -943,7 +965,7 @@ impl Resolver {
                         Err(e) => {
                             return Ok(match network_failure(&e) {
                                 Some(why) => Reply::unavailable(why),
-                                None => Reply::error(e.code, rejection_detail(&e)),
+                                None => Reply::client_failure(&e),
                             })
                         }
                     };
@@ -952,7 +974,7 @@ impl Resolver {
                         if let Err(e) = imported {
                             return Ok(match network_failure(&e) {
                                 Some(why) => Reply::unavailable(why),
-                                None => Reply::error(e.code, rejection_detail(&e)),
+                                None => Reply::client_failure(&e),
                             });
                         }
                     }
@@ -979,6 +1001,11 @@ impl Resolver {
         // L4 (NotAccepted): the engine refuses a computation whose restricted input licences are not all
         // accepted (engine 0.6.1, EngineError::NotAccepted). The mesh answers that as E_EVAL_UNAVAILABLE and
         // keeps no detail, so the refusal is recognised here: the same `unlicensed` answer the gate gives.
+        // A read the mesh refused for its rate limit is never an absent cell: the evaluation that read it fails with
+        // `E_RATE_LIMITED`, whatever the engine made of the missing input (datumesh-local 0.5.7).
+        if let Some(why) = ctx.rate_limited.clone() {
+            return Ok(Reply::refused_read(why));
+        }
         let engine_refusal = json::parse(&reply.body)
             .ok()
             .and_then(|v| v.get("error").and_then(Value::as_str).map(|e| e == "E_EVAL_UNAVAILABLE"))
@@ -1014,7 +1041,7 @@ impl Resolver {
         }
         if let (Some(e), Some(o)) = (ctx.remote, reply.outcome()) {
             if o == "error" {
-                return Ok(Reply::error(e.code, rejection_detail(&e)));
+                return Ok(Reply::client_failure(&e));
             }
         }
         let source = if fetched.get() || !ctx.added.is_empty() { Source::Fetched } else { Source::Local };
@@ -1049,12 +1076,21 @@ impl Resolver {
         if let Some(p) = &target.pin {
             req = req.with_pin(p).map_err(|e| Error::Request(format!("{e:?}")))?;
         }
-        let f = match s.follow_job(&mesh, || s.patient(|| s.client.cell(&mesh, target.rest(), &req))) {
+        let f = match s.follow_job(&mesh, || {
+            fetch::patient_read(&mesh, || {
+                let f = s.client.cell(&mesh, target.rest(), &req)?;
+                Ok(if f.status == 429 {
+                    fetch::Attempt::Limited(f.answer.retry_after_seconds)
+                } else {
+                    fetch::Attempt::Answered(f)
+                })
+            })
+        }) {
             Ok(f) => f,
             Err(e) => {
                 return Ok(match network_failure(&e) {
                     Some(w) => Reply::unavailable(w),
-                    None => Reply::error(e.code, rejection_detail(&e)),
+                    None => Reply::client_failure(&e),
                 })
             }
         };
@@ -1610,7 +1646,7 @@ impl Resolver {
         let mesh = self.mesh();
         let open: Vec<String> =
             t.reference.args.iter().filter(|(_, a)| matches!(a, Arg::Slice)).map(|(k, _)| k.clone()).collect();
-        let doc = s.patient(|| s.client.resolve(host)).map_err(|e| client_error(&e))?;
+        let doc = s.patient(host, || s.client.resolve(host)).map_err(|e| client_error(&e))?;
         let first = doc.url("slice", &[("cell", slice_rest)]).ok_or_else(|| Error::Client {
             code: "E_MESH_DOC".into(),
             detail: format!("{host} has no slice endpoint"),
@@ -1622,12 +1658,13 @@ impl Resolver {
         let mut after: Option<BTreeMap<String, Scalar>> = None;
         let mut seen = 0usize;
         loop {
-            let f = s.patient(|| {
+            let f = fetch::patient_read(host, || {
                 let f = s.client.slice_page(host, slice_rest, Some(&url), after.clone())?;
-                if f.status == 429 {
-                    return Err(ClientError { code: ErrorCode::InputUnavailable, detail: "status 429".into() });
-                }
-                Ok(f)
+                Ok(if f.status == 429 {
+                    fetch::Attempt::Limited(f.answer.retry_after_seconds)
+                } else {
+                    fetch::Attempt::Answered(f)
+                })
             });
             let f = f.map_err(|e| match network_failure(&e) {
                 Some(w) => Error::ForeignUnavailable(w),
@@ -1743,17 +1780,18 @@ impl Resolver {
     fn refresh_cell(&self, c: &crate::index::HeldCell) -> Result<usize, Error> {
         let s = &self.shared;
         let mesh = self.mesh();
-        let doc = s.patient(|| s.client.resolve(&c.host)).map_err(|e| client_error(&e))?;
+        let doc = s.patient(&c.host, || s.client.resolve(&c.host)).map_err(|e| client_error(&e))?;
         let local = s.store.latest(&c.cell_id).map_err(|e| Error::Store(e.to_string()))?;
         let mut added = 0;
         if doc.url("versions", &[("cell", &c.rest)]).is_some() {
-            let mut page = s.patient(|| s.client.versions(&c.host, &c.rest)).map_err(|e| client_error(&e))?;
+            let mut page = s.patient(&c.host, || s.client.versions(&c.host, &c.rest)).map_err(|e| client_error(&e))?;
             loop {
                 for v in &page.versions {
                     if local.as_ref().is_some_and(|l| l.tx.as_str() >= v.tx.as_str()) {
                         continue;
                     }
-                    let bytes = s.patient(|| s.client.receipt(&c.host, &v.receipt)).map_err(|e| client_error(&e))?;
+                    let bytes =
+                        s.patient(&c.host, || s.client.receipt(&c.host, &v.receipt)).map_err(|e| client_error(&e))?;
                     let r = Receipt::from_json(&bytes)
                         .map_err(|e| Error::Client { code: e.code().as_str().into(), detail: e.to_string() })?;
                     if s.import_receipt(&r, true, c.slice.as_deref()).map_err(|e| client_error(&e))? {
@@ -1761,7 +1799,7 @@ impl Resolver {
                     }
                 }
                 match page.next.clone() {
-                    Some(n) => page = s.patient(|| s.client.versions_at(&n)).map_err(|e| client_error(&e))?,
+                    Some(n) => page = s.patient(&c.host, || s.client.versions_at(&n)).map_err(|e| client_error(&e))?,
                     None => break,
                 }
             }
@@ -1949,7 +1987,7 @@ fn kind_of(detail: &str) -> datumesh_core::ForeignDetail {
 pub(crate) fn client_error(e: &ClientError) -> Error {
     match network_failure(e) {
         Some(w) => Error::ForeignUnavailable(w),
-        None => Error::Client { code: e.code.as_str().to_string(), detail: e.detail.clone() },
+        None => Error::Client { code: fetch::code_name(e).to_string(), detail: e.detail.clone() },
     }
 }
 

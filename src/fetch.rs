@@ -87,7 +87,90 @@ fn is_job_unknown(f: &Fetched) -> bool {
     f.status == 400 && is_job_unknown_body(&f.body)
 }
 
+/// The test-only patience setting (datumesh-local 0.5.7): a number of milliseconds, read when a read starts. Unset, or
+/// not a whole number, the patience is 60 s. Only the test suite sets it.
+pub(crate) const PATIENCE_VAR: &str = "DATUMESH_TEST_RATE_PATIENCE_MS";
+
+/// The code of a read refused for its rate limit (datumesh-local 0.5.7). Not a core error code: it is the local
+/// resolver's own, as `E_FORMULA_ABSENT` is.
+pub(crate) const RATE_LIMITED: &str = "E_RATE_LIMITED";
+
+/// The marker of a refused read's detail: `<host> refused the read: rate limited (retry after N s)`.
+const REFUSED: &str = " refused the read: rate limited (retry after ";
+
+/// The patience of a read: 60 s, or [`PATIENCE_VAR`] when it is set to a whole number of milliseconds.
+pub(crate) fn patience() -> Duration {
+    std::env::var(PATIENCE_VAR)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(Duration::from_secs(60), Duration::from_millis)
+}
+
+/// One attempt at a read: its answer, or the mesh's rate limit with its `Retry-After` (when it gave one).
+pub(crate) enum Attempt<T> {
+    Answered(T),
+    Limited(Option<u64>),
+}
+
+/// The one helper every read goes through (datumesh-local 0.5.7): a rate-limited attempt is waited out, each wait being
+/// its `Retry-After` clamped to 1..60 s (the backoff, 1 s doubling to 60 s, when there is none), until [`patience`] has
+/// passed since the first attempt. Then the read is refused: a [`ClientError`] whose detail is [`is_rate_limited`].
+pub(crate) fn patient_read<T>(
+    host: &str,
+    attempt: impl Fn() -> Result<Attempt<T>, ClientError>,
+) -> Result<T, ClientError> {
+    let start = Instant::now();
+    let patience = patience();
+    let mut backoff = 1u64;
+    loop {
+        let after = match attempt()? {
+            Attempt::Answered(v) => return Ok(v),
+            Attempt::Limited(after) => after.unwrap_or(backoff).clamp(1, 60),
+        };
+        backoff = (backoff * 2).min(60);
+        let elapsed = start.elapsed();
+        if elapsed >= patience {
+            return Err(ClientError {
+                code: ErrorCode::InputUnavailable,
+                detail: format!("{host}{REFUSED}{after} s)"),
+            });
+        }
+        std::thread::sleep(Duration::from_secs(after).min(patience - elapsed));
+    }
+}
+
+/// Whether `e` is a read refused for its rate limit (see [`patient_read`]).
+pub(crate) fn is_rate_limited(e: &ClientError) -> bool {
+    refused_detail(&e.detail)
+}
+
+/// Whether a detail (an error's or a reply's) says a read was refused for its rate limit.
+pub(crate) fn refused_detail(detail: &str) -> bool {
+    detail.contains(REFUSED)
+}
+
+/// The code of a failed read: [`RATE_LIMITED`] for a refused one, else the client's.
+pub(crate) fn code_name(e: &ClientError) -> &'static str {
+    if is_rate_limited(e) {
+        RATE_LIMITED
+    } else {
+        e.code.as_str()
+    }
+}
+
+/// Records a failed read of the evaluation in progress.
+fn note_remote(c: &mut Ctx, e: &ClientError) {
+    if is_rate_limited(e) {
+        c.rate_limited.get_or_insert(e.detail.clone());
+    }
+    c.remote.get_or_insert(e.clone());
+}
+
 pub(crate) fn network_failure(e: &ClientError) -> Option<String> {
+    // A refused read is not a network failure (it reached the mesh, which refused it).
+    if is_rate_limited(e) {
+        return None;
+    }
     // The client's own (typed) classification, where it gives one (http 0.2.1: the
     // publisher's key document): its detail starts with the kind. Its catch-all `network` is
     // refined by the text where that names the failure: http 0.2.2 calls the Windows
@@ -177,6 +260,9 @@ pub(crate) struct Ctx {
     pub(crate) unavailable: Option<String>,
     /// Another mesh answered a fetch with a failure.
     pub(crate) remote: Option<ClientError>,
+    /// A read of the evaluation was refused for its rate limit ([`is_rate_limited`]): the detail. Such a read is
+    /// never an absent cell (datumesh-local 0.5.7).
+    pub(crate) rate_limited: Option<String>,
     /// Cells whose versions were imported.
     pub(crate) added: Vec<String>,
     /// The restricted licences of the inputs the evaluation read (L4: the engine's acceptance rule
@@ -236,7 +322,7 @@ impl Stop {
                 r
             }
             Stop::Unavailable(why) => crate::resolver::Reply::unavailable(why),
-            Stop::Remote(e) => crate::resolver::Reply::error(e.code, crate::resolver::rejection_detail(&e)),
+            Stop::Remote(e) => crate::resolver::Reply::client_failure(&e),
         }
     }
 
@@ -245,7 +331,7 @@ impl Stop {
         match self {
             Stop::Limit(why) => crate::Error::Client { code: "E_SLICE_FETCH_LIMIT".into(), detail: why },
             Stop::Unavailable(why) => crate::Error::ForeignUnavailable(why),
-            Stop::Remote(e) => crate::Error::Client { code: e.code.as_str().to_string(), detail: e.detail },
+            Stop::Remote(e) => crate::Error::Client { code: code_name(&e).to_string(), detail: e.detail },
         }
     }
 }
@@ -322,34 +408,21 @@ impl Shared {
         Ok(())
     }
 
-    /// Runs a fetch, waiting out the other mesh's rate limit (429) a few times.
-    pub(crate) fn patient<T>(&self, f: impl Fn() -> Result<T, ClientError>) -> Result<T, ClientError> {
-        let mut wait = 1u64;
-        for _ in 0..6 {
-            match f() {
-                Err(e) if e.detail.contains("status 429") => {
-                    std::thread::sleep(Duration::from_secs(wait));
-                    wait = (wait * 2).min(30);
-                }
-                r => return r,
-            }
-        }
-        f()
+    /// Runs a fetch from `host` (an `Err` detail `status 429` is its rate limit), waiting it out (see [`patient_read`]).
+    pub(crate) fn patient<T>(&self, host: &str, f: impl Fn() -> Result<T, ClientError>) -> Result<T, ClientError> {
+        patient_read(host, || match f() {
+            Ok(v) => Ok(Attempt::Answered(v)),
+            Err(e) if e.detail.contains("status 429") => Ok(Attempt::Limited(None)),
+            Err(e) => Err(e),
+        })
     }
 
-    /// A cell's envelope from `host`, waiting out a `rate_limited` answer a few times.
+    /// A cell's envelope from `host`, waiting out its rate limit (see [`patient_read`]).
     fn send_cell(&self, host: &str, reference: &Reference) -> Result<Fetched, ClientError> {
-        let mut wait = 1u64;
-        for _ in 0..6 {
+        patient_read(host, || {
             let f = self.client.reference(host, reference)?;
-            if f.status != 429 {
-                return Ok(f);
-            }
-            let after = f.answer.retry_after_seconds.unwrap_or(wait).clamp(1, 60);
-            std::thread::sleep(Duration::from_secs(after));
-            wait = (wait * 2).min(30);
-        }
-        self.client.reference(host, reference)
+            Ok(if f.status == 429 { Attempt::Limited(f.answer.retry_after_seconds) } else { Attempt::Answered(f) })
+        })
     }
 
     /// A cell's envelope from `host`, following its job (CONTRACT-patch-0.6.1 4c).
@@ -438,7 +511,7 @@ impl Shared {
             // Held, and not fetched in this process: no request for it.
             return Ok(());
         }
-        self.patient(|| self.client.key_document(host, false))?;
+        self.patient(host, || self.client.key_document(host, false))?;
         let bytes = self
             .client
             .key_document_bytes(host)
@@ -458,7 +531,7 @@ impl Shared {
         if is_unrooted(host) {
             return Ok(());
         }
-        self.patient(|| self.client.publisher_key_document(host))?;
+        self.patient(host, || self.client.publisher_key_document(host))?;
         let bytes = self
             .client
             .key_document_bytes(host)
@@ -475,7 +548,7 @@ impl Shared {
         if self.store.descriptor(fn_hash).is_some() {
             return Ok(());
         }
-        let d = self.patient(|| self.client.descriptor(host, fn_hash))?;
+        let d = self.patient(host, || self.client.descriptor(host, fn_hash))?;
         self.store.put_descriptor(&d).map_err(store_err)?;
         Ok(())
     }
@@ -485,7 +558,7 @@ impl Shared {
     /// when the host binds nothing to the name.
     pub(crate) fn import_name(&self, name: &str) -> Result<bool, ClientError> {
         let host = host_of(name).to_string();
-        let Some(b) = self.patient(|| self.client.binding(&host, name, None))? else {
+        let Some(b) = self.patient(&host, || self.client.binding(&host, name, None))? else {
             return Ok(false);
         };
         self.ensure_publisher(&host)?;
@@ -572,7 +645,7 @@ impl Shared {
         if self.store.blob(sha).map_err(store_err)?.is_some() {
             return Ok(false);
         }
-        let bytes = self.patient(|| self.client.blob(host, sha))?;
+        let bytes = self.patient(host, || self.client.blob(host, sha))?;
         self.store.put_blob(&bytes).map_err(store_err)?;
         Ok(true)
     }
@@ -1046,7 +1119,8 @@ impl Shared {
             .filter(|(_, p)| matches!(p, Pattern::Open | Pattern::Range { .. }))
             .map(|(k, _)| k.clone())
             .collect();
-        let doc = self.patient(|| self.client.resolve(host)).map_err(|e| Stop::from(remote_or_unavailable(&e)))?;
+        let doc =
+            self.patient(host, || self.client.resolve(host)).map_err(|e| Stop::from(remote_or_unavailable(&e)))?;
         let first = doc.url("slice", &[("cell", rest)]).ok_or_else(|| {
             Stop::Remote(ClientError { code: ErrorCode::MeshDoc, detail: format!("{host} has no slice endpoint") })
         })?;
@@ -1054,15 +1128,11 @@ impl Shared {
         let mut after: Option<BTreeMap<String, Scalar>> = None;
         let mut out: Vec<Receipt> = Vec::new();
         while let Some(u) = url.take() {
-            let f = self
-                .patient(|| {
-                    let f = self.client.slice_page(host, rest, Some(&u), after.clone())?;
-                    if f.status == 429 {
-                        return Err(ClientError { code: ErrorCode::InputUnavailable, detail: "status 429".into() });
-                    }
-                    Ok(f)
-                })
-                .map_err(|e| Stop::from(remote_or_unavailable(&e)))?;
+            let f = patient_read(host, || {
+                let f = self.client.slice_page(host, rest, Some(&u), after.clone())?;
+                Ok(if f.status == 429 { Attempt::Limited(f.answer.retry_after_seconds) } else { Attempt::Answered(f) })
+            })
+            .map_err(|e| Stop::from(remote_or_unavailable(&e)))?;
             let Some(p) = f.answer.page.as_ref() else {
                 return Err(Stop::Remote(ClientError {
                     code: f.answer.error.unwrap_or(ErrorCode::InputUnavailable),
@@ -1119,9 +1189,7 @@ impl Through<'_> {
             Err(e) => match network_failure(&e) {
                 Some(why) => Err(unavailable(why)),
                 None => {
-                    note(|c| {
-                        c.remote.get_or_insert(e.clone());
-                    });
+                    note(|c| note_remote(c, &e));
                     Err(EvalError::InvalidInput(datumesh_core::Error::new(e.code, "$", e.detail)))
                 }
             },
@@ -1160,9 +1228,7 @@ impl Through<'_> {
             Err(e) => match network_failure(&e) {
                 Some(why) => Err(unavailable(why)),
                 None => {
-                    note(|c| {
-                        c.remote.get_or_insert(e.clone());
-                    });
+                    note(|c| note_remote(c, &e));
                     Err(EvalError::InvalidInput(datumesh_core::Error::new(e.code, "$", e.detail)))
                 }
             },
