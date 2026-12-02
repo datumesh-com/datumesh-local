@@ -160,6 +160,6 @@ fn a_client_of_spec_0_7_0_gets_e_mesh_doc_from_a_files_host() {
         datumesh_core::Retrieval::Response { status: 200, body: keys.body.as_deref() },
         datumesh_core::Retrieval::Response { status: 404, body: None },
     );
-    let e = got.err().expect("E_MESH_DOC, not a mesh");
+    let Err(e) = got else { panic!("E_MESH_DOC, not a mesh") };
     assert_eq!(e.code().as_str(), st(&v, "error"));
 }

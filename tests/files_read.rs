@@ -327,7 +327,8 @@ fn a_client_of_spec_0_7_0_gets_e_mesh_doc_from_the_folders_host_never_a_wrong_an
         datumesh_core::Retrieval::Response { status: 200, body: Some(&keydoc) },
         datumesh_core::Retrieval::Response { status: 404, body: None },
     );
-    assert_eq!(got.err().expect("no mesh").code().as_str(), "E_MESH_DOC");
+    let Err(e) = got else { panic!("no mesh") };
+    assert_eq!(e.code().as_str(), "E_MESH_DOC");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
