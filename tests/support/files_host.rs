@@ -343,10 +343,13 @@ pub fn fill(template: &str, placeholder: &str, value: &str) -> String {
 /// A static file server for one folder: `GET <path>` serves `<folder>/<path>` (the query string ignored, as a static
 /// host does), 404 otherwise. Paths asked for are logged in order; an override answers a path with a fixed status and
 /// body (a server error, say).
+/// Fixed answers by path: the status and the body.
+pub type Overrides = Arc<Mutex<BTreeMap<String, (u16, Vec<u8>)>>>;
+
 pub struct StaticServer {
     pub addr: SocketAddr,
     pub log: Arc<Mutex<Vec<String>>>,
-    pub overrides: Arc<Mutex<BTreeMap<String, (u16, Vec<u8>)>>>,
+    pub overrides: Overrides,
 }
 
 impl StaticServer {
