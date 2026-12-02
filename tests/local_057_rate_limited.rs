@@ -33,6 +33,10 @@
 //!   was rate limited; records the acceptance without a hash; exits 0;
 //! * (d) `licence accept` with the register readable prints `  licence hash <64 hex>` as before (passes on
 //!   0.5.6: a guard);
+//! * (e) a calc over a range of one series (`last_before(@boe/bank_rate(*), 2026-11-05, 30 d)`, whose range is
+//!   read by production's `/x/interval`, `fetch_range`) whose interval requests get 429 past the patience
+//!   fails with `E_RATE_LIMITED` naming the host, never `E_INPUT_UNAVAILABLE` "status 429", never
+//!   `E_FORMULA_ABSENT`; one whose interval request gets 429 twice and then succeeds answers the value;
 //! * define then calc: `datumesh define` and at once `datumesh calc` of the function just defined, 20 rounds
 //!   with no sleep, then 20 calcs of it in a tight loop; every run answers (a guard).
 
@@ -48,7 +52,9 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use datumesh_core::json::{self, Value};
-use prod_mesh::{fresh_home, objects_with, ProdMesh, TREASURY_LICENCE, TREASURY_REGISTER_HASH};
+use prod_mesh::{
+    bank_value_on_or_before, fresh_home, objects_with, ProdMesh, TREASURY_LICENCE, TREASURY_REGISTER_HASH,
+};
 
 /// The name of the test-only patience setting (see the module documentation).
 const PATIENCE_VAR: &str = "DATUMESH_TEST_RATE_PATIENCE_MS";
@@ -372,6 +378,62 @@ fn licence_accept_with_the_register_readable_prints_the_hash_as_before() {
     let rec = licence_records(&dir, TREASURY_LICENCE);
     assert_eq!(rec.len(), 1, "{rec:?}");
     assert_eq!(s(&rec[0], "register_licence_hash"), TREASURY_REGISTER_HASH);
+}
+
+// ---------------------------------------------------------------------------------------------
+// (e): a range of one series, read by `/x/interval`
+// ---------------------------------------------------------------------------------------------
+
+/// A lookup over a bounded range of Bank Rate: the fake production mesh answers the range by `/x/interval`
+/// (a ranged slice has no URI on production), the path `fetch_range` reads.
+const RANGED: &str = "last_before(@boe/bank_rate(*), 2026-11-05, 30 d)";
+
+fn is_interval(target: &str) -> bool {
+    target.starts_with("/x/interval/")
+}
+
+#[test]
+fn a_range_read_that_stays_rate_limited_fails_with_e_rate_limited() {
+    short_patience();
+    let prod = ProdMesh::start(true);
+    let gate = Gate::start(&prod.origin, None, is_interval);
+    let dir = fresh_home(&[("datumesh.com", &gate.origin)]);
+    let started = Instant::now();
+    let (code, out, err) = run(&dir, &["calc", RANGED]);
+    let took = started.elapsed();
+    let all = format!("{out}\n{err}");
+    assert!(gate.refused() >= 1, "the range was read by /x/interval through the gate: {all}");
+    assert!(!all.contains("E_FORMULA_ABSENT"), "a refused read is not an absent cell: exit {code}, {all}");
+    assert!(!all.contains("status 429"), "a 429 is not passed on as an unavailable input: exit {code}, {all}");
+    assert!(!all.contains("E_INPUT_UNAVAILABLE"), "a 429 is not E_INPUT_UNAVAILABLE: exit {code}, {all}");
+    assert!(all.contains("E_RATE_LIMITED"), "the refusal is E_RATE_LIMITED: exit {code}, {all}");
+    assert_eq!(code, 1, "exit as for other remote failures: {all}");
+    assert!(!out.contains("\"calculation\""), "no calculation is written: {out}");
+    // (Outside the function's own name, which the request path has.)
+    assert!(err.replace("datumesh.com/relay/", "").contains("datumesh.com"), "the detail names the host: {err}");
+    assert!(err.to_lowercase().contains("retry after"), "the detail names the last Retry-After: {err}");
+    // It waited out the 429s, for the test patience, not for 60 s.
+    assert!(gate.refused() >= 2, "more than one attempt: {} refused", gate.refused());
+    assert!(
+        took >= Duration::from_millis(PATIENCE_MS),
+        "the read waited until the patience ({PATIENCE_VAR}={PATIENCE_MS}) had passed: {took:?}"
+    );
+    assert!(took < Duration::from_secs(30), "{PATIENCE_VAR} shortens the 60 s patience: {took:?}");
+}
+
+#[test]
+fn a_range_read_rate_limited_twice_then_answered_gets_the_value() {
+    short_patience();
+    let prod = ProdMesh::start(true);
+    let gate = Gate::start(&prod.origin, Some(2), is_interval);
+    let dir = fresh_home(&[("datumesh.com", &gate.origin)]);
+    let (code, out, err) = run(&dir, &["calc", RANGED]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert_eq!(gate.refused(), 2, "the interval was refused twice first");
+    assert!(gate.forwarded_picked() >= 1, "then it was read");
+    let got = parse(&out);
+    assert_eq!(s(&got, "kind"), "calculation", "{out}");
+    assert_eq!(s(&got, "value"), bank_value_on_or_before("2026-11-05"), "{out}");
 }
 
 // ---------------------------------------------------------------------------------------------
