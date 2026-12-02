@@ -227,12 +227,18 @@ fn trust_of(r: &Receipt) -> &'static str {
 }
 
 /// The key of a member: its open arguments' values, in the order of `open`.
-fn key_of(m: &datumesh_store::SliceValue, open: &[String]) -> Vec<datumesh_core::Scalar> {
+fn key_of(m: &Held, open: &[String]) -> Vec<datumesh_core::Scalar> {
     open.iter().filter_map(|k| m.cell.args.get(k).and_then(Arg::scalar).cloned()).collect()
 }
 
+/// A member of a slice answer: its cell, and the receipt of its version as of the answer's instant.
+pub(crate) struct Held {
+    cell: Cell,
+    receipt: Receipt,
+}
+
 /// The key as an object: each open argument with its lexical value.
-fn key_object(m: &datumesh_store::SliceValue, open: &[String]) -> Value {
+fn key_object(m: &Held, open: &[String]) -> Value {
     Value::Object(
         open.iter()
             .filter_map(|k| m.cell.args.get(k).and_then(Arg::scalar).map(|v| (k.clone(), js(v.lexical().to_string()))))
@@ -519,31 +525,45 @@ impl Resolver {
             &cell.fn_hash,
         );
         let slice = Slice::from_value(&slice_json).map_err(|e| Error::Request(format!("slice: {e}")))?;
-        let mut values = s.store.slice_values(&slice, &asof).map_err(|e| Error::Store(e.to_string()))?;
+        // The store keeps the versions it can (a later version held refuses an older one, datumesh-store NotLater), so
+        // an as-of answer the store cannot place for every member is built from the receipts as of the instant: each
+        // member's version as of `asof`, fetched and verified as a cell read is (the mesh's answer for it).
+        let mut values = if t.asof().is_some() && self.slice_needs_fetch(&slice, &asof)? {
+            self.slice_as_of(&slice, &asof)?
+        } else {
+            let mut held = Vec::new();
+            for m in s.store.slice_values(&slice, &asof).map_err(|e| Error::Store(e.to_string()))? {
+                let bytes = s
+                    .store
+                    .receipt(&m.version.receipt_hash)
+                    .map(|b| b.into_owned())
+                    .ok_or_else(|| Error::Store(format!("the receipt {} is not held", m.version.receipt_hash)))?;
+                let receipt = Receipt::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?;
+                held.push(Held { cell: m.cell, receipt });
+            }
+            held
+        };
         let open: Vec<String> =
             cell.args.iter().filter(|(_, a)| matches!(a, Arg::Slice)).map(|(k, _)| k.clone()).collect();
         values.sort_by(|a, b| key_cmp(&key_of(a, &open), &key_of(b, &open)));
         let call = call_form_of(&cell.ns, &cell.fn_name, &cell.args, None, None);
         let count = values.len();
-        let numbers: Option<Vec<f64>> = (count > 0 && values.iter().all(|m| m.value.ty() == Type::Number))
-            .then(|| values.iter().map(|m| m.value.lexical().parse::<f64>().ok()).collect::<Option<Vec<f64>>>())
+        let numbers: Option<Vec<f64>> = (count > 0 && values.iter().all(|m| m.receipt.value().ty() == Type::Number))
+            .then(|| {
+                values.iter().map(|m| m.receipt.value().lexical().parse::<f64>().ok()).collect::<Option<Vec<f64>>>()
+            })
             .flatten();
         // A page of members (up to the page size): each with its call, value and receipt hash, not the whole receipt
         // (datumesh-local 0.5.3, A3). The total is `summary.count`.
         let start = (page - 1).saturating_mul(per_page);
         let mut members = Vec::new();
         for m in values.iter().skip(start).take(per_page) {
-            let bytes = s
-                .store
-                .receipt(&m.version.receipt_hash)
-                .map(|b| b.into_owned())
-                .ok_or_else(|| Error::Store(format!("the receipt {} is not held", m.version.receipt_hash)))?;
-            let r = Receipt::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?;
+            let r = &m.receipt;
             members.push(obj(vec![
                 ("call", js(call_form(r.cell()))),
                 ("value", r.value().to_value()),
                 ("receipt_hash", js(r.hash())),
-                ("trust", js(trust_of(&r))),
+                ("trust", js(trust_of(r))),
             ]));
         }
         let mut out = vec![("outcome", js(SLICE)), ("slice", js(&call)), ("asof", js(&asof))];
@@ -584,6 +604,53 @@ impl Resolver {
             None => Source::Local,
         };
         Ok(Some(Reply::new(200, obj(out).to_jcs(), source)))
+    }
+
+    /// Whether an as-of slice answer must be built from fetched receipts: a member of the slice has no version the store
+    /// holds as of `asof`.
+    fn slice_needs_fetch(&self, slice: &Slice, asof: &str) -> Result<bool, Error> {
+        let s = &self.shared;
+        for m in s.store.slice_values(slice, crate::fetch::END).map_err(|e| Error::Store(e.to_string()))? {
+            if s.store.version_asof(&m.cell.id(), asof).map_err(|e| Error::Store(e.to_string()))?.is_none() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The slice's members as of `asof`: for each member the store holds, its version as of `asof` (held), else that
+    /// version fetched as a cell read as of the instant. A member with no version as of then is not a member.
+    fn slice_as_of(&self, slice: &Slice, asof: &str) -> Result<Vec<Held>, Error> {
+        let s = &self.shared;
+        let mut out = Vec::new();
+        for m in s.store.slice_values(slice, crate::fetch::END).map_err(|e| Error::Store(e.to_string()))? {
+            let cell = m.cell.clone();
+            let id = cell.id();
+            let receipt = match s.store.version_asof(&id, asof).map_err(|e| Error::Store(e.to_string()))? {
+                Some(v) => {
+                    let bytes = s
+                        .store
+                        .receipt(&v.receipt_hash)
+                        .map(|b| b.into_owned())
+                        .ok_or_else(|| Error::Store(format!("the receipt {} is not held", v.receipt_hash)))?;
+                    Receipt::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?
+                }
+                None => {
+                    let host = host_of(&cell.ns).to_string();
+                    s.may_fetch(&host).map_err(Error::ForeignUnavailable)?;
+                    let mut reference =
+                        datumesh_core::Reference::new(cell.ns.clone(), cell.fn_name.clone(), cell.args.clone());
+                    reference.asof = Some(asof.to_string());
+                    let f = s.fetch_cell(&host, &reference).map_err(|e| client_error(&e))?;
+                    match f.answer.receipt {
+                        Some(r) if r.cell().id() == id => r,
+                        _ => continue,
+                    }
+                }
+            };
+            out.push(Held { cell, receipt });
+        }
+        Ok(out)
     }
 }
 

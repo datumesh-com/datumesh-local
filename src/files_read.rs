@@ -330,9 +330,7 @@ impl Shared {
         };
         let id = cell.id();
         let entries = self.files_versions(files, &id).map_err(client_err)?;
-        let Some((tx, asof, hash)) =
-            entries.iter().rfind(|(tx, asof, _)| *tx <= at && *asof <= at).cloned()
-        else {
+        let Some((tx, asof, hash)) = entries.iter().rfind(|(tx, asof, _)| *tx <= at && *asof <= at).cloned() else {
             return self.not_covered(files, req_asof, Some(&b.fn_hash), "");
         };
         // Every version of the cell the host serves is kept, as the store needs them to answer any instant (a read as of
@@ -345,7 +343,18 @@ impl Shared {
                     detail: format!("receipt {vhash}: its cell or tx is not the entry's"),
                 }));
             }
-            self.store_version(&id, vtx, &vbytes)?;
+            // The store takes a version only later than the latest it holds (NotLater); an older one is answered from
+            // the receipt as fetched, and is not stored.
+            // A read as of an instant stores the versions up to it only (the store's latest must not be a later one).
+            let within = reference.asof.is_none() || vtx.as_str() <= at.as_str();
+            let newer = within
+                && match self.store.latest(&id).map_err(store_err)? {
+                    Some(l) => l.tx.as_str() < vtx.as_str(),
+                    None => true,
+                };
+            if newer {
+                self.store_version(&id, vtx, &vbytes)?;
+            }
         }
         let (bytes, v) = self.files_receipt(files, &hash).map_err(client_err)?;
         // The cell is held (the index, as import_receipt holds it), without the namespace step of import_receipt.

@@ -269,6 +269,22 @@ pub(crate) struct PendingSlice {
 
 thread_local! {
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
+    /// The instant the evaluation in progress reads at (the request's as-of), if it has one.
+    static EVAL_AT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with `at` as the instant its input fetches read at: a request's as-of is the instant of every input it reads
+/// (5.5, 15.9), so an input is held, and fetched, as of it.
+pub(crate) fn with_eval_at<T>(at: Option<String>, f: impl FnOnce() -> T) -> T {
+    let saved = EVAL_AT.with(|c| c.replace(at));
+    let out = f();
+    EVAL_AT.with(|c| *c.borrow_mut() = saved);
+    out
+}
+
+/// The instant the evaluation in progress reads at, if it has one.
+fn eval_at() -> Option<String> {
+    EVAL_AT.with(|c| c.borrow().clone())
 }
 
 /// Runs `f` with a fresh context, returning what it noted.
@@ -306,6 +322,14 @@ pub(crate) fn cell_rest(cell: &Cell) -> String {
 impl Shared {
     pub(crate) fn now(&self) -> String {
         self.clock.now()
+    }
+
+    /// Whether the latest version of a cell is held and is the latest read: a stored latest that came from a read as of
+    /// an instant is not (see `Index::mark_as_of`).
+    pub(crate) fn latest_is_held(&self, cell_id: &str) -> Result<bool, String> {
+        let held = self.store.latest(cell_id).map_err(|e| format!("store: {e}"))?.is_some();
+        let marked = self.index.as_of_only(cell_id).map_err(|e| e.to_string())?;
+        Ok(held && !marked)
     }
 
     /// This machine's current key.
@@ -1169,12 +1193,20 @@ impl Through<'_> {
         }
         let (ns, f) = fn_name.rsplit_once('/').unwrap_or((fn_name, ""));
         let cell = Cell { ns: ns.to_string(), fn_name: f.to_string(), fn_hash: b.fn_hash.clone(), args: args.clone() };
-        let held = self.shared.store.latest(&cell.id()).map_err(|e| unavailable(format!("store: {e}")))?;
-        if held.is_some() {
+        let at = eval_at();
+        let held = match &at {
+            Some(t) => {
+                self.shared.store.version_asof(&cell.id(), t).map_err(|e| unavailable(format!("store: {e}")))?.is_some()
+            }
+            None => self.shared.latest_is_held(&cell.id()).map_err(unavailable)?,
+        };
+        if held {
             return Ok(());
         }
         self.shared.may_fetch(&host).map_err(unavailable)?;
-        let reference = Reference::new(cell.ns.clone(), cell.fn_name.clone(), cell.args.clone());
+        let mut reference = Reference::new(cell.ns.clone(), cell.fn_name.clone(), cell.args.clone());
+        let at_of_read = at.is_some();
+        reference.asof = at;
         // A files host's versions are stored by the files reader itself (no namespace step here).
         let files = self.shared.files_host(&host).ok().flatten().is_some();
         let fetched = self.shared.fetch_cell(&host, &reference).and_then(|f| {
@@ -1186,7 +1218,16 @@ impl Through<'_> {
             Ok(())
         });
         match fetched {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // A read as of an instant leaves the cell's stored latest possibly not the latest; a read of the latest
+                // makes it so.
+                let marked = if at_of_read {
+                    self.shared.index.mark_as_of(&cell.id(), &self.shared.now())
+                } else {
+                    self.shared.index.clear_as_of(&cell.id())
+                };
+                marked.map_err(|e| unavailable(e.to_string()))
+            }
             Err(e) => match network_failure(&e) {
                 Some(why) => Err(unavailable(why)),
                 None => {

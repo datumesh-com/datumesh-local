@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS objects (object_id TEXT PRIMARY KEY, encoding TEXT NO
 CREATE TABLE IF NOT EXISTS finds (mesh TEXT NOT NULL, query TEXT NOT NULL, url TEXT NOT NULL, body BLOB NOT NULL, at TEXT NOT NULL, PRIMARY KEY (mesh, query));
 CREATE TABLE IF NOT EXISTS function_tests (fn_hash TEXT NOT NULL, seq INTEGER NOT NULL, test BLOB NOT NULL, at TEXT NOT NULL, PRIMARY KEY (fn_hash, seq));
 CREATE TABLE IF NOT EXISTS catalogue (name TEXT PRIMARY KEY, label TEXT NOT NULL, description TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS as_of_only (cell_id TEXT PRIMARY KEY, at TEXT NOT NULL);
 ";
 
 /// A forwarded answer as cached.
@@ -182,6 +183,29 @@ impl Index {
                 params![cell.cell_id, cell.host, cell.rest, cell.slice, at],
             )
             .map(|_| ())
+        })
+    }
+
+    /// Marks a cell whose stored latest version came from a read as of an instant: that version may not be the cell's
+    /// latest (a later one is not held), so a read of the latest fetches it again. Cleared by a read of the latest.
+    pub fn mark_as_of(&self, cell_id: &str, at: &str) -> Result<(), Error> {
+        self.with(|c| {
+            c.execute("INSERT OR REPLACE INTO as_of_only (cell_id, at) VALUES (?1, ?2)", params![cell_id, at])
+                .map(|_| ())
+        })
+    }
+
+    /// Clears the mark of [`Index::mark_as_of`]: the cell's latest was read as the latest.
+    pub fn clear_as_of(&self, cell_id: &str) -> Result<(), Error> {
+        self.with(|c| c.execute("DELETE FROM as_of_only WHERE cell_id = ?1", params![cell_id]).map(|_| ()))
+    }
+
+    /// Whether a cell's stored latest came from a read as of an instant (see [`Index::mark_as_of`]).
+    pub fn as_of_only(&self, cell_id: &str) -> Result<bool, Error> {
+        self.with(|c| {
+            c.query_row("SELECT 1 FROM as_of_only WHERE cell_id = ?1", params![cell_id], |_| Ok(()))
+                .optional()
+                .map(|o| o.is_some())
         })
     }
 

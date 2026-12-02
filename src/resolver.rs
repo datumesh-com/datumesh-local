@@ -900,7 +900,7 @@ impl Resolver {
         if foreign && stored {
             let id = target.cell_id().to_string();
             let requested = target.pinned_reference().asof;
-            if s.store.latest(&id).map_err(|e| Error::Store(e.to_string()))?.is_none() {
+            if !s.latest_is_held(&id).map_err(Error::Store)? {
                 if let Err(why) = s.may_fetch(&host) {
                     return Ok(Reply::unavailable(why));
                 }
@@ -927,6 +927,7 @@ impl Resolver {
                                 None => crate::files_read::error_reply(&e),
                             });
                         }
+                        s.index.clear_as_of(&id)?;
                         mesh.stored_version_added(&id);
                         fetched.set(true);
                     }
@@ -986,7 +987,9 @@ impl Resolver {
         }
         // Evaluated here (or a local stored cell): foreign inputs fetched, inputs gated, and the slices a
         // read needs fetched first and kept when the evaluation answers (item 12).
-        let (reply, ctx) = match s.evaluating(|| mesh.cell(&rest, None)) {
+        let (reply, ctx) = match crate::fetch::with_eval_at(target.asof().map(str::to_string), || {
+            s.evaluating(|| mesh.cell(&rest, None))
+        }) {
             Ok(answered) => answered,
             Err(stop) => return Ok(stop.into_reply()),
         };

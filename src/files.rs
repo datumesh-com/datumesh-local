@@ -880,11 +880,7 @@ fn page_url(host: &str, base: &str, k: usize) -> String {
 }
 
 /// A versions page: its entries and its `next`.
-pub(crate) fn parse_versions(
-    text: &[u8],
-    id: &str,
-    host: &str,
-) -> Result<(VersionEntries, Option<String>), String> {
+pub(crate) fn parse_versions(text: &[u8], id: &str, host: &str) -> Result<(VersionEntries, Option<String>), String> {
     let doc = json::parse(text).map_err(|e| e.to_string())?;
     let cell = doc.get("cell").ok_or("a cell")?;
     if Cell::from_value(cell).map_err(|e| e.to_string())?.id() != id {
@@ -905,11 +901,7 @@ pub(crate) fn parse_versions(
 }
 
 /// A members page: its entries (cell id and arguments) and its `next`.
-pub(crate) fn parse_members(
-    text: &[u8],
-    name: &str,
-    host: &str,
-) -> Result<(MemberEntries, Option<String>), String> {
+pub(crate) fn parse_members(text: &[u8], name: &str, host: &str) -> Result<(MemberEntries, Option<String>), String> {
     let doc = json::parse(text).map_err(|e| e.to_string())?;
     if doc.get("name").and_then(Value::as_str) != Some(name) {
         return Err("a members file names its function".into());
