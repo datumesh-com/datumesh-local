@@ -20,10 +20,17 @@ fn agent(timeout: Duration) -> ureq::Agent {
 
 /// `GET url`: the status and the body.
 pub(crate) fn get(url: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
+    get_retry(url, timeout).map(|(status, body, _)| (status, body))
+}
+
+/// `GET url`: the status, the body, and the `Retry-After` in seconds when the answer gives one (datumesh-local 0.5.7).
+pub(crate) fn get_retry(url: &str, timeout: Duration) -> Result<(u16, Vec<u8>, Option<u64>), String> {
     let mut resp = agent(timeout).get(url).call().map_err(|e| format!("{url}: {e}"))?;
     let status = resp.status().as_u16();
+    let after =
+        resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
     let body = resp.body_mut().with_config().limit(LIMIT).read_to_vec().map_err(|e| format!("{url}: {e}"))?;
-    Ok((status, body))
+    Ok((status, body, after))
 }
 
 /// `POST url` with a JSON `body`: the status and the body.

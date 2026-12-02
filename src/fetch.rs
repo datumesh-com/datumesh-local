@@ -139,6 +139,20 @@ pub(crate) fn patient_read<T>(
     }
 }
 
+/// A range read's GET (`/x/interval`, datumesh-local 0.5.7), waited out on 429 (see [`patient_read`]): the status and
+/// body, or the network's failure inside (`Ok(Err(_))`); `Err` is a refused read.
+pub(crate) fn range_get(
+    host: &str,
+    url: &str,
+    timeout: Duration,
+) -> Result<Result<(u16, Vec<u8>), String>, ClientError> {
+    patient_read(host, || match crate::net::get_retry(url, timeout) {
+        Err(why) => Ok(Attempt::Answered(Err(why))),
+        Ok((429, _, after)) => Ok(Attempt::Limited(after)),
+        Ok((status, body, _)) => Ok(Attempt::Answered(Ok((status, body)))),
+    })
+}
+
 /// Whether `e` is a read refused for its rate limit (see [`patient_read`]).
 pub(crate) fn is_rate_limited(e: &ClientError) -> bool {
     refused_detail(&e.detail)
@@ -1083,7 +1097,10 @@ impl Shared {
         query.push(format!("from={}", pct(&from)));
         query.push(format!("to={}", pct(&to)));
         let url = reached_at(&self.config, &format!("https://{host}/x/interval/{fn_name}?{}", query.join("&")), host);
-        let (status, bytes) = crate::net::get(&url, self.config.timeout).map_err(Stop::Unavailable)?;
+        let (status, bytes) = match range_get(host, &url, self.config.timeout) {
+            Err(e) => return Err(Stop::Remote(e)),
+            Ok(answer) => answer.map_err(Stop::Unavailable)?,
+        };
         let v = json::parse(&bytes)
             .map_err(|e| Stop::Remote(ClientError { code: ErrorCode::Envelope, detail: format!("{url}: {e}") }))?;
         if status != 200 {

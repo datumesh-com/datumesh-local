@@ -73,7 +73,10 @@ impl Resolver {
         query.push(format!("from={}", pct(from)));
         query.push(format!("to={}", pct(to)));
         let url = self.peer_url(&format!("https://{mesh}/x/interval/{full}?{}", query.join("&")), &mesh);
-        let (status, bytes) = crate::net::get(&url, s.config.timeout).map_err(Error::ForeignUnavailable)?;
+        let (status, bytes) = match crate::fetch::range_get(&mesh, &url, s.config.timeout) {
+            Err(e) => return Err(client_error(&e)),
+            Ok(answer) => answer.map_err(Error::ForeignUnavailable)?,
+        };
         let v = json::parse(&bytes).map_err(|e| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() })?;
         if status != 200 {
             let code = ["error", "outcome"]
