@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.5.5 (2026-11-28)
+## 0.5.6 (Unreleased)
+
+The command's name and version come from the binary that calls the library (CONTRACT-docs-fixes-item4, "Found 1 Dec in the examples run").
+Tests first: `tests/local_056_command_info.rs`.
+
+- **`--version` names the binary's version.** The `datumesh` binary used to print datumesh-local's version, because its main was
+  the library's. `cli::main_with(CommandInfo { name, version })` and `cli::run_with` take the calling binary's name and version, and
+  `--version` (and `version`) print them. `cli::main()` and `cli::run()` are as before: they print the library's version.
+- **The MCP server reports the same version.** `McpServer::with_info` (and `serve_stdio_with_info`, `serve_http_with_info`, used by
+  the `mcp` command) puts the given name and version in `serverInfo`, both on the legacy `initialize` and in the modern `_meta`.
+  `McpServer::new` and the other entry points keep the library's.
+- **`datumesh_local::VERSION`** is the library's own version, the package version of datumesh-local.
+
 
 The agent tools (CONTRACT-patch-0.6.1 item 8a.8: NEXT-PATCH-QUEUE items 17 to 27 and the 4 KiB small profile).
 Tests first: `tests/l055_agent_tools.rs`; readings in CONTRACT-local-0.5.5.md.

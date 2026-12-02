@@ -28,6 +28,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::bundle::base64;
 use crate::calculus::{OverrideArg, SolveArg, WhatifArgs};
+use crate::cli::CommandInfo;
 use crate::resolver::{call_form, cell_uri, date_of_day, day_number, BlobContent, Got, Source, TEXT_LIMIT};
 use crate::{Error, PublicPlan, Reply, Resolver, RootPlan};
 
@@ -148,6 +149,8 @@ pub struct McpServer {
     surface: Mutex<Surface>,
     /// Each function read through get, with the dates read of it (item 17).
     series: Mutex<Vec<(String, Vec<String>)>>,
+    /// The `serverInfo` of every result: the command's name and version ([`McpServer::with_info`]).
+    server_info: Value,
 }
 
 /// The catalogue state of a server (datumesh-local 0.5.2, items 37 and 38): the summary and the
@@ -258,6 +261,12 @@ impl McpServer {
     /// A server over `resolver` giving the tool surface of `profile` (item 18): the full surface is
     /// [`McpServer::new`]'s; the small one is four tools, its instructions the held sentence after two.
     pub fn with_profile(resolver: Arc<Resolver>, profile: Profile) -> McpServer {
+        McpServer::with_info(resolver, profile, CommandInfo::library())
+    }
+
+    /// [`McpServer::with_profile`] reporting `info` as its `serverInfo` (datumesh-local 0.5.6): the
+    /// calling binary's name and version, not the library's.
+    pub fn with_info(resolver: Arc<Resolver>, profile: Profile, info: CommandInfo) -> McpServer {
         let mut tools = json_const(if profile == Profile::Small { SMALL_TOOLS } else { TOOLS });
         if profile == Profile::Full {
             // The held sentence is carried once, in the instructions (item 36); the plain-reference sentence stays.
@@ -274,6 +283,7 @@ impl McpServer {
             profile,
             surface: Mutex::new(Surface::default()),
             series: Mutex::new(Vec::new()),
+            server_info: obj(vec![("name", s(info.name)), ("version", s(info.version))]),
         };
         server.refresh();
         server
@@ -429,7 +439,7 @@ impl McpServer {
             _ => Err(Rpc::new(-32601, format!("method not found: {method}"))),
         };
         Some(match result {
-            Ok(members) => respond(&id, "result", result_object(members)),
+            Ok(members) => respond(&id, "result", self.result_object(members)),
             Err(e) => rpc_error(&id, &e),
         })
     }
@@ -443,10 +453,10 @@ impl McpServer {
         let members = vec![
             ("protocolVersion".into(), s(version)),
             ("capabilities".into(), capabilities()),
-            ("serverInfo".into(), server_info()),
+            ("serverInfo".into(), self.server_info.clone()),
             ("instructions".into(), s(self.instructions())),
         ];
-        respond(id, "result", result_object(members))
+        respond(id, "result", self.result_object(members))
     }
 
     /// `tools/call`: the tool's result, or a failure as a result with `isError`.
@@ -1513,15 +1523,13 @@ fn capabilities() -> Value {
     obj(vec![("tools", obj(vec![("listChanged", Value::Bool(true))])), ("resources", obj(vec![]))])
 }
 
-fn server_info() -> Value {
-    obj(vec![("name", s("datumesh")), ("version", s(env!("CARGO_PKG_VERSION")))])
-}
-
 /// A result: its members, with `resultType` and the server's info (on every result).
-fn result_object(mut members: Vec<(String, Value)>) -> Value {
-    members.push(("resultType".into(), s("complete")));
-    members.push(("_meta".into(), obj(vec![("io.modelcontextprotocol/serverInfo", server_info())])));
-    Value::Object(members)
+impl McpServer {
+    fn result_object(&self, mut members: Vec<(String, Value)>) -> Value {
+        members.push(("resultType".into(), s("complete")));
+        members.push(("_meta".into(), obj(vec![("io.modelcontextprotocol/serverInfo", self.server_info.clone())])));
+        Value::Object(members)
+    }
 }
 
 /// A response with `payload` (`result` or `error`) to the request `id`, as one line.
@@ -2361,9 +2369,20 @@ pub fn serve_stdio_with<R: BufRead, W: Write>(
     resolver: Arc<Resolver>,
     profile: Profile,
     input: R,
+    output: W,
+) -> Result<(), Error> {
+    serve_stdio_with_info(resolver, profile, CommandInfo::library(), input, output)
+}
+
+/// [`serve_stdio_with`] reporting `info` as the server's `serverInfo` (the `datumesh` command's).
+pub fn serve_stdio_with_info<R: BufRead, W: Write>(
+    resolver: Arc<Resolver>,
+    profile: Profile,
+    info: CommandInfo,
+    input: R,
     mut output: W,
 ) -> Result<(), Error> {
-    let server = McpServer::with_profile(resolver, profile);
+    let server = McpServer::with_info(resolver, profile, info);
     let mut send = |line: &str| -> Result<(), Error> {
         output
             .write_all(line.as_bytes())
@@ -2493,6 +2512,16 @@ pub fn serve_http(resolver: Arc<Resolver>, port: u16) -> Result<HttpServer, Erro
 
 /// [`serve_http`] with the tool surface of `profile`.
 pub fn serve_http_with(resolver: Arc<Resolver>, profile: Profile, port: u16) -> Result<HttpServer, Error> {
+    serve_http_with_info(resolver, profile, CommandInfo::library(), port)
+}
+
+/// [`serve_http_with`] reporting `info` as the server's `serverInfo` (the `datumesh` command's).
+pub fn serve_http_with_info(
+    resolver: Arc<Resolver>,
+    profile: Profile,
+    info: CommandInfo,
+    port: u16,
+) -> Result<HttpServer, Error> {
     let token_path = resolver.config().config_dir.join(TOKEN_FILE);
     let token = Token::load_or_create(&token_path)?;
     let v4 = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port))
@@ -2504,7 +2533,7 @@ pub fn serve_http_with(resolver: Arc<Resolver>, profile: Profile, port: u16) -> 
         Err(e) => eprintln!("datumesh mcp: [::1]:{port} is not bound ({e}); serving 127.0.0.1 only"),
     }
     let addrs: Vec<SocketAddr> = listeners.iter().filter_map(|l| l.local_addr().ok()).collect();
-    let router = http_router(Arc::new(McpServer::with_profile(resolver, profile)), token);
+    let router = http_router(Arc::new(McpServer::with_info(resolver, profile, info)), token);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     std::thread::Builder::new()
         .name("datumesh-mcp-http".into())

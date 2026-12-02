@@ -102,8 +102,22 @@ pub const datumesh_local::bundle::FORMAT: &str
 pub fn datumesh_local::bundle::base64(&[u8]) -> alloc::string::String
 pub fn datumesh_local::bundle::unbase64(&str) -> core::option::Option<alloc::vec::Vec<u8>>
 pub mod datumesh_local::cli
+pub struct datumesh_local::cli::CommandInfo
+pub datumesh_local::cli::CommandInfo::name: &'static str
+pub datumesh_local::cli::CommandInfo::version: &'static str
+impl core::clone::Clone for datumesh_local::cli::CommandInfo
+pub fn datumesh_local::cli::CommandInfo::clone(&self) -> Self
+impl core::cmp::Eq for datumesh_local::cli::CommandInfo
+impl core::cmp::PartialEq for datumesh_local::cli::CommandInfo
+pub fn datumesh_local::cli::CommandInfo::eq(&self, &Self) -> bool
+impl core::fmt::Debug for datumesh_local::cli::CommandInfo
+pub fn datumesh_local::cli::CommandInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for datumesh_local::cli::CommandInfo
+impl core::marker::StructuralPartialEq for datumesh_local::cli::CommandInfo
 pub fn datumesh_local::cli::main() -> i32
+pub fn datumesh_local::cli::main_with(datumesh_local::cli::CommandInfo) -> i32
 pub fn datumesh_local::cli::run(&[alloc::string::String], &mut dyn core::io::write::Write, &mut dyn core::io::write::Write) -> i32
+pub fn datumesh_local::cli::run_with(datumesh_local::cli::CommandInfo, &[alloc::string::String], &mut dyn core::io::write::Write, &mut dyn core::io::write::Write) -> i32
 pub mod datumesh_local::config
 #[non_exhaustive] pub struct datumesh_local::config::Config
 pub datumesh_local::config::Config::aliases_file: std::path::PathBuf
@@ -266,6 +280,7 @@ pub struct datumesh_local::mcp::McpServer
 impl datumesh_local::mcp::McpServer
 pub fn datumesh_local::mcp::McpServer::handle(&self, &str, datumesh_local::mcp::Transport) -> core::option::Option<alloc::string::String>
 pub fn datumesh_local::mcp::McpServer::new(alloc::rcs::arc::Arc<datumesh_local::Resolver>) -> datumesh_local::mcp::McpServer
+pub fn datumesh_local::mcp::McpServer::with_info(alloc::rcs::arc::Arc<datumesh_local::Resolver>, datumesh_local::mcp::Profile, datumesh_local::cli::CommandInfo) -> datumesh_local::mcp::McpServer
 pub fn datumesh_local::mcp::McpServer::with_profile(alloc::rcs::arc::Arc<datumesh_local::Resolver>, datumesh_local::mcp::Profile) -> datumesh_local::mcp::McpServer
 pub struct datumesh_local::mcp::Token(_)
 impl datumesh_local::mcp::Token
@@ -275,8 +290,10 @@ pub fn datumesh_local::mcp::Token::fmt(&self, &mut core::fmt::Formatter<'_>) -> 
 pub fn datumesh_local::mcp::http_router(alloc::rcs::arc::Arc<datumesh_local::mcp::McpServer>, datumesh_local::mcp::Token) -> axum::routing::Router
 pub fn datumesh_local::mcp::serve_http(alloc::rcs::arc::Arc<datumesh_local::Resolver>, u16) -> core::result::Result<datumesh_local::mcp::HttpServer, datumesh_local::Error>
 pub fn datumesh_local::mcp::serve_http_with(alloc::rcs::arc::Arc<datumesh_local::Resolver>, datumesh_local::mcp::Profile, u16) -> core::result::Result<datumesh_local::mcp::HttpServer, datumesh_local::Error>
+pub fn datumesh_local::mcp::serve_http_with_info(alloc::rcs::arc::Arc<datumesh_local::Resolver>, datumesh_local::mcp::Profile, datumesh_local::cli::CommandInfo, u16) -> core::result::Result<datumesh_local::mcp::HttpServer, datumesh_local::Error>
 pub fn datumesh_local::mcp::serve_stdio<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(alloc::rcs::arc::Arc<datumesh_local::Resolver>, R, W) -> core::result::Result<(), datumesh_local::Error>
 pub fn datumesh_local::mcp::serve_stdio_with<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(alloc::rcs::arc::Arc<datumesh_local::Resolver>, datumesh_local::mcp::Profile, R, W) -> core::result::Result<(), datumesh_local::Error>
+pub fn datumesh_local::mcp::serve_stdio_with_info<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(alloc::rcs::arc::Arc<datumesh_local::Resolver>, datumesh_local::mcp::Profile, datumesh_local::cli::CommandInfo, R, W) -> core::result::Result<(), datumesh_local::Error>
 pub mod datumesh_local::serve
 pub struct datumesh_local::serve::Server
 impl datumesh_local::serve::Server
@@ -788,4 +805,5 @@ pub const datumesh_local::FOREIGN_UNAVAILABLE_STATUS: u16
 pub const datumesh_local::LOCAL_HOST: &str
 pub const datumesh_local::LOCAL_LABEL: &str
 pub const datumesh_local::UNVERIFIABLE_LABEL: &str
+pub const datumesh_local::VERSION: &str
 pub fn datumesh_local::foreign_unavailable_envelope(datumesh_core::envelope::ForeignDetail) -> alloc::vec::Vec<u8>

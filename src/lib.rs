@@ -75,6 +75,10 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+/// The library's own version (datumesh-local's package version). The `datumesh` binary names its
+/// own version through [`cli::CommandInfo`].
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[cfg(feature = "resolver")]
 pub mod acceptance;
 #[cfg(feature = "resolver")]

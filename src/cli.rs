@@ -167,9 +167,34 @@ fn allow_list(config: &Config, out: &mut dyn Write) -> Result<i32, Failure> {
     Ok(0)
 }
 
-/// Runs the command line (without the program name) with these streams; the exit status.
+/// The name and version a binary gives its command: what `--version` prints and what the MCP
+/// server reports as its `serverInfo` (datumesh-local 0.5.6). The `datumesh` binary passes its own
+/// crate's name and version through [`main_with`]; the library's own are [`crate::VERSION`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandInfo {
+    /// The command's name, as the MCP server reports it.
+    pub name: &'static str,
+    /// The command's version, as `--version` and the MCP server report it.
+    pub version: &'static str,
+}
+
+impl CommandInfo {
+    /// The library's own: `datumesh` and [`crate::VERSION`].
+    pub(crate) fn library() -> CommandInfo {
+        CommandInfo { name: "datumesh", version: crate::VERSION }
+    }
+}
+
+/// Runs the command line (without the program name) with these streams; the exit status. The
+/// version it prints is the library's ([`run_with`] takes the binary's).
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    match run_inner(args, out, err) {
+    run_with(CommandInfo::library(), args, out, err)
+}
+
+/// [`run`] with the calling binary's name and version: `--version` prints them, and so does the MCP
+/// server's `serverInfo` in the `mcp` command.
+pub fn run_with(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    match run_inner(info, args, out, err) {
         Ok(code) => code,
         Err(Failure::Usage(m)) => {
             let _ = writeln!(err, "{m}\n{USAGE}");
@@ -184,10 +209,16 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
 
 /// The binary's entry: [`run`] with the process's arguments and streams.
 pub fn main() -> i32 {
+    main_with(CommandInfo::library())
+}
+
+/// The binary's entry with its own name and version (see [`CommandInfo`]): [`run_with`] with the
+/// process's arguments and streams.
+pub fn main_with(info: CommandInfo) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
-    run(&args, &mut stdout.lock(), &mut stderr.lock())
+    run_with(info, &args, &mut stdout.lock(), &mut stderr.lock())
 }
 
 enum Failure {
@@ -258,7 +289,7 @@ fn jline(out: &mut dyn Write, v: Value) -> Result<(), Failure> {
     out.write_all(b"\n").map_err(io)
 }
 
-fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let mut i = 0;
     let mut home: Option<PathBuf> = None;
     let mut offline = false;
@@ -278,7 +309,7 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
                 return Ok(0);
             }
             "--version" | "version" => {
-                writeln!(out, "datumesh {}", env!("CARGO_PKG_VERSION")).map_err(io)?;
+                writeln!(out, "{} {}", info.name, info.version).map_err(io)?;
                 return Ok(0);
             }
             _ => break,
@@ -721,7 +752,7 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
                 }
                 // Stdout carries the MCP messages and nothing else.
                 let stdin = std::io::stdin();
-                crate::mcp::serve_stdio_with(Arc::new(r), profile, stdin.lock(), &mut *out)?;
+                crate::mcp::serve_stdio_with_info(Arc::new(r), profile, info, stdin.lock(), &mut *out)?;
                 return Ok(0);
             }
             let mut port: u16 = match a.value("--port") {
@@ -741,7 +772,7 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
                 }
                 port = at.unwrap_or(port);
             }
-            let server = crate::mcp::serve_http_with(Arc::new(r), profile, port)?;
+            let server = crate::mcp::serve_http_with_info(Arc::new(r), profile, info, port)?;
             for addr in server.local_addrs() {
                 writeln!(err, "datumesh mcp: http://{addr}/mcp").map_err(io)?;
             }
