@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Hosts of plain files (SPEC.md 9.10, D129 to D131; CONTRACT-files-publishing). Tests first: `tests/files_publish_tree.rs`,
+`tests/files_publish_second_run.rs`, `tests/files_read.rs`, `tests/files_agent_example.rs`, `tests/files_check_vectors.rs`.
+The walkthrough is `docs/publish-to-folder.md`.
+
+- **`datumesh publish --to-folder <dir> --host <domain>`** writes a folder that any static web server serves at the domain
+  (GitHub Pages, Netlify, S3 behind a CDN, or nginx): the key document, the files document, signed receipts and descriptors
+  (named by their hashes, cached for ever), and the index files (bindings, versions, members, and the catalogue). The lines
+  are the `publish` format, and the signing is the same as `publish-stored`'s, so the receipts are the mesh's. A key is made
+  for the domain when there is none (`<home>/keys/<domain>.key`, mode 0600, never printed); `--key` takes another.
+- **A second run adds to the folder.** The folder is read and every receipt checked first. A run adds only what is new:
+  index files grow, and a content-addressed file is never changed. A run that would rewrite a file, or use another key, is
+  refused before anything is written. A run with nothing new writes nothing.
+- **The reader.** A name under a host with no mesh document but a files document is read through the files: `get` of a cell,
+  of a cell as of an instant, of a slice, and `calc` over its cells. Every receipt is verified with the host's key document
+  before it is used, and the answer says it was read from the files, as published.
+
 ## 0.5.6 (2026-12-02)
 
 The command's name and version come from the binary that calls the library (CONTRACT-docs-fixes-item4, "Found 1 Dec in the examples run").

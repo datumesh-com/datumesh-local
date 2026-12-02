@@ -379,6 +379,8 @@ impl core::marker::Copy for datumesh_local::RootKind
 impl core::marker::StructuralPartialEq for datumesh_local::RootKind
 #[non_exhaustive] pub enum datumesh_local::Source
 pub datumesh_local::Source::Fetched
+pub datumesh_local::Source::Files
+pub datumesh_local::Source::Files::origin: alloc::string::String
 pub datumesh_local::Source::Forwarded
 pub datumesh_local::Source::Forwarded::mesh: alloc::string::String
 pub datumesh_local::Source::Local
