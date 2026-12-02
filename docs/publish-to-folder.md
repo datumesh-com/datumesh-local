@@ -101,14 +101,15 @@ Then tell the reader that `example.org` is, for now, that server, and allow it:
 
 ```sh
 datumesh allow add example.org
-sed -i 's|"peers": {}|"peers": {"example.org": "http://127.0.0.1:8000"}|' "$DATUMESH_HOME/config.json"
+sed -i.bak 's|"peers": {}|"peers": {"example.org": "http://127.0.0.1:8000"}|' "$DATUMESH_HOME/config.json"
+rm "$DATUMESH_HOME/config.json.bak"
 ```
 
 ```text
 added example.org to the allowlist
 ```
 
-(On macOS, write `sed -i ''`.)
+(`sed -i.bak` works the same with GNU sed and with macOS sed; the second line removes the backup.)
 
 ## 6. Read a cell back and verify it
 
