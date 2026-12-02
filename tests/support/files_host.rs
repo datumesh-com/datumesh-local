@@ -261,13 +261,7 @@ pub fn first_lines() -> Vec<String> {
         let d = day(i);
         let tx = first_tx(&d);
         let v = if i % 7 == 5 || i % 7 == 6 { "true" } else { "false" };
-        lines.push(cell_line(
-            HOLIDAY,
-            &holiday_args(&d),
-            &format!(r#"{{"type": "boolean", "value": {v}}}"#),
-            &tx,
-            &tx,
-        ));
+        lines.push(cell_line(HOLIDAY, &holiday_args(&d), &format!(r#"{{"type": "boolean", "value": {v}}}"#), &tx, &tx));
     }
     let usd1 = rate_args("EUR", "USD", &day(0));
     lines.push(cell_line(RATE, &usd1, &number("1.1111"), USD1_V2, USD1_V2));
