@@ -43,6 +43,8 @@ pub(crate) struct Shared {
     /// The licences this machine accepted (`licences.json`, L4).
     pub(crate) acceptance: Acceptance,
     pub(crate) offline: AtomicBool,
+    /// The files hosts read so far (9.10), by host.
+    pub(crate) files: RwLock<BTreeMap<String, Arc<crate::files_read::FilesHost>>>,
 }
 
 /// The host of a function name or a URI rest.
@@ -339,6 +341,9 @@ impl Shared {
 
     /// A cell's envelope from `host`, waiting out a `rate_limited` answer a few times.
     fn send_cell(&self, host: &str, reference: &Reference) -> Result<Fetched, ClientError> {
+        if let Some(files) = self.files_host(host).map_err(crate::files_read::client_err)? {
+            return self.files_cell(&files, reference);
+        }
         let mut wait = 1u64;
         for _ in 0..6 {
             let f = self.client.reference(host, reference)?;
@@ -475,6 +480,9 @@ impl Shared {
         if self.store.descriptor(fn_hash).is_some() {
             return Ok(());
         }
+        if let Some(files) = self.files_host(host).map_err(crate::files_read::client_err)? {
+            return self.files_import_descriptor(&files, fn_hash);
+        }
         let d = self.patient(|| self.client.descriptor(host, fn_hash))?;
         self.store.put_descriptor(&d).map_err(store_err)?;
         Ok(())
@@ -485,6 +493,9 @@ impl Shared {
     /// when the host binds nothing to the name.
     pub(crate) fn import_name(&self, name: &str) -> Result<bool, ClientError> {
         let host = host_of(name).to_string();
+        if let Some(files) = self.files_host(&host).map_err(crate::files_read::client_err)? {
+            return self.files_import_name(&files, name);
+        }
         let Some(b) = self.patient(|| self.client.binding(&host, name, None))? else {
             return Ok(false);
         };
@@ -890,6 +901,23 @@ impl Shared {
     pub(crate) fn fetch_need(&self, need: &Need, acc: &mut Ctx) -> Result<(), Stop> {
         let host = host_of(&need.fn_name).to_string();
         self.may_fetch(&host).map_err(Stop::Unavailable)?;
+        if let Some(files) = self.files_host(&host).map_err(|f| Stop::Remote(crate::files_read::client_err(f)))? {
+            if need.interval {
+                return Err(Stop::Unavailable("a range read of a files host is not supported yet".into()));
+            }
+            let members = self
+                .files_members(&files, &need.fn_name)
+                .map_err(|f| Stop::Remote(crate::files_read::client_err(f)))?;
+            acc.count += members.len() as u64;
+            acc.pending.push(PendingSlice {
+                key: need.whole.clone(),
+                host,
+                fn_name: need.fn_name.clone(),
+                whole: Some(need.whole.clone()),
+                members,
+            });
+            return Ok(());
+        }
         let base = acc.count;
         let members = if need.interval {
             self.fetch_range(&host, &need.fn_name, &need.pattern, base)?
@@ -1147,8 +1175,10 @@ impl Through<'_> {
         }
         self.shared.may_fetch(&host).map_err(unavailable)?;
         let reference = Reference::new(cell.ns.clone(), cell.fn_name.clone(), cell.args.clone());
+        // A files host's versions are stored by the files reader itself (no namespace step here).
+        let files = self.shared.files_host(&host).ok().flatten().is_some();
         let fetched = self.shared.fetch_cell(&host, &reference).and_then(|f| {
-            if let Some(r) = f.answer.receipt.as_ref() {
+            if let Some(r) = f.answer.receipt.as_ref().filter(|_| !files) {
                 self.shared.import_receipt(r, true, None)?;
                 // Content for text_of; a failure here is the blob's, at evaluation.
                 let _ = self.shared.import_blob(&host, r);

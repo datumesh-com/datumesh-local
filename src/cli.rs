@@ -394,6 +394,9 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                     Source::Fetched => "fetched".to_string(),
                     Source::Forwarded { mesh } => format!("forwarded to {mesh}"),
                     Source::Unavailable => "not held, not fetched".to_string(),
+                    Source::Files { origin } => {
+                        format!("read from the files at {origin}/ (as published)")
+                    }
                 };
                 let mut line = format!("{} ({source})", reply.outcome().unwrap_or_default());
                 if let Some(call) = reply.envelope().and_then(|v| {

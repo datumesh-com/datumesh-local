@@ -294,7 +294,16 @@ impl Resolver {
         members.push(("formula", js(formula)));
         members.push(("canonical", js(&canonical)));
         members.push(("asof", js(asof.unwrap_or(&now))));
-        members.push(("lineage", Value::Array(self.calc_lineage(&receipt)?)));
+        let lineage = self.calc_lineage(&receipt)?;
+        // An input read from a host of plain files says so (9.10): the answer's source, as the origin of that host.
+        let files = lineage
+            .iter()
+            .filter_map(|l| l.get("publisher").and_then(Value::as_str))
+            .find_map(|h| s.files_host(h).ok().flatten().map(|f| f.origin()));
+        members.push(("lineage", Value::Array(lineage)));
+        if let Some(origin) = files {
+            members.push(("source", js(format!("read from the files at {origin}/ (as published)"))));
+        }
         members.push(("name", if constant { Value::Null } else { js(format!("local/calc_{h}")) }));
         // The answer's own call and receipt: the short answer names the receipt, and `explain` takes the call (A2, A3).
         members.push(("call", js(call_form(receipt.cell()))));
@@ -569,7 +578,11 @@ impl Resolver {
         } else {
             out.push(("members", Value::Array(members)));
         }
-        let source = if fetched { Source::Fetched } else { Source::Local };
+        let source = match s.files_host(&host).ok().flatten() {
+            Some(files) => Source::Files { origin: files.origin() },
+            None if fetched => Source::Fetched,
+            None => Source::Local,
+        };
         Ok(Some(Reply::new(200, obj(out).to_jcs(), source)))
     }
 }

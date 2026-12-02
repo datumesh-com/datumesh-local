@@ -38,6 +38,11 @@ pub enum Source {
     },
     /// Not held and could not be fetched: `E_FOREIGN_UNAVAILABLE`.
     Unavailable,
+    /// Read from a host of plain files (9.10) at its origin, as published.
+    Files {
+        /// The origin of the files host, `https://<host>`.
+        origin: String,
+    },
 }
 
 /// An answer: the HTTP status and the envelope (SPEC 5.5) exactly as the localhost endpoint
@@ -429,6 +434,7 @@ impl Resolver {
             gate,
             acceptance,
             offline,
+            files: std::sync::RwLock::new(std::collections::BTreeMap::new()),
         });
         publish_key_document(&shared)?;
         let r = Resolver {
@@ -858,12 +864,22 @@ impl Resolver {
                             return Ok(Reply::unavailable(why));
                         }
                         if e.code != ErrorCode::NameUnbound {
-                            return Ok(Reply::error(e.code, rejection_detail(&e)));
+                            return Ok(crate::files_read::error_reply(&e));
                         }
                     }
                 }
             }
         }
+        // A host of plain files (9.10) reads its names through the files; its answers say so.
+        let files = if foreign && s.may_fetch(&host).is_ok() {
+            match s.files_host(&host) {
+                Ok(f) => f,
+                Err(f) => return Ok(crate::files_read::files_reply(f.code, f.detail)),
+            }
+        } else {
+            None
+        };
+        let files_source = files.as_ref().map(|f| Source::Files { origin: f.origin() });
         // A slice of a stored function: its members (C4); a computed function's slice keeps the
         // mesh's own refusal.
         if rest.contains('*') {
@@ -895,7 +911,7 @@ impl Resolver {
                     Err(e) => {
                         return Ok(match network_failure(&e) {
                             Some(why) => Reply::unavailable(why),
-                            None => Reply::error(e.code, rejection_detail(&e)),
+                            None => crate::files_read::error_reply(&e),
                         })
                     }
                 };
@@ -908,7 +924,7 @@ impl Resolver {
                         if let Err(e) = imported {
                             return Ok(match network_failure(&e) {
                                 Some(why) => Reply::unavailable(why),
-                                None => Reply::error(e.code, rejection_detail(&e)),
+                                None => crate::files_read::error_reply(&e),
                             });
                         }
                         mesh.stored_version_added(&id);
@@ -920,14 +936,16 @@ impl Resolver {
                             if let Err(e) = s.import_withdrawal(w) {
                                 return Ok(match network_failure(&e) {
                                     Some(why) => Reply::unavailable(why),
-                                    None => Reply::error(e.code, rejection_detail(&e)),
+                                    None => crate::files_read::error_reply(&e),
                                 });
                             }
                             mesh.stored_version_added(&id);
                             fetched.set(true);
                         }
                         // The host's answer without a receipt (not_covered, unlicensed, ...).
-                        None => return Ok(Reply::new(f.status, f.body, Source::Fetched)),
+                        None => {
+                            return Ok(Reply::new(f.status, f.body, files_source.clone().unwrap_or(Source::Fetched)))
+                        }
                     },
                 }
             }
@@ -943,7 +961,7 @@ impl Resolver {
                         Err(e) => {
                             return Ok(match network_failure(&e) {
                                 Some(why) => Reply::unavailable(why),
-                                None => Reply::error(e.code, rejection_detail(&e)),
+                                None => crate::files_read::error_reply(&e),
                             })
                         }
                     };
@@ -952,14 +970,18 @@ impl Resolver {
                         if let Err(e) = imported {
                             return Ok(match network_failure(&e) {
                                 Some(why) => Reply::unavailable(why),
-                                None => Reply::error(e.code, rejection_detail(&e)),
+                                None => crate::files_read::error_reply(&e),
                             });
                         }
                     }
-                    return Ok(Reply::new(f.status, f.body, Source::Fetched));
+                    return Ok(Reply::new(f.status, f.body, files_source.clone().unwrap_or(Source::Fetched)));
                 }
             }
-            let source = if fetched.get() { Source::Fetched } else { Source::Local };
+            let source = match &files_source {
+                Some(s) => s.clone(),
+                None if fetched.get() => Source::Fetched,
+                None => Source::Local,
+            };
             return Ok(self.mesh_reply(mesh.cell(&rest, None), source));
         }
         // Evaluated here (or a local stored cell): foreign inputs fetched, inputs gated, and the slices a
@@ -1014,7 +1036,7 @@ impl Resolver {
         }
         if let (Some(e), Some(o)) = (ctx.remote, reply.outcome()) {
             if o == "error" {
-                return Ok(Reply::error(e.code, rejection_detail(&e)));
+                return Ok(crate::files_read::error_reply(&e));
             }
         }
         let source = if fetched.get() || !ctx.added.is_empty() { Source::Fetched } else { Source::Local };
@@ -1054,7 +1076,7 @@ impl Resolver {
             Err(e) => {
                 return Ok(match network_failure(&e) {
                     Some(w) => Reply::unavailable(w),
-                    None => Reply::error(e.code, rejection_detail(&e)),
+                    None => crate::files_read::error_reply(&e),
                 })
             }
         };

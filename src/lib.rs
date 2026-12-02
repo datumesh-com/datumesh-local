@@ -100,6 +100,8 @@ mod fetch;
 #[cfg(feature = "resolver")]
 mod files;
 #[cfg(feature = "resolver")]
+mod files_read;
+#[cfg(feature = "resolver")]
 pub mod gate;
 #[cfg(feature = "resolver")]
 pub mod index;

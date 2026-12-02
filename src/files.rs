@@ -83,7 +83,7 @@ pub(crate) struct Binding {
 
 /// The binding open at `at` (9.10): the last whose `since` is at or before it, unless its `until` is at or before it.
 pub(crate) fn binding_at<'a>(list: &'a [Binding], at: &str) -> Option<&'a Binding> {
-    let b = list.iter().filter(|b| b.since.as_str() <= at).next_back()?;
+    let b = list.iter().rfind(|b| b.since.as_str() <= at)?;
     match &b.until {
         Some(u) if u.as_str() <= at => None,
         _ => Some(b),
@@ -144,21 +144,11 @@ pub(crate) fn publish_to_folder(
     // The folder as it is, verified first.
     let state = FolderState::read(folder, host, &key)?;
     let now = datumesh_engine::SystemClock.now();
-    // The publish clock: the earliest start the lines give (as the mesh's own seeds publish with a clock of their
-    // history, tests/common), so that a folder can carry a binding bound in the past; no start is refused as earlier
-    // than the clock. The instants this run writes (a close, the catalogue's `generated`) are `now`.
-    let earliest = lines
-        .iter()
-        .filter_map(|l| l.get("bound").and_then(Value::as_str))
-        .min()
-        .map(str::to_string)
-        .unwrap_or_else(|| now.clone());
-    let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FixedClock(earliest));
 
     // A store of this run, seeded with the folder's descriptors, bindings and key document.
     let tmp = config.data_dir.join(format!("files-publish-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| Error::Request(format!("{}: {e}", tmp.display())))?;
-    let result = publish_in(&tmp, config, folder, host, &key, &state, &lines, &cells, functions, clock, &now);
+    let result = publish_in(&tmp, config, folder, host, &key, &state, &lines, &cells, functions, &now);
     let _ = std::fs::remove_dir_all(&tmp);
     let (writes, mut report) = result?;
     let mut added = Vec::new();
@@ -186,6 +176,13 @@ pub(crate) fn publish_to_folder(
     report.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Value::Object(report))
 }
+
+/// The writes of a run: a path, its bytes, and whether the file existed.
+type Writes = Vec<(String, Vec<u8>, bool)>;
+/// A versions file's entries: `(tx, asof, receipt hash)`.
+type VersionEntries = Vec<(String, String, String)>;
+/// A members file's entries: `(cell id, arguments)`.
+type MemberEntries = Vec<(String, Value)>;
 
 /// The lines of the inputs, each checked to be a publish line under `host`.
 fn read_lines(inputs: &[PathBuf], host: &str) -> Result<Vec<Value>, Error> {
@@ -244,9 +241,8 @@ impl Clock for FixedClock {
 pub(crate) struct FolderState {
     /// Every file of the folder, by its path with `/`.
     pub(crate) files: BTreeMap<String, Vec<u8>>,
-    /// The folder's key document (when there is one) and its keys.
+    /// The folder's key document (when there is one).
     pub(crate) keydoc: Option<Vec<u8>>,
-    pub(crate) keys: Keys,
     /// Every receipt, by hash.
     pub(crate) receipts: BTreeMap<String, Version>,
     /// Every descriptor, by its `fn_hash`.
@@ -307,7 +303,7 @@ impl FolderState {
                 return Err(Error::Request(format!("{}: its descriptor is not in the folder", v.name())));
             }
         }
-        Ok(FolderState { files, keydoc, keys, receipts, descriptors, bindings })
+        Ok(FolderState { files, keydoc, receipts, descriptors, bindings })
     }
 }
 
@@ -408,9 +404,8 @@ fn publish_in(
     lines: &[Value],
     cells: &[&Value],
     functions: usize,
-    clock: Arc<dyn Clock + Send + Sync>,
     now: &str,
-) -> Result<(Vec<(String, Vec<u8>, bool)>, Vec<(String, Value)>), Error> {
+) -> Result<(Writes, Vec<(String, Value)>), Error> {
     let _ = (config, folder);
     let store_path = tmp.join("store.sqlite");
     let sqlite = SqliteStore::open(&store_path).map_err(|e| Error::Store(format!("{}: {e}", store_path.display())))?;
@@ -432,12 +427,41 @@ fn publish_in(
     }
 
     // The lines, through publish-stored with this run's key and clock.
-    let input = tmp.join("lines.jsonl");
-    let text: String = lines.iter().map(|l| format!("{}\n", String::from_utf8_lossy(&l.to_jcs()))).collect();
-    std::fs::write(&input, text).map_err(|e| Error::Request(format!("{}: {e}", input.display())))?;
-    let opts = datumesh_http::publish::PublishOptions { clock, backfill: None };
-    datumesh_http::publish::publish_stored_with(&*store, key.signing_key(), host, &[host.to_string()], &input, &opts)
+    // The publish clock (publish-stored's rule A: a start is not earlier than the clock). A function's first binding
+    // in the folder is published with a clock at its own start, so a history can be carried (as the mesh's own seeds
+    // are published, tests/common). Everything else, a rebind or a close included, uses the command's clock.
+    let publish = |batch: &[&Value], clock_at: &str, file: &str| -> Result<(), Error> {
+        let input = tmp.join(file);
+        let text: String = batch.iter().map(|l| format!("{}\n", String::from_utf8_lossy(&l.to_jcs()))).collect();
+        std::fs::write(&input, text).map_err(|e| Error::Request(format!("{}: {e}", input.display())))?;
+        let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FixedClock(clock_at.to_string()));
+        let opts = datumesh_http::publish::PublishOptions { clock, backfill: None };
+        datumesh_http::publish::publish_stored_with(
+            &*store,
+            key.signing_key(),
+            host,
+            &[host.to_string()],
+            &input,
+            &opts,
+        )
         .map_err(|e| Error::Request(e.to_string()))?;
+        Ok(())
+    };
+    let mut first_bound: BTreeSet<String> = BTreeSet::new();
+    let mut rest: Vec<&Value> = Vec::new();
+    let mut n = 0;
+    for l in lines {
+        let name = l.get("function").or(l.get("formula")).and_then(Value::as_str);
+        match name {
+            Some(name) if !state.bindings.contains_key(name) && first_bound.insert(name.to_string()) => {
+                let start = l.get("bound").and_then(Value::as_str).unwrap_or(now).to_string();
+                n += 1;
+                publish(&[l], &start, &format!("first-{n}.jsonl"))?;
+            }
+            _ => rest.push(l),
+        }
+    }
+    publish(&rest, now, "lines.jsonl")?;
 
     // Bindings: the folder's, then what this run bound and closed.
     let mut bindings = state.bindings.clone();
@@ -543,7 +567,8 @@ fn publish_in(
     }
     let mut new_receipts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for h in &new_hashes {
-        let bytes = store.receipt(h).map(|b| b.to_vec()).ok_or_else(|| Error::Request("a receipt was not stored".into()))?;
+        let bytes =
+            store.receipt(h).map(|b| b.to_vec()).ok_or_else(|| Error::Request("a receipt was not stored".into()))?;
         new_receipts.insert(h.clone(), bytes);
     }
 
@@ -603,11 +628,24 @@ fn publish_in(
         for v in receipts.values().filter(|v| v.name() == *name && v.cell.fn_hash == current.fn_hash) {
             members.entry(v.cell.id()).or_insert_with(|| v.cell_json.get("args").cloned().unwrap_or(Value::Null));
         }
-        let ordered: Vec<(String, Value)> = members.into_iter().collect();
         let old = old_members(&state.files, name, host)?;
-        check_members_grow(&old, &ordered, name)?;
+        let old_fn_hash = old_members_fn_hash(&state.files, name)?;
+        if old_fn_hash.as_deref().is_some_and(|h| h != current.fn_hash) && !old.is_empty() {
+            return Err(Error::Request(format!("{name}: rebound since its members were published; not supported yet")));
+        }
+        // Publication order (9.10): the members on disk keep their places; the cells this run adds follow, in ascending
+        // cell id among themselves. A cell appears once.
+        let on_disk: BTreeSet<&str> = old.iter().map(|(id, _)| id.as_str()).collect();
+        for (id, _) in &old {
+            if !members.contains_key(id) {
+                return Err(Error::Request(format!("{name}: a member on the folder is not a stored cell now")));
+            }
+        }
+        let mut ordered: Vec<(String, Value)> = old.clone();
+        ordered.extend(members.into_iter().filter(|(id, _)| !on_disk.contains(id.as_str())));
         for (k, chunk) in ordered.chunks(PAGE).enumerate() {
-            let next = (k + 1 < ordered.len().div_ceil(PAGE)).then(|| page_url(host, &format!("members/{name}"), k + 2));
+            let next =
+                (k + 1 < ordered.len().div_ceil(PAGE)).then(|| page_url(host, &format!("members/{name}"), k + 2));
             let page = members_page(name, &current.fn_hash, chunk, next.as_deref());
             push(page_path(&format!("members/{name}"), k + 1), page, &mut writes);
         }
@@ -673,9 +711,8 @@ fn catalog_file(
     for (name, cells) in counts {
         let line = catalog_lines.get(name);
         let prev = old_entries.get(name);
-        let pick = |k: &str| -> Option<Value> {
-            line.and_then(|l| l.get(k)).or_else(|| prev.and_then(|p| p.get(k))).cloned()
-        };
+        let pick =
+            |k: &str| -> Option<Value> { line.and_then(|l| l.get(k)).or_else(|| prev.and_then(|p| p.get(k))).cloned() };
         let mut m = vec![
             ("cells".to_string(), json::parse(cells.to_string().as_bytes()).unwrap_or(Value::Null)),
             ("kind".to_string(), Value::String("function".into())),
@@ -711,10 +748,7 @@ fn fixed_files(host: &str, keydoc: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Erro
     let mut out = Vec::new();
     let origin = format!("https://{host}");
     let files = Value::Object(
-        TEMPLATES
-            .iter()
-            .map(|(k, path)| (k.to_string(), Value::String(format!("{origin}/{path}"))))
-            .collect(),
+        TEMPLATES.iter().map(|(k, path)| (k.to_string(), Value::String(format!("{origin}/{path}")))).collect(),
     );
     let doc = Value::Object(vec![
         ("files".into(), files),
@@ -730,7 +764,11 @@ fn fixed_files(host: &str, keydoc: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Erro
 }
 
 /// The entries of a cell's versions file as they are on disk (all its pages), `(tx, asof, receipt)`.
-fn old_versions(files: &BTreeMap<String, Vec<u8>>, id: &str, host: &str) -> Result<Vec<(String, String, String)>, Error> {
+fn old_versions(
+    files: &BTreeMap<String, Vec<u8>>,
+    id: &str,
+    host: &str,
+) -> Result<Vec<(String, String, String)>, Error> {
     let mut out = Vec::new();
     let mut k = 1;
     loop {
@@ -763,28 +801,11 @@ fn old_members(files: &BTreeMap<String, Vec<u8>>, name: &str, host: &str) -> Res
     Ok(out)
 }
 
-/// A members file grows: every member on disk is still there, and a full page on disk is still the same page.
-fn check_members_grow(old: &[(String, Value)], new: &[(String, Value)], name: &str) -> Result<(), Error> {
-    let new_ids: BTreeMap<&str, &Value> = new.iter().map(|(id, a)| (id.as_str(), a)).collect();
-    for (id, _) in old {
-        if !new_ids.contains_key(id.as_str()) {
-            return Err(Error::Request(format!("{name}: a member on the folder is not a stored cell now")));
-        }
-    }
-    let old_ids: BTreeSet<&str> = old.iter().map(|(id, _)| id.as_str()).collect();
-    let mut inserted_before_full = false;
-    let full_pages = old.len() / PAGE;
-    for (i, (id, _)) in new.iter().enumerate() {
-        if !old_ids.contains(id.as_str()) && i < full_pages * PAGE {
-            inserted_before_full = true;
-        }
-    }
-    if inserted_before_full {
-        return Err(Error::Request(format!(
-            "{name}: a new cell would sort into a full members page, which a folder never changes (D130); not supported yet"
-        )));
-    }
-    Ok(())
+/// The `fn_hash` of a function's members file on disk, when there is one.
+fn old_members_fn_hash(files: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<Option<String>, Error> {
+    let Some(bytes) = files.get(&page_path(&format!("members/{name}"), 1)) else { return Ok(None) };
+    let doc = json::parse(bytes).map_err(|e| Error::Request(format!("members/{name}.json: {e}")))?;
+    Ok(doc.get("fn_hash").and_then(Value::as_str).map(str::to_string))
 }
 
 /// A bindings file's bytes.
@@ -802,7 +823,8 @@ fn bindings_file(name: &str, list: &[Binding]) -> Vec<u8> {
             Value::Object(m)
         })
         .collect();
-    Value::Object(vec![("bindings".into(), Value::Array(entries)), ("name".into(), Value::String(name.into()))]).to_jcs()
+    Value::Object(vec![("bindings".into(), Value::Array(entries)), ("name".into(), Value::String(name.into()))])
+        .to_jcs()
 }
 
 /// A versions page of a cell.
@@ -828,7 +850,9 @@ fn versions_page(cell: &Value, entries: &[(String, String, String)], next: Optio
 fn members_page(name: &str, fn_hash: &str, members: &[(String, Value)], next: Option<&str>) -> Vec<u8> {
     let ms: Vec<Value> = members
         .iter()
-        .map(|(id, args)| Value::Object(vec![("args".into(), args.clone()), ("cell_id".into(), Value::String(id.clone()))]))
+        .map(|(id, args)| {
+            Value::Object(vec![("args".into(), args.clone()), ("cell_id".into(), Value::String(id.clone()))])
+        })
         .collect();
     let mut m = vec![
         ("fn_hash".to_string(), Value::String(fn_hash.into())),
@@ -856,7 +880,11 @@ fn page_url(host: &str, base: &str, k: usize) -> String {
 }
 
 /// A versions page: its entries and its `next`.
-pub(crate) fn parse_versions(text: &[u8], id: &str, host: &str) -> Result<(Vec<(String, String, String)>, Option<String>), String> {
+pub(crate) fn parse_versions(
+    text: &[u8],
+    id: &str,
+    host: &str,
+) -> Result<(VersionEntries, Option<String>), String> {
     let doc = json::parse(text).map_err(|e| e.to_string())?;
     let cell = doc.get("cell").ok_or("a cell")?;
     if Cell::from_value(cell).map_err(|e| e.to_string())?.id() != id {
@@ -877,7 +905,11 @@ pub(crate) fn parse_versions(text: &[u8], id: &str, host: &str) -> Result<(Vec<(
 }
 
 /// A members page: its entries (cell id and arguments) and its `next`.
-pub(crate) fn parse_members(text: &[u8], name: &str, host: &str) -> Result<(Vec<(String, Value)>, Option<String>), String> {
+pub(crate) fn parse_members(
+    text: &[u8],
+    name: &str,
+    host: &str,
+) -> Result<(MemberEntries, Option<String>), String> {
     let doc = json::parse(text).map_err(|e| e.to_string())?;
     if doc.get("name").and_then(Value::as_str) != Some(name) {
         return Err("a members file names its function".into());

@@ -85,6 +85,9 @@ impl Env<'_> {
 
     /// A fetch's failure: unavailable when it reached no answer, else its detail.
     fn failed(&self, e: ClientError) -> String {
+        if crate::files_read::files_code(&e).is_some() {
+            return self.unavailable(crate::files_read::error_reply(&e));
+        }
         match network_failure(&e) {
             Some(why) => self.unavailable(Reply::unavailable(why)),
             None => e.detail,
@@ -177,6 +180,11 @@ impl CallEnv for Env<'_> {
             return Ok(None);
         }
         self.may_fetch(host)?;
+        // A host of plain files holds no classes (9.10: its classes are not published there).
+        if s.files_host(host).map_err(|f| self.unavailable(crate::files_read::files_reply(f.code, f.detail)))?.is_some()
+        {
+            return Ok(None);
+        }
         match s.hold_class(host, name) {
             Ok(Some(d)) => {
                 self.fetched.set(true);
