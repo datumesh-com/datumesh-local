@@ -264,7 +264,7 @@ pub fn first_lines() -> Vec<String> {
         lines.push(cell_line(
             HOLIDAY,
             &holiday_args(&d),
-            &format!(r#"{{"type": "boolean", "value": "{v}"}}"#),
+            &format!(r#"{{"type": "boolean", "value": {v}}}"#),
             &tx,
             &tx,
         ));
