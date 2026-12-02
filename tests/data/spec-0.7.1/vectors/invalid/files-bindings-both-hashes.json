@@ -1,0 +1,9 @@
+{
+  "id": "invalid/files-bindings-both-hashes",
+  "kind": "files-bindings",
+  "description": "spec-0.7.1: A binding has fn_hash or class_hash, not both.",
+  "valid": false,
+  "input": "{\n  \"name\": \"files.example.net/fx_rate\",\n  \"bindings\": [\n    {\n      \"class_hash\": \"9ad06cce5e37f4a7710edecd548257f5ca27e95e714f89c8cabcf37e0aa40e4b\",\n      \"since\": \"2024-01-01T00:00:00.000000Z\",\n      \"fn_hash\": \"7b58ecb8fd23b644c87951d0bd609790ff547cbb23fed27186c669ce2ce0aa80\"\n    }\n  ]\n}",
+  "name": "files.example.net/fx_rate",
+  "error": "E_FILES_DOC"
+}

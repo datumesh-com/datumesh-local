@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://datumesh.com/schemas/1/files-bindings.schema.json",
+  "title": "Datumesh bindings file",
+  "description": "The binding history of one name on a host of plain files (SPEC.md 9.10, spec-0.7.1): ascending by since, until from a close (9.7). Unsigned, the publisher's statement. The strict order, until later than since, and a binding starting at or after the close of the one before are checked by the procedure (E_FILES_DOC). Unknown members are ignored.",
+  "type": "object",
+  "required": [
+    "bindings",
+    "name"
+  ],
+  "properties": {
+    "name": {
+      "$ref": "defs.schema.json#/$defs/functionName"
+    },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "since"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "fn_hash"
+            ],
+            "not": {
+              "required": [
+                "class_hash"
+              ]
+            }
+          },
+          {
+            "required": [
+              "class_hash"
+            ],
+            "not": {
+              "required": [
+                "fn_hash"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "fn_hash": {
+            "$ref": "defs.schema.json#/$defs/hex64"
+          },
+          "class_hash": {
+            "$ref": "defs.schema.json#/$defs/hex64"
+          },
+          "since": {
+            "$ref": "defs.schema.json#/$defs/instant"
+          },
+          "until": {
+            "$ref": "defs.schema.json#/$defs/instant"
+          }
+        }
+      }
+    }
+  }
+}

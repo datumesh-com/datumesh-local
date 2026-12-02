@@ -1,0 +1,24 @@
+{
+  "id": "invalid/asof-pick-entry-disagrees",
+  "kind": "asof-pick",
+  "description": "spec-0.7.1: The entry's tx and asof are the receipt's: an index that disagrees with the receipt it lists is refused.",
+  "valid": false,
+  "cell_id": "215033bf83445b4cbd5bf444316c3b98642b51a039fb717786925c317e2b59f7",
+  "host": "files.example.net",
+  "keys": {
+    "files.example.net": {
+      "https": {
+        "status": 200,
+        "body": "{\n  \"host\": \"files.example.net\",\n  \"keys\": [\n    {\n      \"alg\": \"ed25519\",\n      \"id\": \"ef08b3ab78eddfb3\",\n      \"public\": \"c5603742692c8a1fd0a70fd92848b2eeb848fedb83137dd0cad609346f834aaa\",\n      \"valid_from\": \"2020-01-01T00:00:00.000000Z\"\n    }\n  ],\n  \"proto\": \"datumesh/1\"\n}"
+      }
+    }
+  },
+  "pages": [
+    "{\n  \"versions\": [\n    {\n      \"tx\": \"2024-03-15T16:00:00.000000Z\",\n      \"receipt\": \"77c7b11be1497ac28f7002f71d2bd3e62d639bdb6f339517505c6bbe542e2c4a\",\n      \"asof\": \"2024-03-15T16:00:00.000000Z\"\n    },\n    {\n      \"tx\": \"2024-03-19T00:00:00.000000Z\",\n      \"receipt\": \"5c3df1da8e2a5358658d9161d4cae9eab38c399735e935277242db04319a0ce8\",\n      \"asof\": \"2024-03-19T00:00:00.000000Z\"\n    },\n    {\n      \"tx\": \"2024-03-20T16:00:00.000000Z\",\n      \"receipt\": \"b0181ea4df43ce75dc1d19052f15272e04f4e7d41782a21ebe64c76cf4bd744c\",\n      \"asof\": \"2024-03-20T16:00:00.000000Z\"\n    },\n    {\n      \"tx\": \"2024-03-22T00:00:00.000000Z\",\n      \"receipt\": \"2e74f1646020080d5a39afefd0c50b229f479470e430caf0497ab310339e4be7\",\n      \"asof\": \"2024-03-23T00:00:00.000000Z\"\n    },\n    {\n      \"tx\": \"2024-03-25T16:00:00.000000Z\",\n      \"receipt\": \"1c890d6b18e3b40d9001906a2828ef9bb712d47eedfb739631fd230ab83bfd2b\",\n      \"asof\": \"2024-03-25T16:00:00.000000Z\"\n    }\n  ],\n  \"cell\": {\n    \"ns\": \"files.example.net\",\n    \"fn_hash\": \"7b58ecb8fd23b644c87951d0bd609790ff547cbb23fed27186c669ce2ce0aa80\",\n    \"fn\": \"fx_rate\",\n    \"args\": {\n      \"quote\": {\n        \"value\": \"USD\",\n        \"type\": \"string\"\n      },\n      \"date\": {\n        \"value\": \"2024-03-15\",\n        \"type\": \"date\"\n      },\n      \"base\": {\n        \"value\": \"EUR\",\n        \"type\": \"string\"\n      }\n    }\n  }\n}"
+  ],
+  "receipts": {
+    "5c3df1da8e2a5358658d9161d4cae9eab38c399735e935277242db04319a0ce8": "{\n  \"sig\": \"d1bdcead3a3bebc9b1c2699a409175a8367b3f490160fe48636977b5fbb8ca6cf957721f7e0e9ffd2572445695ddb30c0ad3c7db11138ebd625020e4043f9d04\",\n  \"value\": \"1.0895\",\n  \"valid\": {\n    \"date\": {\n      \"value\": \"2024-03-15\",\n      \"type\": \"date\"\n    }\n  },\n  \"type\": \"number\",\n  \"tx\": \"2024-03-18T16:00:00.000000Z\",\n  \"summary\": \"The EUR/USD reference rate for 15 March 2024, as published at 2024-03-18.\",\n  \"publisher\": \"files.example.net\",\n  \"proto\": \"datumesh/1\",\n  \"licence\": \"CC-BY-4.0\",\n  \"issued\": \"2024-03-18T16:00:00.000000Z\",\n  \"inputs\": [],\n  \"computed_by\": \"files.example.net#ef08b3ab78eddfb3\",\n  \"cell\": {\n    \"ns\": \"files.example.net\",\n    \"fn_hash\": \"7b58ecb8fd23b644c87951d0bd609790ff547cbb23fed27186c669ce2ce0aa80\",\n    \"fn\": \"fx_rate\",\n    \"args\": {\n      \"quote\": {\n        \"value\": \"USD\",\n        \"type\": \"string\"\n      },\n      \"date\": {\n        \"value\": \"2024-03-15\",\n        \"type\": \"date\"\n      },\n      \"base\": {\n        \"value\": \"EUR\",\n        \"type\": \"string\"\n      }\n    }\n  },\n  \"asof\": \"2024-03-18T16:00:00.000000Z\"\n}"
+  },
+  "asof": "2024-03-19T09:00:00.000000Z",
+  "error": "E_FILES_DOC"
+}

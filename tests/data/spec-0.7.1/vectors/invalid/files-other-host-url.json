@@ -1,0 +1,22 @@
+{
+  "id": "invalid/files-other-host-url",
+  "kind": "files",
+  "description": "spec-0.7.1: Every URL is on this host (9.6's rule): TLS authenticates the host only.",
+  "valid": false,
+  "host": "files.example.net",
+  "env": {
+    "keys": {
+      "https": {
+        "status": 200,
+        "body": "{\n  \"host\": \"files.example.net\",\n  \"keys\": [\n    {\n      \"alg\": \"ed25519\",\n      \"id\": \"ef08b3ab78eddfb3\",\n      \"public\": \"c5603742692c8a1fd0a70fd92848b2eeb848fedb83137dd0cad609346f834aaa\",\n      \"valid_from\": \"2020-01-01T00:00:00.000000Z\"\n    }\n  ],\n  \"proto\": \"datumesh/1\"\n}"
+      }
+    },
+    "files": {
+      "https": {
+        "status": 200,
+        "body": "{\n  \"files\": {\n    \"bindings\": \"https://files.example.net/bindings/{name}.json\",\n    \"blob\": \"https://files.example.net/blobs/{sha256}\",\n    \"catalog\": \"https://files.example.net/catalog.json\",\n    \"descriptor\": \"https://files.example.net/descriptors/{hash}.json\",\n    \"manifest\": \"https://files.example.net/manifests/{slice_id}/{members_hash}.json\",\n    \"members\": \"https://files.example.net/members/{name}.json\",\n    \"receipt\": \"https://cdn.example.com/r/{hash}.json\",\n    \"versions\": \"https://files.example.net/versions/{cell_id}.json\"\n  },\n  \"host\": \"files.example.net\",\n  \"proto\": \"datumesh/1\"\n}"
+      }
+    }
+  },
+  "error": "E_FILES_DOC"
+}

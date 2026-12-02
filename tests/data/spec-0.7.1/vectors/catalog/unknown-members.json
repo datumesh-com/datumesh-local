@@ -1,0 +1,8 @@
+{
+  "id": "catalog/unknown-members",
+  "kind": "catalog",
+  "description": "spec-0.7.1: Unknown members are ignored, at the top level and in entries.",
+  "valid": true,
+  "input": "{\n  \"x_build\": \"7\",\n  \"proto\": \"datumesh/1\",\n  \"host\": \"files.example.net\",\n  \"generated\": \"2026-12-01T09:00:00.000000Z\",\n  \"entries\": [\n    {\n      \"x_rank\": 2,\n      \"score\": \"1\",\n      \"publisher\": \"files.example.net\",\n      \"name\": \"files.example.net/currency_pair\",\n      \"label\": \"currency pair\",\n      \"kind\": \"class\",\n      \"description\": \"A currency pair: a base and a quote currency.\",\n      \"cells\": 0\n    },\n    {\n      \"x_rank\": 2,\n      \"score\": \"1\",\n      \"publisher\": \"files.example.net\",\n      \"name\": \"files.example.net/fx_rate\",\n      \"label\": \"reference exchange rate\",\n      \"kind\": \"function\",\n      \"facets\": {\n        \"thing\": [\n          \"currency\"\n        ],\n        \"measure\": [\n          \"exchange_rate\"\n        ],\n        \"domain\": [\n          \"finance\"\n        ]\n      },\n      \"description\": \"The reference rate: units of quote per unit of base.\",\n      \"cells\": 3\n    }\n  ]\n}",
+  "host": "files.example.net"
+}

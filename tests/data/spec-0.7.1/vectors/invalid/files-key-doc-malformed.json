@@ -1,0 +1,22 @@
+{
+  "id": "invalid/files-key-doc-malformed",
+  "kind": "files",
+  "description": "spec-0.7.1: Step 5: a key document that breaks 9.2 is E_KEY_DOC.",
+  "valid": false,
+  "host": "files.example.net",
+  "env": {
+    "keys": {
+      "https": {
+        "status": 200,
+        "body": "{\n  \"host\": \"files.example.net\",\n  \"keys\": [],\n  \"proto\": \"datumesh/1\"\n}"
+      }
+    },
+    "files": {
+      "https": {
+        "status": 200,
+        "body": "{\n  \"files\": {\n    \"bindings\": \"https://files.example.net/bindings/{name}.json\",\n    \"blob\": \"https://files.example.net/blobs/{sha256}\",\n    \"catalog\": \"https://files.example.net/catalog.json\",\n    \"descriptor\": \"https://files.example.net/descriptors/{hash}.json\",\n    \"manifest\": \"https://files.example.net/manifests/{slice_id}/{members_hash}.json\",\n    \"members\": \"https://files.example.net/members/{name}.json\",\n    \"receipt\": \"https://files.example.net/receipts/{hash}.json\",\n    \"versions\": \"https://files.example.net/versions/{cell_id}.json\"\n  },\n  \"host\": \"files.example.net\",\n  \"proto\": \"datumesh/1\"\n}"
+      }
+    }
+  },
+  "error": "E_KEY_DOC"
+}

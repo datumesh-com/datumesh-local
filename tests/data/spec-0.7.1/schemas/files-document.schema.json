@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://datumesh.com/schemas/1/files-document.schema.json",
+  "title": "Datumesh files document",
+  "description": "Served at https://<host>/.well-known/datumesh-files.json by a host of plain files (SPEC.md 9.10, spec-0.7.1). Unsigned. It must agree with the key document on host and proto; every URL in it is on that host (or, for an unrooted host, on one loopback origin), and each template has exactly its placeholders, each once, which the procedure in 9.10 checks (E_FILES_DOC). Unknown members are ignored, at the top level and in files. A verifier never needs it.",
+  "type": "object",
+  "required": [
+    "files",
+    "host",
+    "proto"
+  ],
+  "properties": {
+    "host": {
+      "$ref": "defs.schema.json#/$defs/dnsName"
+    },
+    "proto": {
+      "const": "datumesh/1"
+    },
+    "files": {
+      "type": "object",
+      "required": [
+        "bindings",
+        "descriptor",
+        "receipt",
+        "versions"
+      ],
+      "properties": {
+        "receipt": {
+          "allOf": [
+            {
+              "$ref": "mesh.schema.json#/$defs/url"
+            },
+            {
+              "pattern": "\\{hash\\}"
+            }
+          ],
+          "description": "A receipt (8.3) by its hash."
+        },
+        "descriptor": {
+          "allOf": [
+            {
+              "$ref": "mesh.schema.json#/$defs/url"
+            },
+            {
+              "pattern": "\\{hash\\}"
+            }
+          ],
+          "description": "A descriptor by its fn_hash."
+        },
+        "bindings": {
+          "allOf": [
+            {
+              "$ref": "mesh.schema.json#/$defs/url"
+            },
+            {
+              "pattern": "\\{name\\}"
+            }
+          ],
+          "description": "The bindings file of a name: {name} is the full function name with each / kept."
+        },
+        "versions": {
+          "allOf": [
+            {
+              "$ref": "mesh.schema.json#/$defs/url"
+            },
+            {
+              "pattern": "\\{cell_id\\}"
+            }
+          ],
+          "description": "The versions file of a stored cell (its first page): {cell_id} is 64 lowercase hex digits."
+        },
+        "members": {
+          "allOf": [
+            {
+              "$ref": "mesh.schema.json#/$defs/url"
+            },
+            {
+              "pattern": "\\{name\\}"
+            }
+          ],
+          "description": "The members file of a function (its first page), in place of slices."
+        },
+        "manifest": {
+          "allOf": [
+            {
+              "$ref": "mesh.schema.json#/$defs/url"
+            },
+            {
+              "pattern": "\\{slice_id\\}"
+            },
+            {
+              "pattern": "\\{members_hash\\}"
+            }
+          ],
+          "description": "A slice manifest (15.13)."
+        },
+        "blob": {
+          "allOf": [
+            {
+              "$ref": "mesh.schema.json#/$defs/url"
+            },
+            {
+              "pattern": "\\{sha256\\}"
+            }
+          ],
+          "description": "Blob content (3.7)."
+        },
+        "catalog": {
+          "$ref": "mesh.schema.json#/$defs/url",
+          "description": "The publisher's catalogue (catalog.schema.json); no placeholder."
+        }
+      }
+    }
+  }
+}

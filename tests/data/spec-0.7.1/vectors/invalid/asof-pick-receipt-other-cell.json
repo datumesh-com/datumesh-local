@@ -1,0 +1,24 @@
+{
+  "id": "invalid/asof-pick-receipt-other-cell",
+  "kind": "asof-pick",
+  "description": "spec-0.7.1: The receipt is of the file's cell.",
+  "valid": false,
+  "cell_id": "4ad913b133ca2a44565a2faef8af3e7e9ef987fd5d78da202d0f447451cc9d43",
+  "host": "files.example.net",
+  "keys": {
+    "files.example.net": {
+      "https": {
+        "status": 200,
+        "body": "{\n  \"host\": \"files.example.net\",\n  \"keys\": [\n    {\n      \"alg\": \"ed25519\",\n      \"id\": \"ef08b3ab78eddfb3\",\n      \"public\": \"c5603742692c8a1fd0a70fd92848b2eeb848fedb83137dd0cad609346f834aaa\",\n      \"valid_from\": \"2020-01-01T00:00:00.000000Z\"\n    }\n  ],\n  \"proto\": \"datumesh/1\"\n}"
+      }
+    }
+  },
+  "pages": [
+    "{\n  \"versions\": [\n    {\n      \"tx\": \"2024-03-15T16:00:00.000000Z\",\n      \"receipt\": \"77c7b11be1497ac28f7002f71d2bd3e62d639bdb6f339517505c6bbe542e2c4a\",\n      \"asof\": \"2024-03-15T16:00:00.000000Z\"\n    }\n  ],\n  \"cell\": {\n    \"ns\": \"files.example.net\",\n    \"fn_hash\": \"7b58ecb8fd23b644c87951d0bd609790ff547cbb23fed27186c669ce2ce0aa80\",\n    \"fn\": \"fx_rate\",\n    \"args\": {\n      \"quote\": {\n        \"value\": \"GBP\",\n        \"type\": \"string\"\n      },\n      \"date\": {\n        \"value\": \"2024-03-15\",\n        \"type\": \"date\"\n      },\n      \"base\": {\n        \"value\": \"EUR\",\n        \"type\": \"string\"\n      }\n    }\n  }\n}"
+  ],
+  "receipts": {
+    "77c7b11be1497ac28f7002f71d2bd3e62d639bdb6f339517505c6bbe542e2c4a": "{\n  \"sig\": \"12f32dd261a3a713ebccc2329865157ce1931526b4c66da32e2632ac3ce61b5526013421b149c93314ba3c9af32e38545fc3874ab7c2932f78f6cc395963f406\",\n  \"value\": \"1.0892\",\n  \"valid\": {\n    \"date\": {\n      \"value\": \"2024-03-15\",\n      \"type\": \"date\"\n    }\n  },\n  \"type\": \"number\",\n  \"tx\": \"2024-03-15T16:00:00.000000Z\",\n  \"summary\": \"The EUR/USD reference rate for 15 March 2024, as published at 2024-03-15.\",\n  \"publisher\": \"files.example.net\",\n  \"proto\": \"datumesh/1\",\n  \"licence\": \"CC-BY-4.0\",\n  \"issued\": \"2024-03-15T16:00:00.000000Z\",\n  \"inputs\": [],\n  \"computed_by\": \"files.example.net#ef08b3ab78eddfb3\",\n  \"cell\": {\n    \"ns\": \"files.example.net\",\n    \"fn_hash\": \"7b58ecb8fd23b644c87951d0bd609790ff547cbb23fed27186c669ce2ce0aa80\",\n    \"fn\": \"fx_rate\",\n    \"args\": {\n      \"quote\": {\n        \"value\": \"USD\",\n        \"type\": \"string\"\n      },\n      \"date\": {\n        \"value\": \"2024-03-15\",\n        \"type\": \"date\"\n      },\n      \"base\": {\n        \"value\": \"EUR\",\n        \"type\": \"string\"\n      }\n    }\n  },\n  \"asof\": \"2024-03-15T16:00:00.000000Z\"\n}"
+  },
+  "asof": "2024-03-16T00:00:00.000000Z",
+  "error": "E_FILES_DOC"
+}

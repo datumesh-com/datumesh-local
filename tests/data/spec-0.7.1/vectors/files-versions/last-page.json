@@ -1,0 +1,9 @@
+{
+  "id": "files-versions/last-page",
+  "kind": "files-versions",
+  "description": "spec-0.7.1: The last page holds the rest and has no `next`.",
+  "valid": true,
+  "input": "{\n  \"versions\": [\n    {\n      \"tx\": \"2022-09-28T16:00:00.000000Z\",\n      \"receipt\": \"a0b44648a314840c14573bb6222f7a51bdcce85f4570698137ab2e0aee94608d\",\n      \"asof\": \"2022-09-28T16:00:00.000000Z\"\n    }\n  ],\n  \"cell\": {\n    \"ns\": \"files.example.net\",\n    \"fn_hash\": \"7b58ecb8fd23b644c87951d0bd609790ff547cbb23fed27186c669ce2ce0aa80\",\n    \"fn\": \"fx_rate\",\n    \"args\": {\n      \"quote\": {\n        \"value\": \"JPY\",\n        \"type\": \"string\"\n      },\n      \"date\": {\n        \"value\": \"2024-03-15\",\n        \"type\": \"date\"\n      },\n      \"base\": {\n        \"value\": \"EUR\",\n        \"type\": \"string\"\n      }\n    }\n  }\n}",
+  "cell_id": "6989cdb7ae1190ab4e4451fa55b1c0c16a5265dfd3d23ff218d602746a32d491",
+  "host": "files.example.net"
+}

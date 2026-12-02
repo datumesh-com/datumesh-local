@@ -1,0 +1,22 @@
+{
+  "id": "invalid/files-unrooted-two-origins",
+  "kind": "files",
+  "description": "spec-0.7.1: One origin: 127.0.0.1:8080 and localhost:8080 are two.",
+  "valid": false,
+  "host": "files.local.invalid",
+  "env": {
+    "keys": {
+      "https": {
+        "status": 200,
+        "body": "{\n  \"host\": \"files.local.invalid\",\n  \"keys\": [\n    {\n      \"alg\": \"ed25519\",\n      \"id\": \"ef08b3ab78eddfb3\",\n      \"public\": \"c5603742692c8a1fd0a70fd92848b2eeb848fedb83137dd0cad609346f834aaa\",\n      \"valid_from\": \"2020-01-01T00:00:00.000000Z\"\n    }\n  ],\n  \"proto\": \"datumesh/1\"\n}"
+      }
+    },
+    "files": {
+      "https": {
+        "status": 200,
+        "body": "{\n  \"files\": {\n    \"bindings\": \"http://127.0.0.1:8080/bindings/{name}.json\",\n    \"descriptor\": \"http://127.0.0.1:8080/descriptors/{hash}.json\",\n    \"receipt\": \"http://localhost:8080/r/{hash}\",\n    \"versions\": \"http://127.0.0.1:8080/versions/{cell_id}.json\"\n  },\n  \"host\": \"files.local.invalid\",\n  \"proto\": \"datumesh/1\"\n}"
+      }
+    }
+  },
+  "error": "E_FILES_DOC"
+}

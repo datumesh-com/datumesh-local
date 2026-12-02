@@ -1,0 +1,14 @@
+Copied from the Datumesh specification, branch spec-0.7.1 (not yet released), commit
+8a175cf5de4e9894a281d540b13c56c02b4b278f ("Tests: two more old pins follow spec-0.7.1"):
+
+- vectors/{files,files-bindings,files-versions,files-members,catalog,asof-pick}/*.json, the
+  matching vectors/invalid/{files-,catalog-,asof-pick-}*.json and
+  vectors/invalid/mesh-files-host-only.json: the vectors of SPEC.md 9.10 (D129-D131), made by
+  tools/gen_vectors_0_7_1.py;
+- schemas/{files-document,files-bindings,files-versions,files-members,catalog}.schema.json, for
+  reference only.
+
+The tests do not read the spec repository. tests/support/files_check.rs reimplements the checks
+of the spec's reference checker tools/files.py, and tests/files_check_vectors.rs runs it over
+these vectors, so the checks the files-publishing tests apply are the spec's. Replace these files
+with the released spec's when spec-0.7.1 is tagged (they should be byte-identical).

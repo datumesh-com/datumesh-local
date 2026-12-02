@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://datumesh.com/schemas/1/catalog.schema.json",
+  "title": "Datumesh publisher's catalogue",
+  "description": "A publisher's own catalogue (SPEC.md 9.10, spec-0.7.1), at the files document's catalog URL: the form a listing reads, which a mesh may also serve. Unsigned, like the mesh document: TLS authenticates the host. Entries are the functions and classes under host only (publisher equals host and the host of name), strictly ascending by name, checked by the procedure (E_FILES_DOC). cells is an integer as 5.5 writes integers. Unknown members are ignored.",
+  "type": "object",
+  "required": [
+    "entries",
+    "generated",
+    "host",
+    "proto"
+  ],
+  "properties": {
+    "host": {
+      "$ref": "defs.schema.json#/$defs/dnsName"
+    },
+    "proto": {
+      "const": "datumesh/1"
+    },
+    "generated": {
+      "$ref": "defs.schema.json#/$defs/instant"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "cells",
+          "kind",
+          "name",
+          "publisher"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "defs.schema.json#/$defs/functionName"
+          },
+          "kind": {
+            "enum": [
+              "class",
+              "function"
+            ]
+          },
+          "publisher": {
+            "$ref": "defs.schema.json#/$defs/dnsName"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "facets": {
+            "$ref": "defs.schema.json#/$defs/facets"
+          },
+          "cells": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      }
+    }
+  }
+}

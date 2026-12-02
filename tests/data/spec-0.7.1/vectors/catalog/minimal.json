@@ -1,0 +1,8 @@
+{
+  "id": "catalog/minimal",
+  "kind": "catalog",
+  "description": "spec-0.7.1: label, description and facets are optional; an empty catalogue is valid too.",
+  "valid": true,
+  "input": "{\n  \"proto\": \"datumesh/1\",\n  \"host\": \"files.example.net\",\n  \"generated\": \"2026-12-01T09:00:00.000000Z\",\n  \"entries\": [\n    {\n      \"publisher\": \"files.example.net\",\n      \"name\": \"files.example.net/fx_rate\",\n      \"kind\": \"function\",\n      \"cells\": 3\n    }\n  ]\n}",
+  "host": "files.example.net"
+}

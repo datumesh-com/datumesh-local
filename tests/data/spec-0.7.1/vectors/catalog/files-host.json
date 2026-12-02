@@ -1,0 +1,8 @@
+{
+  "id": "catalog/files-host",
+  "kind": "catalog",
+  "description": "spec-0.7.1: The publisher's catalogue (9.10): the functions under the host, each in the form of a catalogue entry (name, kind, label, description, publisher, facets when given) with `cells`, the count of stored cells; unsigned, like the mesh document. A listing reads it.",
+  "valid": true,
+  "input": "{\n  \"proto\": \"datumesh/1\",\n  \"host\": \"files.example.net\",\n  \"generated\": \"2026-12-01T09:00:00.000000Z\",\n  \"entries\": [\n    {\n      \"publisher\": \"files.example.net\",\n      \"name\": \"files.example.net/currency_pair\",\n      \"label\": \"currency pair\",\n      \"kind\": \"class\",\n      \"description\": \"A currency pair: a base and a quote currency.\",\n      \"cells\": 0\n    },\n    {\n      \"publisher\": \"files.example.net\",\n      \"name\": \"files.example.net/fx_rate\",\n      \"label\": \"reference exchange rate\",\n      \"kind\": \"function\",\n      \"facets\": {\n        \"thing\": [\n          \"currency\"\n        ],\n        \"measure\": [\n          \"exchange_rate\"\n        ],\n        \"domain\": [\n          \"finance\"\n        ]\n      },\n      \"description\": \"The reference rate: units of quote per unit of base.\",\n      \"cells\": 3\n    }\n  ]\n}",
+  "host": "files.example.net"
+}

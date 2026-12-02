@@ -1,0 +1,9 @@
+{
+  "id": "invalid/files-bindings-no-hash",
+  "kind": "files-bindings",
+  "description": "spec-0.7.1: A binding has fn_hash or class_hash.",
+  "valid": false,
+  "input": "{\n  \"name\": \"files.example.net/fx_rate\",\n  \"bindings\": [\n    {\n      \"since\": \"2024-01-01T00:00:00.000000Z\"\n    }\n  ]\n}",
+  "name": "files.example.net/fx_rate",
+  "error": "E_FILES_DOC"
+}

@@ -1,0 +1,9 @@
+{
+  "id": "invalid/files-bindings-bad-hash",
+  "kind": "files-bindings",
+  "description": "spec-0.7.1: fn_hash is 64 lowercase hex digits.",
+  "valid": false,
+  "input": "{\n  \"name\": \"files.example.net/fx_rate\",\n  \"bindings\": [\n    {\n      \"since\": \"2024-01-01T00:00:00.000000Z\",\n      \"fn_hash\": \"7B58ECB8FD23B644C87951D0BD609790FF547CBB23FED27186C669CE2CE0AA80\"\n    }\n  ]\n}",
+  "name": "files.example.net/fx_rate",
+  "error": "E_FILES_DOC"
+}

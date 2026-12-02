@@ -1,0 +1,10 @@
+{
+  "id": "invalid/files-versions-not-json",
+  "kind": "files-versions",
+  "description": "spec-0.7.1: A versions file is strict JSON.",
+  "valid": false,
+  "input": "{\"cell\": ",
+  "cell_id": "215033bf83445b4cbd5bf444316c3b98642b51a039fb717786925c317e2b59f7",
+  "host": "files.example.net",
+  "error": "E_FILES_DOC"
+}

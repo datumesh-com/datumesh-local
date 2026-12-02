@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://datumesh.com/schemas/1/files-members.schema.json",
+  "title": "Datumesh members file (one page)",
+  "description": "One page of the stored cells of a function on a host of plain files (SPEC.md 9.10, spec-0.7.1), in place of slices: as of the last write, sorted by cell id, at most 1,000 a page, exactly 1,000 on a page with next. Each cell_id is the id (4.4) of the cell {args, fn, fn_hash, ns} that name, fn_hash and args make, which the procedure checks (E_FILES_DOC). Unknown members are ignored.",
+  "type": "object",
+  "required": [
+    "fn_hash",
+    "members",
+    "name"
+  ],
+  "properties": {
+    "name": {
+      "$ref": "defs.schema.json#/$defs/functionName"
+    },
+    "fn_hash": {
+      "$ref": "defs.schema.json#/$defs/hex64"
+    },
+    "members": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "required": [
+          "args",
+          "cell_id"
+        ],
+        "properties": {
+          "cell_id": {
+            "$ref": "defs.schema.json#/$defs/hex64"
+          },
+          "args": {
+            "$ref": "defs.schema.json#/$defs/args"
+          }
+        }
+      }
+    },
+    "next": {
+      "type": "string",
+      "maxLength": 512,
+      "anyOf": [
+        {
+          "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+/"
+        },
+        {
+          "pattern": "^http://(127\\.0\\.0\\.1|\\[::1\\]|localhost)(:[1-9][0-9]{0,4})?/"
+        }
+      ],
+      "description": "The URL of the following page, written in advance, on the host (or, for an unrooted host, its loopback origin, 9.6). Only on a full page of exactly 1,000 entries; absent on the last page."
+    }
+  },
+  "dependentSchemas": {
+    "next": {
+      "properties": {
+        "members": {
+          "minItems": 1000
+        }
+      }
+    }
+  }
+}

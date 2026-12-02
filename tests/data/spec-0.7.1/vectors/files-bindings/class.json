@@ -1,0 +1,13 @@
+{
+  "id": "files-bindings/class",
+  "kind": "files-bindings",
+  "description": "spec-0.7.1: A class name is bound with class_hash in place of fn_hash (16.1).",
+  "valid": true,
+  "input": "{\n  \"name\": \"files.example.net/currency_pair\",\n  \"bindings\": [\n    {\n      \"since\": \"2024-01-01T00:00:00.000000Z\",\n      \"class_hash\": \"9ad06cce5e37f4a7710edecd548257f5ca27e95e714f89c8cabcf37e0aa40e4b\"\n    }\n  ]\n}",
+  "name": "files.example.net/currency_pair",
+  "asof": "2024-06-01T00:00:00.000000Z",
+  "binding": {
+    "class_hash": "9ad06cce5e37f4a7710edecd548257f5ca27e95e714f89c8cabcf37e0aa40e4b",
+    "since": "2024-01-01T00:00:00.000000Z"
+  }
+}

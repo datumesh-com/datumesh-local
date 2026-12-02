@@ -1,0 +1,21 @@
+{
+  "id": "invalid/files-not-found",
+  "kind": "files",
+  "description": "spec-0.7.1: A files host is resolved through its files document: a 404 there is E_FILES_DOC.",
+  "valid": false,
+  "host": "files.example.net",
+  "env": {
+    "keys": {
+      "https": {
+        "status": 200,
+        "body": "{\n  \"host\": \"files.example.net\",\n  \"keys\": [\n    {\n      \"alg\": \"ed25519\",\n      \"id\": \"ef08b3ab78eddfb3\",\n      \"public\": \"c5603742692c8a1fd0a70fd92848b2eeb848fedb83137dd0cad609346f834aaa\",\n      \"valid_from\": \"2020-01-01T00:00:00.000000Z\"\n    }\n  ],\n  \"proto\": \"datumesh/1\"\n}"
+      }
+    },
+    "files": {
+      "https": {
+        "status": 404
+      }
+    }
+  },
+  "error": "E_FILES_DOC"
+}

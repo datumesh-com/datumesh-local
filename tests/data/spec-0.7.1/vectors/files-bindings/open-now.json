@@ -1,0 +1,13 @@
+{
+  "id": "files-bindings/open-now",
+  "kind": "files-bindings",
+  "description": "spec-0.7.1: The binding open at the asof, by the rule of a mesh's bindings answer.",
+  "valid": true,
+  "input": "{\n  \"name\": \"files.example.net/fx_rate\",\n  \"bindings\": [\n    {\n      \"until\": \"2023-06-01T00:00:00.000000Z\",\n      \"since\": \"2023-01-01T00:00:00.000000Z\",\n      \"fn_hash\": \"b9000b5e401c02a30175957e4137e94c8462ee9e8a5444f4acba3138506faa58\"\n    },\n    {\n      \"since\": \"2024-01-01T00:00:00.000000Z\",\n      \"fn_hash\": \"7b58ecb8fd23b644c87951d0bd609790ff547cbb23fed27186c669ce2ce0aa80\"\n    }\n  ]\n}",
+  "name": "files.example.net/fx_rate",
+  "asof": "2024-02-01T00:00:00.000000Z",
+  "binding": {
+    "fn_hash": "7b58ecb8fd23b644c87951d0bd609790ff547cbb23fed27186c669ce2ce0aa80",
+    "since": "2024-01-01T00:00:00.000000Z"
+  }
+}
