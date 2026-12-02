@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.6 (Unreleased)
+## 0.5.6 (2026-12-02)
 
 The command's name and version come from the binary that calls the library (CONTRACT-docs-fixes-item4, "Found 1 Dec in the examples run").
 Tests first: `tests/local_056_command_info.rs`.
@@ -13,6 +13,7 @@ Tests first: `tests/local_056_command_info.rs`.
   `McpServer::new` and the other entry points keep the library's.
 - **`datumesh_local::VERSION`** is the library's own version, the package version of datumesh-local.
 
+## 0.5.5 (2026-11-28)
 
 The agent tools (CONTRACT-patch-0.6.1 item 8a.8: NEXT-PATCH-QUEUE items 17 to 27 and the 4 KiB small profile).
 Tests first: `tests/l055_agent_tools.rs`; readings in CONTRACT-local-0.5.5.md.
