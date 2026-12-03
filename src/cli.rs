@@ -485,7 +485,10 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
             let (reply, listing) = r.describe_listing(id)?;
             out.write_all(&reply.body).map_err(io)?;
             out.write_all(b"\n").map_err(io)?;
-            if let Some(sentence) = r.describe_unbound(id, reply.status) {
+            // A listed name is not unbound: its refusal says where it is read, and why not here (spec-0.7.1 S3).
+            if reply.is_listed() {
+                writeln!(err, "{}", reply.detail.as_deref().unwrap_or_default()).map_err(io)?;
+            } else if let Some(sentence) = r.describe_unbound(id, reply.status) {
                 writeln!(err, "{sentence}").map_err(io)?;
             }
             // A function's tests, after the answer (CONTRACT-0.4.9 L1): the count, the last run, one line per case.
@@ -507,6 +510,9 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
             let reply = r.explain(q, depth)?;
             out.write_all(&reply.body).map_err(io)?;
             out.write_all(b"\n").map_err(io)?;
+            if reply.is_listed() {
+                writeln!(err, "{}", reply.detail.as_deref().unwrap_or_default()).map_err(io)?;
+            }
             Ok(if reply.status == 200 { 0 } else { 3 })
         }
         "find" => {
@@ -529,6 +535,9 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                     ];
                     if let Some(source) = &f.source {
                         m.push(("source".into(), s(source.clone())));
+                    }
+                    if let (true, Some(mesh)) = (f.listed, &f.mesh) {
+                        m.push(("listed".into(), s(format!("listed from {mesh}"))));
                     }
                     Value::Object(m)
                 })

@@ -218,6 +218,16 @@ impl From<Error> for ToolError {
                     ("functions", Value::Array(list.iter().map(missing_json).collect())),
                 ])),
             },
+            Error::ListedElsewhere { mesh, name, detail } => ToolError {
+                code: Some("E_LISTED_ELSEWHERE".into()),
+                detail: e.to_string(),
+                body: Some(obj(vec![
+                    ("error", s("E_LISTED_ELSEWHERE")),
+                    ("mesh", s(mesh)),
+                    ("name", s(name)),
+                    ("detail", s(detail)),
+                ])),
+            },
             Error::Refused { code, detail } => ToolError {
                 code: Some(code.clone()),
                 detail: e.to_string(),
@@ -1029,7 +1039,8 @@ impl McpServer {
         }
         let answer = json::parse(&reply.body).unwrap_or(Value::Null);
         let mut members = vec![("status", num(u64::from(reply.status))), ("describe", answer.clone())];
-        let unbound = self.resolver.describe_unbound(id, reply.status);
+        // A listed name is not unbound: its refusal carries the detail instead (spec-0.7.1 S3).
+        let unbound = if reply.is_listed() { None } else { self.resolver.describe_unbound(id, reply.status) };
         if let Some(sentence) = &unbound {
             members.push(("error", s("E_NAME_UNBOUND")));
             members.push(("detail", s(sentence)));
@@ -1709,6 +1720,11 @@ fn published(mut entry: Value, found: &crate::Found) -> Value {
         if let Some(source) = &found.source {
             m.push(("source".into(), s(source)));
         }
+        // A listed result says where it is read (spec-0.7.1 S3): the text as the small profile keeps it, the mesh too.
+        if let (true, Some(mesh)) = (found.listed, &found.mesh) {
+            m.push(("listed".into(), s(format!("listed from {mesh}"))));
+            m.push(("mesh".into(), s(mesh)));
+        }
     }
     entry
 }
@@ -1870,7 +1886,13 @@ fn find_text(v: &Value) -> String {
     let total = total.unwrap_or(results.len());
     let mut lines = vec![format!("{total} results:")];
     for r in results.iter().take(FIND_LISTED) {
-        lines.push(format!("- {} ({}): {}", scalar(r.get("name")), scalar(r.get("kind")), scalar(r.get("call"))));
+        let mut line = format!("- {} ({}): {}", scalar(r.get("name")), scalar(r.get("kind")), scalar(r.get("call")));
+        // A listed result says it is listed from its mesh (spec-0.7.1 S3), in the text of both profiles.
+        let listed = scalar(r.get("listed"));
+        if !listed.is_empty() {
+            line.push_str(&format!("; {listed}"));
+        }
+        lines.push(line);
     }
     if total > results.len() {
         lines.push(format!("... and {} more; this answer gives the first {}.", total - results.len(), results.len()));
@@ -2141,7 +2163,7 @@ fn small_entry(entry: Value) -> Value {
     let Value::Object(members) = entry else { return entry };
     let kept = members
         .into_iter()
-        .filter(|(k, _)| matches!(k.as_str(), "name" | "kind" | "call" | "description" | "label" | "source"))
+        .filter(|(k, _)| matches!(k.as_str(), "name" | "kind" | "call" | "description" | "label" | "source" | "listed"))
         .map(|(k, v)| {
             let v = match v {
                 Value::String(t) if k == "description" && t.chars().count() > SMALL_DESCRIPTION => {
