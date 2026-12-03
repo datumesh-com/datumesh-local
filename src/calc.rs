@@ -490,6 +490,13 @@ impl Resolver {
             .find_map(|k| v.get(k).and_then(Value::as_str))
             .map(str::to_string)
             .unwrap_or_else(|| format!("status {status}"));
+        // A name the forward mesh lists from another mesh (spec-0.7.1 S3): the mesh and the name are kept.
+        if code == "E_LISTED_ELSEWHERE" {
+            let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+            let (mesh, name) = (text("mesh"), text("name"));
+            let detail = format!("{name} is listed from {mesh}: that mesh holds its description, not its cells");
+            return Err(Error::ListedElsewhere { mesh, name, detail });
+        }
         let detail = v.get("detail").and_then(crate::calculus::literal_text).unwrap_or_else(|| code.clone());
         Err(Error::Client { code, detail })
     }
