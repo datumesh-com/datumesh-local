@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Listed names (spec-0.7.1 S3; SPEC 5.5, 16.8).** A mesh may list a function of another mesh: it holds its description, not
+  its cells. Tests first: `tests/listed_names.rs`, on the world of `tests/support/listed.rs`.
+  - `find` marks a listed result `listed from <mesh>`, the mesh as the mesh gave it: the CLI result's `listed` member, the MCP
+    line (both profiles) and, in the full profile, the entry's `listed` and `mesh`. A result the mesh holds is not marked.
+  - A listed result is refused as a mesh's name only when its `mesh` is the origin of its host (`https://<host>`) or the peer
+    map's origin for it. Any other `mesh` is not used.
+  - `get`, `describe`, `explain`, `prefetch` and a calc of a listed name whose host is not allowed answer with the listing
+    mesh's code, `E_LISTED_ELSEWHERE` (with `mesh` and `name`, and no `detail` in the envelope), and say that the host is not
+    allowed, with `datumesh allow add <host>`. The allowed forward mesh is asked for the name's description; the host is never
+    asked, and no answer says `offline` for it. The MCP `get`, `describe` and `calc` tools give the same, with the code, the mesh and
+    the name in the error body. `get`, `describe` and `explain` exit 3.
+  - `describe` of a listed name is not `E_NAME_UNBOUND`.
+  - `calc --remote` (and the MCP `calc` tool) keep `mesh` and `name` of an `E_LISTED_ELSEWHERE` answer.
+  - Unknown members of a describe answer are ignored (core 0.3.15, 16.8); a member of another kind is still refused.
+  - Public API: `Found::listed`, `Found::mesh`, and the `Error::ListedElsewhere` variant (`mesh`, `name`, `detail`).
+  - Dependency: datumesh-core is taken from its branch `spec-0.7.1` (a `[patch.crates-io]`) until 0.3.15 is released.
+
 ## 0.5.7 (2026-12-02)
 
 A refused read is never an absent cell (item 5 of 2 Dec, CONTRACT-item5-rate-limited-reads.md).
