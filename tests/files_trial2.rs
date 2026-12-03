@@ -80,13 +80,10 @@ fn an_option_after_to_folder_is_not_taken_as_its_folder() {
 /// Later than any clock these tests run under.
 const FUTURE: &str = "2099-01-01T00:00:00.000000Z";
 
-/// `rate`, bound from `FUTURE`, with one cell (the cell's own times are in the past).
+/// `rate`, bound from `FUTURE`, with no cell: a cell's `tx` is at or before now, so before the bound, and publish
+/// refuses a cell of a name not bound as of its `tx` (today's "is not bound as of <tx>", which stays).
 fn future_lines() -> Vec<String> {
-    let d = day(1);
-    vec![
-        format!(r#"{{"bound": "{FUTURE}", "function": {}, "signature": {RATE_SIG}}}"#, q(RATE)),
-        cell_line(RATE, &rate_args("EUR", "USD", &d), &number("1.1622"), &first_tx(&d), &first_tx(&d)),
-    ]
+    vec![format!(r#"{{"bound": "{FUTURE}", "function": {}, "signature": {RATE_SIG}}}"#, q(RATE))]
 }
 
 /// The lines of a past bound (`BOUND`): the same cell.
