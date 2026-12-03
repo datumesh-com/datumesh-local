@@ -911,7 +911,20 @@ impl Resolver {
         }
         let target = match mesh.resolve(&rest, false) {
             Ok(t) => t,
-            Err(_) => return Ok(self.mesh_reply(mesh.cell(&rest, None), Source::Local)),
+            Err(_) => {
+                // A name not bound as of now: read from the files when the host is one, which the answer says; a binding
+                // that starts later says when (the store holds it once imported).
+                let mut reply = self.mesh_reply(mesh.cell(&rest, None), files_source.clone().unwrap_or(Source::Local));
+                if files_source.is_some() {
+                    if let Some(l) = s.store.resolve_binding(&name, END).map_err(|e| Error::Store(e.to_string()))? {
+                        let now = s.now();
+                        if l.tx.as_str() > now.as_str() {
+                            reply.detail = Some(format!("E_NAME_UNBOUND: {name} is bound from {}", l.tx));
+                        }
+                    }
+                }
+                return Ok(reply);
+            }
         };
         if let Some(f) = s.index.forwarded(target.rest())? {
             let mut reply = Reply::new(f.status, f.body, Source::Forwarded { mesh: f.mesh });

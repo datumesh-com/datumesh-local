@@ -134,6 +134,14 @@ pub(crate) fn publish_to_folder(
         }
         None => config.config_dir.join("keys").join(format!("{host}.key")),
     };
+    // A key inside the folder would be published with it: refused before anything is written or made.
+    if resolved(&key_path).starts_with(resolved(folder)) {
+        return Err(Error::Request(format!(
+            "{} is inside {}: it would be published; keep the key outside the folder",
+            key_path.display(),
+            folder.display()
+        )));
+    }
     let fresh = key_arg.is_none() && !key_path.exists();
     let key = MachineKey::load_or_create(&key_path)?;
     if fresh {
@@ -144,6 +152,22 @@ pub(crate) fn publish_to_folder(
     // The folder as it is, verified first.
     let state = FolderState::read(folder, host, &key)?;
     let now = datumesh_engine::SystemClock.now();
+    // A binding that starts later than now is written (9.7), and the name is unbound until then: said on stderr.
+    let now_text = now.to_string();
+    for l in &lines {
+        let (Some(name), Some(bound)) =
+            (l.get("function").and_then(Value::as_str), l.get("bound").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        if bound > now_text.as_str() {
+            writeln!(
+                err,
+                "warning: {name} is bound from {bound}, later than now ({now_text}): it is unbound until then, and reads before it are not covered (E_NAME_UNBOUND)"
+            )
+            .map_err(|e| Error::Request(e.to_string()))?;
+        }
+    }
 
     // A store of this run, seeded with the folder's descriptors, bindings and key document.
     let tmp = config.data_dir.join(format!("files-publish-{}", std::process::id()));
@@ -175,6 +199,30 @@ pub(crate) fn publish_to_folder(
     report.push(("key".into(), Value::String(key_path.to_string_lossy().into_owned())));
     report.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Value::Object(report))
+}
+
+/// A path as the file system names it, for comparing: absolute, its existing part canonical (symbolic links and `..`
+/// resolved), and the part not yet made appended as given.
+fn resolved(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = abs.clone();
+    loop {
+        if let Ok(base) = cur.canonicalize() {
+            let mut out = base;
+            for part in tail.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let (Some(name), Some(parent)) = (cur.file_name(), cur.parent()) else { return abs };
+        tail.push(name.to_os_string());
+        cur = parent.to_path_buf();
+    }
 }
 
 /// The writes of a run: a path, its bytes, and whether the file existed.

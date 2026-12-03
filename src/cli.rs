@@ -82,6 +82,12 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   (a read fetches the foreign slices it needs, up to slice_fetch_max members per evaluation in config.json,
    default 50000; past it E_SLICE_FETCH_LIMIT, and prefetch holds a slice first)";
 
+/// `datumesh publish --help` (stdout, exit 0): the forms of publish.
+const PUBLISH_USAGE: &str = "usage: datumesh publish <file.jsonl>
+  datumesh publish --to <mesh url> --namespace <ns> --key <file> [--export <file>] <name>...
+  datumesh publish --to-folder <dir> --host <domain> [--key <file>] <file.jsonl>...
+";
+
 /// Whether `d` is a domain the allowlist takes: lowercase labels of letters, digits and hyphens, joined
 /// by dots, with no trailing dot (no scheme, path, port, uppercase or other character).
 fn valid_domain(d: &str) -> bool {
@@ -113,6 +119,13 @@ fn publish_to_folder_command(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32, Failure> {
+    // The folder is the word after --to-folder, and never another option (Args::parse would take --host for it).
+    if let Some(i) = rest.iter().position(|a| a == "--to-folder") {
+        match rest.get(i + 1) {
+            Some(v) if !v.starts_with("--") => {}
+            _ => return Err(Failure::Usage("publish --to-folder needs a folder path: --to-folder <dir>".into())),
+        }
+    }
     let a = Args::parse(rest, &["--to-folder", "--host", "--key"], &[])?;
     let (Some(folder), Some(host)) = (a.value("--to-folder"), a.value("--host")) else {
         return Err(Failure::Usage("publish --to-folder: a folder and --host <domain>".into()));
@@ -370,9 +383,15 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
     if cmd == "allow" {
         return allow_command(&config, rest, out);
     }
+    if cmd == "publish" && rest.iter().any(|a| a == "--help" || a == "-h") {
+        out.write_all(PUBLISH_USAGE.as_bytes()).map_err(io)?;
+        return Ok(0);
+    }
     if cmd == "publish" && rest.iter().any(|a| a == "--to-folder") {
         return publish_to_folder_command(&config, rest, out, err);
     }
+    // Where the configuration is, for the way to read over plain http (a transport failure's line).
+    let config_file = config.config_dir.join("config.json");
     let r = Resolver::open(config)?;
     match cmd.as_str() {
         "get" => {
@@ -413,6 +432,23 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                 }
                 if let Some(d) = &reply.detail {
                     line.push_str(&format!("; {d}"));
+                }
+                // A failed https read of a host names the way to read its folder over plain http (a peers entry).
+                let text = q.as_str();
+                let host = text
+                    .strip_prefix("cell://")
+                    .unwrap_or(text)
+                    .split(|c: char| c == '/' || c == '(' || c == '?')
+                    .next();
+                if let (Source::Unavailable, Some(host), true) = (
+                    &reply.source,
+                    host.filter(|h| !h.is_empty()),
+                    matches!(&reply.detail, Some(d) if d.contains("https://")),
+                ) {
+                    line.push_str(&format!(
+                        "; to read a folder served over plain http, map {host} to its origin in \"peers\" in {}, for example \"peers\": {{\"{host}\": \"http://127.0.0.1:8000\"}}",
+                        config_file.display()
+                    ));
                 }
                 // A withdrawn cell (or a label through one) is not covered, and the reason says why (CONTRACT-round-0.7 R1).
                 let reason = reply.envelope().and_then(|v| v.get("reason").and_then(Value::as_str).map(str::to_string));
