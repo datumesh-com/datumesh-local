@@ -694,7 +694,13 @@ impl Resolver {
             Parse::Refused(why) => return Err(Error::Request(why)),
             Parse::Malformed => match canon_refusal(&text) {
                 Some(detail) => Reply::error(ErrorCode::CanonName, detail),
-                None => self.mesh_reply(self.mesh().cell(&text, None), Source::Local),
+                None => {
+                    // A call whose name is unbound: read from the files when its host is one (the answer says so).
+                    let (source, detail) = self.unbound_source(text.split('(').next().unwrap_or("").trim());
+                    let mut reply = self.mesh_reply(self.mesh().cell(&text, None), source);
+                    reply.detail = detail;
+                    reply
+                }
             },
             Parse::Plain if references && !text.trim_start().starts_with("cell://") && !text.contains('(') => {
                 return self.reference(trimmed);
@@ -702,6 +708,27 @@ impl Resolver {
             Parse::Plain => self.answer(&aliases.expand_request(request), &Cell::new(false), members)?,
         };
         Ok(Got::Reply(reply))
+    }
+
+    /// The source and the detail of an unbound name's answer. A host of plain files (9.10) gives `Source::Files`, and a
+    /// binding that starts later than now (held once imported) says when it starts.
+    fn unbound_source(&self, name: &str) -> (Source, Option<String>) {
+        let s = &self.shared;
+        let host = host_of(name);
+        if is_unrooted(host) || !datumesh_formula::names::is_function_name(name) || s.may_fetch(host).is_err() {
+            return (Source::Local, None);
+        }
+        match s.files_host(host) {
+            Ok(Some(_)) => {}
+            _ => return (Source::Local, None),
+        }
+        let detail = match s.store.resolve_binding(name, END) {
+            Ok(Some(l)) if l.tx.as_str() > s.now().as_str() => {
+                Some(format!("E_NAME_UNBOUND: {name} is bound from {}", l.tx))
+            }
+            _ => None,
+        };
+        (Source::Files { origin: format!("https://{host}") }, detail)
     }
 
     /// A plain reference read through the first find mesh (R4): its resolution, `exact` read in

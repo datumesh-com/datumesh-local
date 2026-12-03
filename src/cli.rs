@@ -435,11 +435,7 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                 }
                 // A failed https read of a host names the way to read its folder over plain http (a peers entry).
                 let text = q.as_str();
-                let host = text
-                    .strip_prefix("cell://")
-                    .unwrap_or(text)
-                    .split(|c: char| c == '/' || c == '(' || c == '?')
-                    .next();
+                let host = text.strip_prefix("cell://").unwrap_or(text).split(['/', '(', '?']).next();
                 if let (Source::Unavailable, Some(host), true) = (
                     &reply.source,
                     host.filter(|h| !h.is_empty()),
