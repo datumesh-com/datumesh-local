@@ -421,9 +421,8 @@ dependencies = [
 
 [[package]]
 name = "datumesh-core"
-version = "0.3.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c13436dad1b2821a564fdf744f4217e7eb8f5b8c2823b4128aee759ff44730a"
+version = "0.3.15"
+source = "git+https://github.com/datumesh-com/datumesh-core?branch=spec-0.7.1#0e90c286a3c640a60eb3082d9920cdd9c0b64552"
 dependencies = [
  "curve25519-dalek",
  "sha2",
