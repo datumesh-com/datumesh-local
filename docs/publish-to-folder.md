@@ -25,7 +25,7 @@ your usual home out of it:
 export DATUMESH_HOME="$PWD/datumesh-home"
 ```
 
-(Install the command first if you have not: `cargo install datumesh`.)
+(Install the command first if you have not: `cargo install datumesh`. Until files publishing is released, install the trial build: `cargo install --git https://github.com/datumesh-com/datumesh --branch files-publishing datumesh`.)
 
 ## 2. Write the publish lines
 
