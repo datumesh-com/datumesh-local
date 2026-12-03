@@ -134,10 +134,19 @@ fn prefetch_offline_or_of_a_host_not_allowed_fetches_nothing() {
     let r = resolver(&dir, &up);
     r.set_offline(true);
     assert!(matches!(r.prefetch(FX_SLICE, None, false), Err(datumesh_local::Error::ForeignUnavailable(_))));
+    // Offline asks nothing of anyone.
+    assert_eq!(up.requests(), 0);
     r.set_offline(false);
+    // A host not in the allowlist is never contacted (example.org has no server here at all). Since spec-0.7.1 (S3)
+    // the allowed forward mesh may be asked whether the name is listed elsewhere, so requests to it are not counted;
+    // what this guards is that nothing of the name is fetched or kept.
     assert!(matches!(
         r.prefetch("example.org/x/f(a: *)", None, false),
         Err(datumesh_local::Error::ForeignUnavailable(d)) if d.starts_with("not allowed")
     ));
-    assert_eq!(up.requests(), 0);
+    r.set_offline(true);
+    assert!(
+        matches!(r.prefetch("example.org/x/f(a: *)", None, false), Err(datumesh_local::Error::ForeignUnavailable(_))),
+        "nothing of the name was kept"
+    );
 }
