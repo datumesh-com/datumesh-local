@@ -11,6 +11,13 @@
 //! * `127.0.0.1:8000`, the page's dry-run server, becomes the port of a loopback static server serving `site/` (the
 //!   tests' `StaticServer`, in place of `python3 -m http.server` and of the real host). Blocks marked ```sh no-run are
 //!   not run.
+//! * The block marked ```sh install, the page's one install command, is not run here (a `cargo install` is minutes):
+//!   `the_install_line_names_the_trial_build` checks that it is exactly `cargo install --git <CLI_REPO> --branch
+//!   <CLI_BRANCH> <CLI_CRATE>` and that the page names no other install; the ignored
+//!   `the_install_lines_branch_depends_on_this_repos_branch` (CI's `install-line` job) checks that the CLI branch's
+//!   Cargo.toml builds the crate `datumesh` on this repository's `files-publishing` branch; and the same job runs the
+//!   line. So an install line that installs nothing, or installs a build without files publishing, fails
+//!   (RULINGS-2026-11-30.md, the publishing trial rerun, item 4).
 //! * A text block's every line matches a line of the output (stdout and stderr), `...` matching any text.
 //!
 //! Written before the command exists: today the page's `publish --to-folder` is a usage error, so the test fails there.
@@ -28,6 +35,15 @@ use common::TempDir;
 use files_host::StaticServer;
 
 const PAGE: &str = "docs/publish-to-folder.md";
+
+/// The command's repository, branch and crate that the page's install line names: the trial build, until files
+/// publishing is released (then the line becomes `cargo install datumesh` of the release, and these change with it).
+const CLI_REPO: &str = "https://github.com/datumesh-com/datumesh";
+const CLI_BRANCH: &str = "files-publishing";
+const CLI_CRATE: &str = "datumesh";
+/// This repository and the branch the trial build depends on (the branch this work is merged to).
+const LIB_REPO: &str = "https://github.com/datumesh-com/datumesh-local";
+const LIB_BRANCH: &str = "files-publishing";
 
 /// A fenced block of the page: its info string and its lines.
 struct Block {
@@ -329,4 +345,88 @@ fn the_runner_splits_and_matches_as_a_shell_would() {
     assert!(matches(r#"..."outcome":"ok"..."#, r#"{"asof":"t","outcome":"ok","receipt":{}}"#));
     assert!(!matches("site/receipts/....json", "site/versions/a.json"));
     assert!(matches("site/receipts/....json", "site/receipts/ab12.json"));
+}
+
+/// The commands of the page's ```sh install block (comments and blank lines dropped).
+fn install_block(text: &str) -> Vec<String> {
+    let installs: Vec<Block> = blocks(text).into_iter().filter(|b| b.info == "sh install").collect();
+    assert_eq!(installs.len(), 1, "{PAGE}: one ```sh install block, the install command");
+    installs[0].lines.iter().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+}
+
+#[test]
+fn the_install_line_names_the_trial_build() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(PAGE)).unwrap();
+    let commands = install_block(&text);
+    let want = format!("cargo install --git {CLI_REPO} --branch {CLI_BRANCH} {CLI_CRATE}");
+    assert_eq!(commands, vec![want], "{PAGE}: the install block installs the trial build, and nothing else");
+    // No other install on the page: `cargo install datumesh` of crates.io has no files publishing yet.
+    let elsewhere: Vec<&str> = {
+        let mut in_install = false;
+        text.lines()
+            .filter(|l| {
+                if l.starts_with("```") {
+                    in_install = l.trim() == "```sh install";
+                    return false;
+                }
+                !in_install && l.contains("cargo install")
+            })
+            .collect()
+    };
+    assert!(elsewhere.is_empty(), "{PAGE}: an install outside the install block: {elsewhere:?}");
+    // The install block comes before the first command it is needed for.
+    let install_at = text.find("```sh install").unwrap();
+    let first_command = text.find("datumesh publish").unwrap();
+    assert!(install_at < first_command, "{PAGE}: the install comes before the first datumesh command");
+    // The repository this test names as LIB_REPO is this crate's.
+    let manifest = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    assert!(manifest.contains(&format!("repository = \"{LIB_REPO}\"")), "LIB_REPO is this repository");
+}
+
+/// The quoted value of `key = "..."` in a TOML inline table or line.
+fn toml_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let at = line.find(&format!("{key} = \""))? + key.len() + 4;
+    line[at..].split('"').next()
+}
+
+#[test]
+#[ignore = "network: CI's install-line job (fetches the CLI branch's Cargo.toml from GitHub)"]
+fn the_install_lines_branch_depends_on_this_repos_branch() {
+    let raw = format!(
+        "{}/{CLI_BRANCH}/Cargo.toml",
+        CLI_REPO.replace("https://github.com/", "https://raw.githubusercontent.com/")
+    );
+    let o = std::process::Command::new("curl").args(["-sSfL", "--retry", "3", &raw]).output().unwrap();
+    assert!(o.status.success(), "{raw}: {}", String::from_utf8_lossy(&o.stderr));
+    let toml = String::from_utf8(o.stdout).unwrap();
+    // The crate named by the install line is the package there, with a binary `datumesh`.
+    let package = toml.split("\n[").next().unwrap();
+    assert_eq!(
+        package.lines().find_map(|l| toml_value(l, "name")),
+        Some(CLI_CRATE),
+        "{raw}: the package is {CLI_CRATE}\n{toml}"
+    );
+    // It depends on this repository's branch, by git, not on a crates.io release.
+    let dep = toml
+        .lines()
+        .find(|l| l.trim_start().starts_with("datumesh-local"))
+        .unwrap_or_else(|| panic!("{raw}: no datumesh-local dependency\n{toml}"));
+    let git = toml_value(dep, "git").map(|g| g.trim_end_matches(".git").trim_end_matches('/'));
+    assert_eq!(git, Some(LIB_REPO), "{raw}: datumesh-local from this repository: {dep}");
+    assert_eq!(toml_value(dep, "branch"), Some(LIB_BRANCH), "{raw}: on its {LIB_BRANCH} branch: {dep}");
+}
+
+#[test]
+fn the_page_says_what_tx_asof_and_bound_mean() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(PAGE)).unwrap();
+    let heading = text
+        .lines()
+        .find(|l| l.starts_with("## ") && l.contains("`tx`") && l.contains("`asof`") && l.contains("`bound`"))
+        .unwrap_or_else(|| panic!("{PAGE}: a section on `tx`, `asof` and `bound`"));
+    let at = text.find(heading).unwrap();
+    let section = &text[at..at + text[at + 3..].find("\n## ").map_or(text.len() - at, |n| n + 3)];
+    // It cites the specification's rules, the order of the times and what a late bound does.
+    for want in ["SPEC.md 8.2", "9.7", "9.10", "tx <= asof <= issued", "E_NAME_UNBOUND", "Worked choice"] {
+        assert!(section.contains(want), "{PAGE}: the section on the times says {want:?}");
+    }
 }

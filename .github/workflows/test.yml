@@ -46,6 +46,25 @@ jobs:
         env:
           UPSTREAM_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
 
+  # The publishing trial rerun, item 4: the install line of docs/publish-to-folder.md installs a datumesh that has
+  # files publishing. The ignored test checks the CLI branch's Cargo.toml depends on this repository's branch; then
+  # the page's ```sh install line is run as written (into a scratch root) and the binary it installed is asked for
+  # its usage, which must list publish --to-folder.
+  install-line:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.99 --profile minimal && rustup default 1.99
+      - run: cargo test --locked --test files_agent_example the_install_lines_branch_depends_on_this_repos_branch -- --ignored --exact
+      - name: the page's install line, run
+        run: |
+          line="$(awk '/^```sh install$/{f=1;next} /^```/{f=0} f && /^cargo install /' docs/publish-to-folder.md)"
+          test -n "$line" || { echo "docs/publish-to-folder.md: no install line in a \`\`\`sh install block"; exit 1; }
+          echo "$line"
+          eval "$line --root \"$RUNNER_TEMP/dm\""
+          "$RUNNER_TEMP/dm/bin/datumesh" --version
+          "$RUNNER_TEMP/dm/bin/datumesh" --help | grep -- '--to-folder'
+
   lint:
     runs-on: ubuntu-latest
     steps:
