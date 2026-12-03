@@ -567,7 +567,7 @@ impl Resolver {
     fn check_key_document(&self, host: &str, key_id: &str, now: &str) -> Result<(), Error> {
         let s = &self.shared;
         s.may_fetch(host).map_err(rooting)?;
-        s.patient(|| s.client.key_document(host, false))
+        s.patient(host, || s.client.key_document(host, false))
             .map_err(|e| rooting(format!("{host}'s key document: {}", rejection_detail(&e))))?;
         let bytes = s
             .client

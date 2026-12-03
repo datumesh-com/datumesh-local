@@ -156,7 +156,7 @@ impl Shared {
         if let Some(f) = self.files.read().unwrap_or_else(|p| p.into_inner()).get(host) {
             return Ok(Some(f.clone()));
         }
-        match self.patient(|| self.client.resolve(host)) {
+        match self.patient(host, || self.client.resolve(host)) {
             Ok(_) => return Ok(None),
             Err(e) if e.code == ErrorCode::MeshDoc => {
                 // Its status tells a missing mesh document (404, the files may be there) from a failing one (the mesh
@@ -453,7 +453,7 @@ impl Shared {
 pub(crate) fn error_reply(e: &ClientError) -> crate::resolver::Reply {
     match files_code(e) {
         Some(code) => files_reply(&code, e.detail.split_once(": ").map(|(_, d)| d).unwrap_or("").to_string()),
-        None => crate::resolver::Reply::error(e.code, crate::resolver::rejection_detail(e)),
+        None => crate::resolver::Reply::client_failure(e),
     }
 }
 

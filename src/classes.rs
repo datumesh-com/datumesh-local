@@ -307,7 +307,15 @@ impl Shared {
         }
         let doc = self.client.resolve(host)?;
         let url = format!("{}?name={}", doc.bindings, pct(name));
-        let (status, body) = self.patient(|| self.get_text(&url))?;
+        let (status, body) = crate::fetch::patient_read(host, || {
+            self.get_text(&url).map(|(s, b)| {
+                if s == 429 {
+                    crate::fetch::Attempt::Limited(None)
+                } else {
+                    crate::fetch::Attempt::Answered((s, b))
+                }
+            })
+        })?;
         if status != 200 {
             return Err(ce(ErrorCode::InputUnavailable, format!("{url}: status {status}")));
         }
@@ -319,7 +327,15 @@ impl Shared {
         let describe = doc
             .url("describe", &[("id", enc.as_str())])
             .ok_or_else(|| ce(ErrorCode::MeshDoc, format!("{host} has no describe endpoint")))?;
-        let (status, answer) = self.patient(|| self.get_text(&describe))?;
+        let (status, answer) = crate::fetch::patient_read(host, || {
+            self.get_text(&describe).map(|(s, b)| {
+                if s == 429 {
+                    crate::fetch::Attempt::Limited(None)
+                } else {
+                    crate::fetch::Attempt::Answered((s, b))
+                }
+            })
+        })?;
         if status != 200 {
             return Err(ce(ErrorCode::InputUnavailable, format!("{describe}: status {status}")));
         }

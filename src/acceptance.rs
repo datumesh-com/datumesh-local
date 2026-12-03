@@ -76,6 +76,11 @@ pub struct RegisteredDataset {
     pub licence_hash: Option<String>,
     /// The quoted clauses of the dataset, when they could be read.
     pub clauses: Option<String>,
+    /// Why the register's licence hash could not be read, when it could not (a refused read says it was rate
+    /// limited). `None` when it was read, or the dataset has none (datumesh-local 0.5.7).
+    pub hash_note: Option<String>,
+    /// Why the clauses could not be read, when they could not (datumesh-local 0.5.7).
+    pub clauses_note: Option<String>,
 }
 
 /// What `licence accept` showed and recorded.
@@ -239,7 +244,14 @@ impl Resolver {
             return (Vec::new(), Some("no forward mesh is configured, so the register is not read".into()));
         };
         let class = format!("{mesh}/register/dataset");
-        let fetched = self.shared.client.slice(&mesh, &format!("{class}/licence_page?code=*&source=*"), None);
+        let fetched = crate::fetch::patient_read(&mesh, || {
+            let f = self.shared.client.slice(&mesh, &format!("{class}/licence_page?code=*&source=*"), None)?;
+            Ok(if f.status == 429 {
+                crate::fetch::Attempt::Limited(f.answer.retry_after_seconds)
+            } else {
+                crate::fetch::Attempt::Answered(f)
+            })
+        });
         let members = match fetched.map(|f| json::parse(&f.body)) {
             Ok(Ok(v)) => match v.get("members") {
                 Some(Value::Array(m)) => m.clone(),
@@ -265,18 +277,37 @@ impl Resolver {
             };
             let (source, code) = (arg("source"), arg("code"));
             let call = |method: &str| format!("{class}/{method}(source: {}, code: {})", quoted(&source), quoted(&code));
-            let licence_hash = self
-                .get(&call("licence_hash"))
-                .ok()
-                .and_then(|reply| reply.receipt().map(|rc| rc.value().lexical().to_string()));
-            let clauses =
-                self.get(&call("licence_clauses")).ok().and_then(|reply| self.blob_of(&reply).ok().flatten()).and_then(
-                    |b| match b.content {
-                        crate::resolver::BlobContent::Text(t) => Some(t),
-                        _ => None,
+            // A read that failed says why (a refused read says it was rate limited). A read with no value is no hash,
+            // as for a dataset with none: only a failure is said.
+            let read = |method: &str| -> Result<Option<crate::Reply>, String> {
+                match self.get(&call(method)) {
+                    Err(e) => Err(e.to_string()),
+                    Ok(reply) if reply.receipt().is_some() => Ok(Some(reply)),
+                    Ok(reply) if reply.outcome().as_deref() == Some("error") => {
+                        Err(reply.detail.clone().unwrap_or_else(|| "the read failed".into()))
+                    }
+                    Ok(_) => Ok(None),
+                }
+            };
+            let (licence_hash, hash_note) = match read("licence_hash") {
+                Ok(reply) => (reply.and_then(|r| r.receipt().map(|rc| rc.value().lexical().to_string())), None),
+                Err(why) => (None, Some(why)),
+            };
+            let (clauses, clauses_note) = match read("licence_clauses") {
+                Ok(None) => (None, None),
+                Ok(Some(reply)) => match self.blob_of(&reply) {
+                    Ok(Some(b)) => match b.content {
+                        crate::resolver::BlobContent::Text(t) => (Some(t), None),
+                        crate::resolver::BlobContent::Unavailable(why)
+                        | crate::resolver::BlobContent::Mismatch(why) => (None, Some(why)),
+                        _ => (None, None),
                     },
-                );
-            out.push(RegisteredDataset { source, code, licence_hash, clauses });
+                    Ok(None) => (None, None),
+                    Err(e) => (None, Some(e.to_string())),
+                },
+                Err(why) => (None, Some(why)),
+            };
+            out.push(RegisteredDataset { source, code, licence_hash, clauses, hash_note, clauses_note });
         }
         (out, None)
     }

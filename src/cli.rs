@@ -861,8 +861,15 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                     }
                     for d in &acc.datasets {
                         writeln!(out, "register dataset {}/{}", d.source, d.code).map_err(io)?;
-                        if let Some(h) = &d.licence_hash {
-                            writeln!(out, "  licence hash {h}").map_err(io)?;
+                        match (&d.licence_hash, &d.hash_note) {
+                            (Some(h), _) => writeln!(out, "  licence hash {h}").map_err(io)?,
+                            (None, Some(why)) => {
+                                writeln!(out, "  licence hash: the register could not be read ({why})").map_err(io)?
+                            }
+                            (None, None) => {}
+                        }
+                        if let Some(why) = &d.clauses_note {
+                            writeln!(out, "  clauses: the register could not be read ({why})").map_err(io)?;
                         }
                         if let Some(text) = &d.clauses {
                             writeln!(out, "  clauses:").map_err(io)?;

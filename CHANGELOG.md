@@ -24,6 +24,28 @@ The walkthrough is `docs/publish-to-folder.md`.
   of a cell as of an instant, of a slice, and `calc` over its cells. Every receipt is verified with the host's key document
   before it is used, and the answer says it was read from the files, as published.
 
+## 0.5.7 (2026-12-02)
+
+A refused read is never an absent cell (item 5 of 2 Dec, CONTRACT-item5-rate-limited-reads.md).
+Tests first: `tests/local_057_rate_limited.rs`.
+
+- **A rate-limited read fails as rate limited.** When the mesh keeps answering 429 to a read (a cell, a slice page, a
+  mesh document, a register read), the read is refused with `E_RATE_LIMITED`, and the detail names the host and the last
+  `Retry-After`, for example `datumesh.com refused the read: rate limited (retry after 1 s)`. A calc says so too, where
+  0.5.6 said `E_FORMULA_ABSENT`, "a cell the formula reads has no value". `E_FORMULA_ABSENT` keeps its meaning: the mesh
+  answered and the cell has no value.
+- **Reads wait out the rate limit for a time.** Every read goes through one helper. It waits each 429 out for its
+  `Retry-After` (clamped to 1 to 60 s; a backoff when there is none), until 60 s have passed since the read's first attempt.
+  0.5.6 gave up after six tries, about 6 s.
+- **The test patience.** The environment variable `DATUMESH_TEST_RATE_PATIENCE_MS`, when set to a whole number of
+  milliseconds, replaces the 60 s. It is for the test suite only; unset, the patience is 60 s.
+- **`licence accept` says when the register could not be read.** The register reads use the same patience. When a read of a
+  dataset's licence hash fails, the line after `register dataset ...` says `  licence hash: the register could not be read
+  (<reason>)`, the reason saying "rate limited" for a refused read. A failed clauses read is said the same way. The
+  acceptance is still recorded, without a hash, and the exit is 0. A read error is no longer dropped silently.
+- **The public types.** `RegisteredDataset` has two new fields, `hash_note` and `clauses_note`, the reasons a read of its
+  licence hash or clauses failed.
+
 ## 0.5.6 (2026-12-02)
 
 The command's name and version come from the binary that calls the library (CONTRACT-docs-fixes-item4, "Found 1 Dec in the examples run").
