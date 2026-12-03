@@ -297,6 +297,20 @@ pub(crate) struct Ctx {
     pub(crate) served: bool,
 }
 
+/// A listed name's refusal (spec-0.7.1 S3): the mesh that lists it (as its describe names it) and the detail a client
+/// gives: the host is not allowed, and the command that allows it.
+#[derive(Debug, Clone)]
+pub(crate) struct Listed {
+    pub(crate) mesh: String,
+    pub(crate) detail: String,
+}
+
+/// Whether `mesh` is `https://<host>` (D126), or the origin the peer map gives `host` (the loopback of a test or a
+/// local mesh): the only meshes a listed name may name.
+pub(crate) fn names_host(mesh: &str, host: &str, peers: &BTreeMap<String, String>) -> bool {
+    mesh == format!("https://{host}") || peers.get(host).is_some_and(|origin| origin == mesh)
+}
+
 /// A foreign slice a run reads and has not fetched (item 12).
 #[derive(Debug, Clone)]
 pub(crate) struct Need {
@@ -446,6 +460,37 @@ impl Shared {
             return Err(format!("not allowed: {host} is not in the allowlist"));
         }
         Ok(())
+    }
+
+    /// Whether the name is listed by the allowed forward mesh from another mesh (spec-0.7.1 S3), for a host that may not
+    /// be fetched from. The forward mesh is asked for the name's description (its `listed` and `mesh`); the host is
+    /// never asked. `None` when the forward mesh is not configured, not allowed, offline, or does not list the name, or
+    /// names a `mesh` that is not the name's host's origin (D126) or the peer map's origin for it.
+    pub(crate) fn listed_elsewhere(&self, name: &str) -> Option<Listed> {
+        let host = host_of(name);
+        let forward = self.config.forward_mesh.clone()?;
+        self.may_fetch(&forward).ok()?;
+        let doc = self.client.resolve(&forward).ok()?;
+        let enc = pct(name);
+        let url = doc.url("describe", &[("id", enc.as_str())])?;
+        let (status, body) = self.client.get(&url, 16 << 20).ok()?;
+        if status != 200 {
+            return None;
+        }
+        let v = json::parse(&body).ok()?;
+        if v.get("listed") != Some(&Value::Bool(true)) {
+            return None;
+        }
+        let mesh = v.get("mesh").and_then(Value::as_str)?;
+        if !names_host(mesh, host, &self.config.peers) {
+            return None;
+        }
+        Some(Listed {
+            mesh: mesh.to_string(),
+            detail: format!(
+                "not allowed: {host} is not in the allowlist; run `datumesh allow add {host}` to read it from {mesh}"
+            ),
+        })
     }
 
     /// Runs a fetch from `host` (an `Err` detail `status 429` is its rate limit), waiting it out (see [`patient_read`]).
