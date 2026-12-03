@@ -330,12 +330,12 @@ pub datumesh_local::Error::Config(alloc::string::String)
 pub datumesh_local::Error::Define(alloc::string::String)
 pub datumesh_local::Error::ForeignUnavailable(alloc::string::String)
 pub datumesh_local::Error::Key(alloc::string::String)
-pub datumesh_local::Error::NoInputs
-pub datumesh_local::Error::NoInputs::function: alloc::string::String
 pub datumesh_local::Error::ListedElsewhere
 pub datumesh_local::Error::ListedElsewhere::detail: alloc::string::String
 pub datumesh_local::Error::ListedElsewhere::mesh: alloc::string::String
 pub datumesh_local::Error::ListedElsewhere::name: alloc::string::String
+pub datumesh_local::Error::NoInputs
+pub datumesh_local::Error::NoInputs::function: alloc::string::String
 pub datumesh_local::Error::Refused
 pub datumesh_local::Error::Refused::code: alloc::string::String
 pub datumesh_local::Error::Refused::detail: alloc::string::String
