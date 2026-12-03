@@ -2,8 +2,9 @@
 This walkthrough is a test: tests/files_agent_example.rs runs every ```sh block below, in order, in an empty
 directory, against a loopback static server in place of the real host (127.0.0.1:8000 becomes the server's port),
 and checks each ```text block against the output of the ```sh block just before it: every line of the text block
-matches a line of the output, `...` matching any text. Blocks marked ```sh no-run are shown, not run. Keep it so:
-if the command changes, this page fails its test until it says what the command does.
+matches a line of the output, `...` matching any text. Blocks marked ```sh no-run are shown, not run. The block
+marked ```sh install is not run by that test: the test checks that it installs the trial build, and CI's install-line
+job runs it. Keep it so: if the command changes, this page fails its test until it says what the command does.
 -->
 
 # Publish signed cells from a folder of plain files
@@ -13,10 +14,16 @@ can serve at your domain: GitHub Pages, Netlify, Cloudflare Pages, S3 behind a C
 need no database and no mesh program. A reader with the `datumesh` command reads a cell from it and verifies the
 signature with your key document alone (SPEC.md 9.10, "Hosts of plain files").
 
-This page goes from nothing to a verified read in seven steps. It uses `example.org`; put your own domain in its
-place. Steps 5 and 6 are a dry run on your own machine; step 7 is the real thing.
+This page goes from nothing to a verified read in eight steps. It uses `example.org`; put your own domain in its
+place. Steps 5 to 7 are a dry run on your own machine; step 8 is the real thing.
 
-## 1. Keep everything of this walkthrough in one place
+## 1. Install the command, and keep everything of this walkthrough in one place
+
+Until files publishing is released, it is in the trial build of the `datumesh` command:
+
+```sh install
+cargo install --git https://github.com/datumesh-com/datumesh --branch files-publishing datumesh
+```
 
 The command keeps its configuration, its keys and what it has read in its home. One folder for this walkthrough keeps
 your usual home out of it:
@@ -25,13 +32,15 @@ your usual home out of it:
 export DATUMESH_HOME="$PWD/datumesh-home"
 ```
 
-(Install the command first if you have not: `cargo install datumesh`. Until files publishing is released, install the trial build: `cargo install --git https://github.com/datumesh-com/datumesh --branch files-publishing datumesh`.)
+Keep the key folder of that home (`$DATUMESH_HOME/keys`) out of the folder you publish: `publish --to-folder` refuses
+to write a folder that holds its own key, since the key would be published with it.
 
 ## 2. Write the publish lines
 
 One JSON object per line: a function (its name under your domain, its signature and the instant it is bound from),
 the catalogue's text for it, and its stored cells (arguments, value, the instants `tx` and `asof`, a licence and a
-summary). It is the format `datumesh publish` and `datumesh-mesh publish-stored` read.
+summary). It is the format `datumesh publish` and `datumesh-mesh publish-stored` read. What `bound`, `tx` and `asof`
+mean, and how to choose them for your own data, is step 7.
 
 ```sh
 cat > lines.jsonl <<'EOF'
@@ -111,6 +120,10 @@ added example.org to the allowlist
 
 (`sed -i.bak` works the same with GNU sed and with macOS sed; the second line removes the backup.)
 
+A reader reads a host at `https://<host>/` only, unless `peers` in its `config.json` maps the host to another origin:
+that entry is the way to read a folder served over plain http, here or on your own network. When https to a host is
+refused or fails, `get` says so and names this entry and the file to put it in.
+
 ## 6. Read a cell back and verify it
 
 ```sh
@@ -137,7 +150,73 @@ datumesh get 'example.org/fx/rate(base: "EUR", quote: "USD", date: 2026-10-03)?a
 
 (Not covered: as of noon on 3 October the rate of that day was not yet published; it was at 16:00.)
 
-## 7. Publish it for real
+## 7. Choose `tx`, `asof` and `bound` for your own lines
+
+Every line of step 2 carries instants, and they are the one choice the command cannot make for you. Their meanings
+are the specification's (SPEC.md 8.2 "Time", 9.7 "Bindings", 9.10 "Hosts of plain files"):
+
+- **`tx`**, on a cell line: the transaction time at which the value was recorded.
+- **`asof`**, on a cell line: the transaction time the receipt answers as of. Always `tx <= asof <= issued`, where
+  `issued` is the instant `publish` signs, its clock at the run (`E_TIME_ORDER` otherwise): neither is later than now.
+  A publisher of stored cells should set `asof = tx` (8.2, rule 1). A reader asking as of an instant takes the last
+  version whose `tx` and `asof` are both at or before it (9.10): before a version's `asof`, nobody reads it.
+- **`bound`**, on a function line: the start of the name's binding, the `since` of its bindings file (9.7, 9.10).
+  From that instant the name denotes this function; as of an earlier instant the name is unbound, and a read is not
+  covered with `E_NAME_UNBOUND`, whatever cells you published. A later start is allowed (9.7): `publish` writes it
+  and warns that the name is unbound until then. A start earlier than the clock of whatever writes the files is
+  backdating, which 9.7 forbids, except when importing the history of a namespace not yet bound there: step 2's
+  lines are such an import, at fixed instants so that this page prints the same at every run.
+- The day or the year a value is for is not one of these: it is an argument of the cell (its valid time, as `date`
+  is here), whatever day you publish it.
+
+**Worked choice.** On 3 December 2026 at 09:00 UTC you first publish a statistics office's annual figures for 2000 to
+2025, which the office released on 20 November:
+
+- the year of each figure is an argument of its cell: `2025`, not an instant;
+- `tx` is the instant your lines record the figures, the run: `2026-12-03T09:00:00.000000Z`;
+- `asof` is the same instant (`asof = tx`): the figures answer from now on, and no answer as of an earlier instant
+  changes;
+- `bound` is the first instant the name is offered, now as well: `2026-12-03T09:00:00.000000Z`. A later `bound`
+  leaves every read until then not covered;
+- the office's release date goes in the summary ("as released by the office on 20 November 2026"); a later
+  correction is a new line for the same cell, with its own later `tx` and `asof`, and the earlier version stays.
+
+A value published later than it was recorded keeps both instants: `tx` when it was recorded, `asof` when it starts to
+answer, as the specification's example receipt does (8.1, `receipt/stored-number`). The rate of 4 October, fixed at
+16:00 that day and published the next morning at 09:00:
+
+```sh
+cat > more.jsonl <<'EOF'
+{"asof": "2026-10-05T09:00:00.000000Z", "cell": {"args": {"base": {"type": "string", "value": "EUR"}, "date": {"type": "date", "value": "2026-10-04"}, "quote": {"type": "string", "value": "USD"}}, "fn": "example.org/fx/rate"}, "licence": "CC-BY-4.0", "summary": "1 EUR in USD on 2026-10-04, by example.org.", "tx": "2026-10-04T16:00:00.000000Z", "value": {"type": "number", "value": "1.1587"}}
+EOF
+datumesh publish --to-folder site --host example.org more.jsonl
+```
+
+```text
+..."cells":"1",..."functions":"0",..."versions":"1"}
+```
+
+The second run reads the folder back and adds the one cell. Read it before and after its `asof`:
+
+```sh
+datumesh get 'example.org/fx/rate(base: "EUR", quote: "USD", date: 2026-10-04)?asof=2026-10-05T08:00:00.000000Z'
+```
+
+```text
+..."outcome":"not_covered"...
+```
+
+```sh
+datumesh get 'example.org/fx/rate(base: "EUR", quote: "USD", date: 2026-10-04)?asof=2026-10-05T10:00:00.000000Z'
+```
+
+```text
+..."outcome":"ok"...
+```
+
+(At 08:00 on 5 October the rate was recorded but not yet published; at 10:00 it was.)
+
+## 8. Publish it for real
 
 Serve the folder at your domain, over https, with any static host. With GitHub Pages:
 
@@ -150,7 +229,7 @@ git remote add origin git@github.com:<you>/<repo>.git && git push -u origin main
 
 Then take the dry run's `peers` entry out of `$DATUMESH_HOME/config.json` (a reader elsewhere needs none: it reads
 `https://example.org/` directly), and read the cell as in step 6. Each time you have new cells, run step 3 again with
-the new lines only, and upload the folder again.
+the new lines only, as step 7 did, and upload the folder again.
 
 What a host of plain files cannot do: compute (a reader evaluates formulas over your cells itself with
 `datumesh calc`), search (`find`; your `catalog.json` is the list), or know that a reader has the newest files (the
