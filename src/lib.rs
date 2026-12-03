@@ -243,6 +243,16 @@ pub enum Error {
         /// The formula refused.
         function: String,
     },
+    /// A name a mesh lists from another mesh (spec-0.7.1 S3, E_LISTED_ELSEWHERE): the mesh that holds its cells, the
+    /// name, and the detail (the host is not allowed, and the command that allows it).
+    ListedElsewhere {
+        /// The mesh that holds the name's cells ().
+        mesh: String,
+        /// The name.
+        name: String,
+        /// Why, and what to do.
+        detail: String,
+    },
     /// The definition failed (the formula's checks).
     Define(String),
     /// A bundle could not be read or written.
@@ -283,6 +293,7 @@ impl std::fmt::Display for Error {
                 "binding start {start} of {name} is earlier than the mesh clock {now} (rule A)"
             ),
             Error::NoInputs { function } => write!(f, "{function} is a formula with no inputs: refused"),
+            Error::ListedElsewhere { detail, .. } => write!(f, "E_LISTED_ELSEWHERE: {detail}"),
             Error::Define(d) => write!(f, "define: {d}"),
             Error::Bundle(d) => write!(f, "bundle: {d}"),
             Error::Rooting(d) => write!(f, "rooting: {d}"),
@@ -326,6 +337,7 @@ impl Error {
         match self {
             Error::UnrootedInput { .. } => Some("E_UNROOTED_INPUT"),
             Error::ForeignUnavailable(_) => Some(FOREIGN_UNAVAILABLE),
+            Error::ListedElsewhere { .. } => Some("E_LISTED_ELSEWHERE"),
             Error::TestsMissing(_) => Some("E_TESTS_MISSING"),
             _ => None,
         }

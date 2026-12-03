@@ -67,6 +67,30 @@ impl Reply {
         Reply { status, body, source, label: None, detail: None, canonical: None }
     }
 
+    /// The `not_covered` answer of a listed name (spec-0.7.1 S3, 5.5): `E_LISTED_ELSEWHERE` with the mesh that holds
+    /// the name's cells and the name, and the detail a client gives (no `detail` member in the envelope).
+    pub(crate) fn listed(name: &str, listed: &crate::fetch::Listed) -> Reply {
+        let body = Value::Object(vec![
+            ("outcome".into(), Value::String("not_covered".into())),
+            ("error".into(), Value::String("E_LISTED_ELSEWHERE".into())),
+            ("mesh".into(), Value::String(listed.mesh.clone())),
+            ("name".into(), Value::String(name.into())),
+        ]);
+        Reply {
+            status: 404,
+            body: body.to_jcs(),
+            source: Source::Unavailable,
+            label: None,
+            detail: Some(listed.detail.clone()),
+            canonical: None,
+        }
+    }
+
+    /// Whether this answer is a listed name's refusal (`E_LISTED_ELSEWHERE`).
+    pub(crate) fn is_listed(&self) -> bool {
+        matches!(json::parse(&self.body), Ok(v) if v.get("error").and_then(Value::as_str) == Some("E_LISTED_ELSEWHERE"))
+    }
+
     /// [`crate::FOREIGN_UNAVAILABLE`], core's envelope.
     pub(crate) fn unavailable(detail: String) -> Reply {
         Reply {
@@ -260,6 +284,10 @@ pub struct Found {
     /// For a relayed function found on a mesh: the domain its values come from (the mesh's
     /// `source`). Always apart from the publisher.
     pub source: Option<String>,
+    /// Listed by its mesh from another mesh (spec-0.7.1 S3): the mesh holds its description, not its cells.
+    pub listed: bool,
+    /// For a listed result: the mesh that holds its cells, as the mesh gave it (`https://<host of the name>`).
+    pub mesh: Option<String>,
 }
 
 /// A place `find` looked (CONTRACT-1.7a L2).
@@ -1452,6 +1480,8 @@ impl Resolver {
                         name,
                         fn_hash: b.fn_hash,
                         held: true,
+                        listed: false,
+                        mesh: None,
                         kind: "function".into(),
                         description,
                         args: Vec::new(),
@@ -1467,6 +1497,8 @@ impl Resolver {
                         name,
                         fn_hash: c.class_hash,
                         held: true,
+                        listed: false,
+                        mesh: None,
                         kind: "class".into(),
                         description,
                         args: Vec::new(),
@@ -1529,7 +1561,7 @@ impl Resolver {
         let now = s.now();
         if let Some(hit) = s.index.find_cached(mesh, key)? {
             if within_a_day(&hit.at, &now) {
-                if let Ok(found) = parse_find(&hit.body) {
+                if let Ok(found) = parse_find(&hit.body, &s.config.peers) {
                     return Ok((hit.url, "cached".into(), None, found));
                 }
             }
@@ -1557,7 +1589,7 @@ impl Resolver {
                 return Ok((place, text, Some(transport_retry(&format!("status {status}"))), Vec::new()));
             }
         };
-        match parse_find(&body) {
+        match parse_find(&body, &s.config.peers) {
             Ok(found) => {
                 s.index.put_find(mesh, key, &place, &body, &now)?;
                 Ok((place, "ok".into(), None, found))
@@ -1610,7 +1642,12 @@ impl Resolver {
         if is_unrooted(&host) {
             return Err(Error::Request(format!("{name} is local: nothing to prefetch")));
         }
-        s.may_fetch(&host).map_err(Error::ForeignUnavailable)?;
+        if let Err(why) = s.may_fetch(&host) {
+            return Err(match s.listed_elsewhere(&name) {
+                Some(listed) => Error::ListedElsewhere { mesh: listed.mesh, name: name.clone(), detail: listed.detail },
+                None => Error::ForeignUnavailable(why),
+            });
+        }
         if s.import_name(&name).map_err(|e| client_error(&e))? {
             out.names = 1;
         } else {
@@ -1826,12 +1863,12 @@ impl Resolver {
 /// machines' keys are not in it (CONTRACT-1.8b L4).
 /// The answer of a find endpoint (datumesh-http's `GET /find`, CONTRACT-1.7a H3) as names: a
 /// class with its methods, a function or a method. An entry that names nothing is skipped.
-fn parse_find(body: &[u8]) -> Result<Vec<Found>, String> {
+fn parse_find(body: &[u8], peers: &BTreeMap<String, String>) -> Result<Vec<Found>, String> {
     let v = json::parse(body).map_err(|e| e.to_string())?;
     let Some(Value::Array(rs)) = v.get("results") else {
         return Err("no results".into());
     };
-    Ok(rs.iter().filter_map(found_of).collect())
+    Ok(rs.iter().filter_map(|r| found_of(r, peers)).collect())
 }
 
 /// The refusal of a call whose function name is not a canonical name (spec-0.6.1, 2.3: a segment
@@ -1859,12 +1896,24 @@ fn canon_refusal(text: &str) -> Option<String> {
         .map(|e| e.to_string())
 }
 
-fn found_of(r: &Value) -> Option<Found> {
+/// The error of a listed name's refusal answer (see [`Reply::listed`]): its mesh and name, and its detail.
+pub(crate) fn listed_error(reply: &Reply) -> Error {
+    let v = json::parse(&reply.body).unwrap_or(Value::Null);
+    let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    Error::ListedElsewhere { mesh: text("mesh"), name: text("name"), detail: reply.detail.clone().unwrap_or_default() }
+}
+
+fn found_of(r: &Value, peers: &BTreeMap<String, String>) -> Option<Found> {
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     let name = text(r, "name");
     if name.is_empty() {
         return None;
     }
+    // A listed result (spec-0.7.1 S3) names its mesh, which must be the name's host's origin (or the peer map's for it):
+    // any other `mesh` is not named, and the result is not presented as listed.
+    let mesh = r.get("mesh").and_then(Value::as_str).filter(|m| fetch::names_host(m, host_of(&name), peers));
+    let listed = mesh.is_some() && r.get("listed") == Some(&Value::Bool(true));
+    let mesh = mesh.map(str::to_string);
     let description = text(r, "description");
     let kind = match text(r, "kind").as_str() {
         "class" | "method" => text(r, "kind"),
@@ -1878,6 +1927,8 @@ fn found_of(r: &Value) -> Option<Found> {
     let mut found = Found {
         publisher: publisher.clone(),
         source,
+        listed,
+        mesh,
         name: name.clone(),
         fn_hash: text(r, "fn_hash"),
         held: false,
@@ -1894,6 +1945,8 @@ fn found_of(r: &Value) -> Option<Found> {
                 .map(|(m, info)| Found {
                     publisher: publisher.clone(),
                     source: None,
+                    listed: false,
+                    mesh: None,
                     name: format!("{name}/{m}"),
                     fn_hash: text(info, "fn_hash"),
                     held: false,

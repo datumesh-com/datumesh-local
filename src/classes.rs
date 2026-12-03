@@ -27,7 +27,7 @@ use datumesh_http::client::{pct, ClientError};
 use crate::alias::{request_asof, request_head, AliasMap};
 use crate::fetch::{host_of, name_of, network_failure, Shared, END};
 use crate::gate::is_unrooted;
-use crate::resolver::{call_form_of, client_error, Callees, Reply, Resolver, Source};
+use crate::resolver::{call_form_of, client_error, listed_error, Callees, Reply, Resolver, Source};
 use crate::testcases::TestsListing;
 use crate::{Error, FOREIGN_UNAVAILABLE_STATUS};
 
@@ -91,8 +91,16 @@ impl Env<'_> {
         }
     }
 
-    fn may_fetch(&self, host: &str) -> Result<(), String> {
-        self.shared().may_fetch(host).map_err(|why| self.unavailable(Reply::unavailable(why)))
+    /// Whether `name` (of `host`) may be fetched: a refusal is the answer the request gives. A name the allowed
+    /// forward mesh lists from another mesh gives that mesh's refusal (spec-0.7.1 S3), never `E_FOREIGN_UNAVAILABLE`.
+    fn may_fetch(&self, host: &str, name: &str) -> Result<(), String> {
+        match self.shared().may_fetch(host) {
+            Ok(()) => Ok(()),
+            Err(why) => Err(match self.shared().listed_elsewhere(name) {
+                Some(listed) => self.unavailable(Reply::listed(name, &listed)),
+                None => self.unavailable(Reply::unavailable(why)),
+            }),
+        }
     }
 }
 
@@ -138,7 +146,7 @@ impl CallEnv for Env<'_> {
                     }
                 }
             }
-            self.may_fetch(host)?;
+            self.may_fetch(host, name)?;
             match s.import_name(name) {
                 Ok(_) => self.fetched.set(true),
                 Err(e) if e.code == ErrorCode::NameUnbound => {}
@@ -176,7 +184,7 @@ impl CallEnv for Env<'_> {
         {
             return Ok(None);
         }
-        self.may_fetch(host)?;
+        self.may_fetch(host, name)?;
         match s.hold_class(host, name) {
             Ok(Some(d)) => {
                 self.fetched.set(true);
@@ -382,6 +390,9 @@ impl Resolver {
                     return Err(Error::Request(why));
                 }
                 if let Some(reply) = env.unavailable.into_inner() {
+                    if reply.is_listed() {
+                        return Err(listed_error(&reply));
+                    }
                     return Err(Error::ForeignUnavailable(reply.detail.unwrap_or_else(|| request.to_string())));
                 }
                 Err(Error::Request(format!("{request}: {}", e.code())))
@@ -587,7 +598,11 @@ impl Resolver {
             return Ok(self.mesh_reply(local, Source::Local));
         }
         if let Err(why) = s.may_fetch(&target) {
-            return Ok(Reply::unavailable(why));
+            let listed = if target == host_of(name) { s.listed_elsewhere(name) } else { None };
+            return Ok(match listed {
+                Some(listed) => Reply::listed(name, &listed),
+                None => Reply::unavailable(why),
+            });
         }
         let doc = match s.client.resolve(&target) {
             Ok(d) => d,
