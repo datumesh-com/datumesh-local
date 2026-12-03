@@ -62,6 +62,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   define <name> (--formula <source> | --stored | --descriptor <file> | --class <file>) [--signature <json>] [--tests <json array>]
   publish <file.jsonl>
   publish --to <mesh url> --namespace <ns> --key <file> [--export <file>] <name>...
+  publish --to-folder <dir> --host <domain> [--key <file>] <file.jsonl>...
   describe <id>
   explain <request> [--depth <n>]
   find <text> [--remote]
