@@ -531,6 +531,22 @@ impl Plan {
                         })?,
                         "boolean" => parse_bool(&mapped)
                             .ok_or_else(|| err(name, format!("{mapped} is not a boolean (true or false)")))?,
+                        "integer" => {
+                            lexical::check_integer(&mapped, name).map_err(|_| {
+                                err(name, format!("{mapped} is not an integer (digits, no leading zero)"))
+                            })?;
+                            mapped
+                        }
+                        "year" => {
+                            lexical::check_year(&mapped, name)
+                                .map_err(|_| err(name, format!("{mapped} is not a year (YYYY)")))?;
+                            mapped
+                        }
+                        "month" => {
+                            lexical::check_month(&mapped, name)
+                                .map_err(|_| err(name, format!("{mapped} is not a month (YYYY-MM)")))?;
+                            mapped
+                        }
                         _ => mapped,
                     };
                     keys.push(key);
@@ -658,8 +674,10 @@ fn key_flag(text: &str) -> Res<(String, String, String)> {
     if arg.is_empty() || column.is_empty() {
         return usage(format!("--key {text}: give <arg>=<column>[:<type>]"));
     }
-    if !matches!(ty, "string" | "date" | "boolean") {
-        return usage(format!("--key {text}: type {ty} is not a key type (string, date or boolean)"));
+    if !matches!(ty, "string" | "date" | "boolean" | "integer" | "year" | "month") {
+        return usage(format!(
+            "--key {text}: type {ty} is not a key type (string, date, boolean, integer, year or month)"
+        ));
     }
     Ok((arg.to_string(), column.to_string(), ty.to_string()))
 }
@@ -1168,9 +1186,9 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
             },
             (None, None) => unreachable!("checked above"),
         };
-        if !matches!(ty.as_str(), "string" | "date" | "boolean") {
+        if !matches!(ty.as_str(), "string" | "date" | "boolean" | "integer" | "year" | "month") {
             return usage(format!(
-                "argument {arg} has type {ty}: not a key type in this version (string, date or boolean)"
+                "argument {arg} has type {ty}: not a key type in this version (string, date, boolean, integer, year or month)"
             ));
         }
         args.push(ArgPlan { name: arg.clone(), ty, valid, key });
