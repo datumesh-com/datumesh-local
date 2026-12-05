@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.8 (2026-12-05)
 
 - **Listed names (spec-0.7.1 S3; SPEC 5.5, 16.8).** A mesh may list a function of another mesh: it holds its description, not
   its cells. Tests first: `tests/listed_names.rs`, on the world of `tests/support/listed.rs`.
