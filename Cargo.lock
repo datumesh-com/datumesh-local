@@ -493,6 +493,7 @@ dependencies = [
  "datumesh-http",
  "datumesh-store",
  "getrandom 0.3.4",
+ "postgres",
  "rusqlite",
  "tokio",
  "tower",

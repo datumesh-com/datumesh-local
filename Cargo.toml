@@ -63,6 +63,9 @@ ureq = { version = "3.4.2", default-features = false, features = ["rustls"], opt
 
 [dev-dependencies]
 datumesh-core = { version = "0.3.14", features = ["sign"] }
+# The table-import tests build their PostgreSQL fixture with it (tests/table_import_postgres.rs); already in the lock
+# through datumesh-store.
+postgres = "0.19.14"
 
 # The engine signs and the store verifies many receipts in the tests: curve25519 and sha2
 # are optimised even in test builds.
