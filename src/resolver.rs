@@ -1445,6 +1445,30 @@ impl Resolver {
         Ok(PublishedCells { counts: published, cells: published_cells })
     }
 
+    /// The latest version of a cell line's cell, as its receipt's value and asof (the table import's unchanged check,
+    /// CONTRACT-table-import.md T3). None when the cell has no version or the name is unbound.
+    pub(crate) fn latest_version_of(&self, line: &Value) -> Option<(String, String)> {
+        let name = line.get("cell")?.get("fn")?.as_str()?;
+        let fn_hash = self.shared.store.resolve_name(name, END).ok().flatten()?;
+        let (ns, fn_name) = name.rsplit_once('/')?;
+        let cell =
+            datumesh_core::Cell { ns: ns.to_string(), fn_name: fn_name.to_string(), fn_hash, args: args_of(line) };
+        let version = self.shared.store.version_asof(&cell.id(), END).ok().flatten()?;
+        let bytes = self.shared.store.receipt(&version.receipt_hash)?;
+        let receipt = json::parse(&bytes).ok()?;
+        let value = crate::files::receipt_value(&receipt)?;
+        let asof = receipt.get("asof")?.as_str()?.to_string();
+        Some((value, asof))
+    }
+
+    /// The signature of the function a name is bound to now (its descriptor's `signature`), None when unbound
+    /// (CONTRACT-table-import.md T9.8: a name bound to another signature is refused, never rebound).
+    pub(crate) fn bound_signature(&self, name: &str) -> Option<Value> {
+        let fn_hash = self.shared.store.resolve_name(name, END).ok().flatten()?;
+        let descriptor = self.shared.store.descriptor(&fn_hash)?;
+        json::parse(&descriptor).ok()?.get("signature").cloned()
+    }
+
     /// The call form, URI and receipt hash of a published cell line (its version is stored).
     fn published_cell(&self, line: &Value) -> Option<PublishedCell> {
         let name = line.get("cell")?.get("fn")?.as_str()?;

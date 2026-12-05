@@ -34,6 +34,7 @@ resolver = [
     "dep:rusqlite",
     "dep:unicode-normalization",
     "dep:ureq",
+    "dep:postgres",
 ]
 # wasm32 bindings: the core's verification and call parsing (not the engine). Build with
 # `--no-default-features --features wasm --target wasm32-unknown-unknown`.
@@ -60,6 +61,8 @@ wasm-bindgen = { version = "0.2.129", optional = true }
 # Plain HTTP for a whatif to a mesh's endpoint and a publish to a public mesh (the http client has
 # only GET and its own POSTs): ureq as datumesh-http 0.4.0 uses it, with rustls.
 ureq = { version = "3.4.2", default-features = false, features = ["rustls"], optional = true }
+# The table loader's PostgreSQL driver (`import-table`, CONTRACT-table-import.md T1): the same crate the store uses.
+postgres = { version = "0.19.14", optional = true }
 
 [dev-dependencies]
 datumesh-core = { version = "0.3.14", features = ["sign"] }

@@ -56,7 +56,7 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 /// The test mesh: the forward mesh of a home made before 0.5.1 (its configuration is not rewritten).
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
-const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|publish|describe|explain|find|prefetch|whatif|refresh|export|import|verify|serve|mcp|key|licence|trust|root|allow> ...
+const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|publish|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|verify|serve|mcp|key|licence|trust|root|allow> ...
   get <request>...
   calc <formula> [--asof <instant>] [--remote]
   define <name> (--formula <source> | --stored | --descriptor <file> | --class <file>) [--signature <json>] [--tests <json array>]
@@ -143,10 +143,31 @@ fn publish_to_folder_command(
         host,
         a.value("--key").map(std::path::Path::new),
         &inputs,
+        false,
         err,
     )?;
     jline(out, report)?;
     Ok(0)
+}
+
+/// `datumesh import-table <source> ...` (CONTRACT-table-import.md T1): a table loaded and kept (see `loader::table`).
+/// A usage error exits 2 with its message first; a refusal exits 1 with its message on stderr, and writes nothing.
+fn import_table_command(
+    config: &Config,
+    rest: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32, Failure> {
+    use crate::loader::table::{self, ImportError};
+    let outcome = table::parse_args(rest).and_then(|a| table::run(config, &a, out, err));
+    match outcome {
+        Ok(code) => Ok(code),
+        Err(ImportError::Usage(m)) => Err(Failure::Usage(m)),
+        Err(ImportError::Refused(m)) => {
+            writeln!(err, "{m}").map_err(io)?;
+            Ok(1)
+        }
+    }
 }
 
 /// `datumesh allow add|list|remove <domain>` (datumesh-local 0.5.2, item 30): the allowlist in the
@@ -389,6 +410,13 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
     }
     if cmd == "publish" && rest.iter().any(|a| a == "--to-folder") {
         return publish_to_folder_command(&config, rest, out, err);
+    }
+    if cmd == "import-table" {
+        if rest.iter().any(|a| a == "--help" || a == "-h") {
+            out.write_all(crate::loader::table::IMPORT_USAGE.as_bytes()).map_err(io)?;
+            return Ok(0);
+        }
+        return import_table_command(&config, rest, out, err);
     }
     // Where the configuration is, for the way to read over plain http (a transport failure's line).
     let config_file = config.config_dir.join("config.json");
