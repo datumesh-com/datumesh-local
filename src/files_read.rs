@@ -381,7 +381,7 @@ impl Shared {
             ("fn_hash".to_string(), Value::String(b.fn_hash.clone())),
             ("outcome".to_string(), Value::String(outcome.into())),
             ("receipt".to_string(), r.clone()),
-            ("trust".to_string(), Value::String("primary".into())),
+            ("trust".to_string(), Value::String(if r.get("source").is_some() { "relayed" } else { "primary" }.into())),
         ];
         if let Some(w) = r.get("withdrawn") {
             m.push(("reason".into(), w.clone()));
