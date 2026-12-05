@@ -35,7 +35,9 @@ const CO2: &str = "example.org/stats/co2";
 const CO2_SIG: &str = r#"{"args": {"country": {"type": "string", "valid": false}, "year": {"type": "year", "valid": true}}, "order": ["country", "year"], "returns": {"type": "number", "unit": "Mt"}}"#;
 
 fn co2_args(country: &str, year: &str) -> String {
-    format!(r#"{{"country": {{"type": "string", "value": "{country}"}}, "year": {{"type": "year", "value": "{year}"}}}}"#)
+    format!(
+        r#"{{"country": {{"type": "string", "value": "{country}"}}, "year": {{"type": "year", "value": "{year}"}}}}"#
+    )
 }
 
 fn sig_with(year_decl: &str, returns: &str) -> String {
@@ -86,7 +88,8 @@ fn units_lists_every_unit_with_its_meaning() {
     let home = publisher_home(dir.path());
     let (code, out, err) = dm(&home, &["units"]);
     assert_eq!(code, 0, "units answers\nstdout: {out}\nstderr: {err}");
-    let words: std::collections::BTreeSet<&str> = out.split_whitespace().map(|w| w.trim_matches(['`', ',', ':'])).collect();
+    let words: std::collections::BTreeSet<&str> =
+        out.split_whitespace().map(|w| w.trim_matches(['`', ',', ':'])).collect();
     let missing: Vec<String> =
         blocks(&shipped_units_md(&home)).into_iter().filter(|u| !words.contains(u.as_str())).collect();
     assert!(missing.is_empty(), "{} units not printed: {missing:?}", missing.len());
