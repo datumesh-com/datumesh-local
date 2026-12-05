@@ -28,14 +28,11 @@ pub const CO2: &str = "example.org/co2/annual";
 pub const CO2_LOCAL: &str = "local/co2/annual";
 pub const CO2_LOCAL_FULL: &str = "local.invalid/co2/annual";
 
-/// The unit the trial's table is imported with. Today's list (units.md, spec-0.7.1) has no `Mt`: the proposal that adds
-/// it (PROPOSAL-units-year-integer.md 1) is not decided, so these tests use `1`, a unit today's list has. **This is the
-/// seam:** when the list gains `Mt`, this constant (and `co2-map.json`'s `returns.unit`) becomes `"Mt"`, and nothing
-/// else in the tests changes.
-pub const TRIAL_UNIT: &str = "1";
-/// The type of the `year` key: `string`, as 38 of the trial's runs chose. The typed year (the same proposal, 2) is not
-/// decided; when it is, this becomes `"year"`.
-pub const YEAR_TYPE: &str = "string";
+/// The unit the trial's table is imported with: `Mt` (megatonne), listed since spec-0.7.3 (the units round). This was
+/// the seam: before the round the tests used `1`; `co2-map.json`'s `returns.unit` changed with it.
+pub const TRIAL_UNIT: &str = "Mt";
+/// The type of the `year` key: the typed year of spec-0.7.3 (before the round, `string`, as 38 of the trial's runs chose).
+pub const YEAR_TYPE: &str = "year";
 
 /// The trial's instant (the runs' `tx` and `asof`, 28 Nov 2026): a fixed history import, so the lines are the same at
 /// every run.

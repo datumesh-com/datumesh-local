@@ -925,7 +925,7 @@ fn local_args(own: bool) -> Vec<String> {
 }
 
 fn local_get(home: &Path, country: &str, year: &str) -> (i32, Value, String) {
-    let call = format!(r#"{CO2_LOCAL}(country: "{country}", year: "{year}")"#);
+    let call = format!(r#"{CO2_LOCAL}(country: "{country}", year: {year})"#);
     let (code, out, err) = dm(home, &["get", &call]);
     (code, if out.trim().is_empty() { Value::Null } else { envelope(&out) }, err)
 }
@@ -1047,7 +1047,7 @@ fn to_folder_writes_signed_relayed_receipts_a_reader_verifies() {
 
     let server = StaticServer::start(&folder);
     let reader = reader_home(dir.path(), "reader", &server.origin());
-    let call = format!(r#"{CO2}(country: "South Africa", year: "2024")"#);
+    let call = format!(r#"{CO2}(country: "South Africa", year: 2024)"#);
     let (code, out, err) = dm(&reader, &["get", &call]);
     assert_eq!(code, 0, "read back\nstdout: {out}\nstderr: {err}");
     let env = envelope(&out);

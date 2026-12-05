@@ -2,9 +2,9 @@
   "function": "example.org/co2/annual",
   "define": {
     "signature": {
-      "args": {"country": {"type": "string", "valid": false}, "year": {"type": "string", "valid": false}},
+      "args": {"country": {"type": "string", "valid": false}, "year": {"type": "year", "valid": false}},
       "order": ["country", "year"],
-      "returns": {"type": "number", "unit": "1"}
+      "returns": {"type": "number", "unit": "Mt"}
     },
     "bound": "2026-11-28T00:00:00.000000Z"
   },
