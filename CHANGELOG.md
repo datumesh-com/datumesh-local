@@ -17,7 +17,7 @@
   - `calc --remote` (and the MCP `calc` tool) keep `mesh` and `name` of an `E_LISTED_ELSEWHERE` answer.
   - Unknown members of a describe answer are ignored (core 0.3.15, 16.8); a member of another kind is still refused.
   - Public API: `Found::listed`, `Found::mesh`, and the `Error::ListedElsewhere` variant (`mesh`, `name`, `detail`).
-  - Dependency: datumesh-core is taken from its branch `spec-0.7.1` (a `[patch.crates-io]`) until 0.3.15 is released.
+  - Dependency: datumesh-core 0.3.15 (spec-0.7.1).
 
 ## 0.5.7 (2026-12-02)
 
