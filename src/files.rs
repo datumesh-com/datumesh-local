@@ -121,6 +121,9 @@ pub(crate) fn publish_to_folder(
     err: &mut dyn Write,
 ) -> Result<Value, Error> {
     let lines = read_lines(inputs, host)?;
+    for note in crate::units::publish_notes(&lines) {
+        writeln!(err, "{note}").map_err(|e| Error::Request(e.to_string()))?;
+    }
     let functions = lines.iter().filter(|l| l.get("function").is_some()).count();
     let cells: Vec<&Value> = lines.iter().filter(|l| l.get("cell").is_some()).collect();
 

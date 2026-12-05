@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Units, integer, year and month (CONTRACT-units-year-integer.md; spec-0.7.3, D136 to D141). Tests first: `tests/units_round.rs`.
+Version 0.6.0. The dependencies are unreleased (core 0.4.0, formula, engine and store 0.8.0, http 0.7.0), so this does not
+build from crates.io until they are.
+
+- **`datumesh units [query] [--json] [--path]`** prints the 727 units of spec-0.7.3 with their meanings, from the units.md
+  built into the command. `--json` gives an array of `{"unit", "meaning", "group"}`; `--path` writes the units.md into the
+  home and prints its path. No network.
+- **Canonical errors name the list.** `E_CANON_UNIT`, `E_CANON_TYPE`, `E_CANON_NUMBER`, `E_CANON_YEAR` and `E_CANON_MONTH`
+  are followed by a suggestion (text only: the code and the refusal are the spec's). `466.270` gives `466.27`; a year given
+  as a number with a unit names the types `year` and `integer`.
+- **`publish` says what it uses.** It prints the meaning of each unit it accepts, the minimum reader (spec-0.7.3) when a unit
+  or type is newer than spec-0.7.1, and a warning for a number in `a` or `mo` on an argument named like a year.
 Hosts of plain files (SPEC.md 9.10, D129 to D131; CONTRACT-files-publishing). Tests first: `tests/files_publish_tree.rs`,
 `tests/files_publish_second_run.rs`, `tests/files_read.rs`, `tests/files_agent_example.rs`, `tests/files_check_vectors.rs`.
 The walkthrough is `docs/publish-to-folder.md`.

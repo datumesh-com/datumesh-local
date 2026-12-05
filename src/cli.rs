@@ -18,6 +18,7 @@
 //!   export [--out <file>]              the working set as a bundle (stdout by default)
 //!   import <file> [--trust-key <key id>]...
 //!   verify <file or ->                 SPEC 10.1 with this machine's keys
+//!   units [query] [--json] [--path]    the units of spec-0.7.3 with their meanings (no network)
 //!   serve [--listen 127.0.0.1:<port>]  the localhost endpoint (127.0.0.1 only; default port 7733)
 //!   mcp [--profile small|full]         MCP over stdio (stdout carries only MCP messages); small is four tools
 //!   mcp --http [--port <n>] [--listen <addr>]  MCP over Streamable HTTP on loopback (default port 7734)
@@ -56,9 +57,10 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 /// The test mesh: the forward mesh of a home made before 0.5.1 (its configuration is not rewritten).
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
-const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|publish|describe|explain|find|prefetch|whatif|refresh|export|import|verify|serve|mcp|key|licence|trust|root|allow> ...
+const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|publish|describe|explain|find|prefetch|whatif|refresh|export|import|verify|serve|mcp|key|licence|trust|root|allow|units> ...
   get <request>...
   calc <formula> [--asof <instant>] [--remote]
+  units [query] [--json] [--path]   the units of spec-0.7.3 with their meanings
   define <name> (--formula <source> | --stored | --descriptor <file> | --class <file>) [--signature <json>] [--tests <json array>]
   publish <file.jsonl>
   publish --to <mesh url> --namespace <ns> --key <file> [--export <file>] <name>...
@@ -247,6 +249,9 @@ pub fn run_with(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &m
         }
         Err(Failure::Error(e)) => {
             let _ = writeln!(err, "datumesh: {e}");
+            if let Some(hint) = crate::units::hint(&e.to_string()) {
+                let _ = writeln!(err, "  {hint}");
+            }
             1
         }
     }
@@ -389,6 +394,11 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
     }
     if cmd == "publish" && rest.iter().any(|a| a == "--to-folder") {
         return publish_to_folder_command(&config, rest, out, err);
+    }
+    if cmd == "units" {
+        let a = Args::parse(rest, &[], &["--json", "--path"])?;
+        return crate::units::command(&config.config_dir, &a.positional, a.has("--json"), a.has("--path"), out, err)
+            .map_err(Failure::Error);
     }
     // Where the configuration is, for the way to read over plain http (a transport failure's line).
     let config_file = config.config_dir.join("config.json");
@@ -536,6 +546,17 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
             let [file] = a.positional.as_slice() else {
                 return Err(Failure::Usage("publish: one file".into()));
             };
+            // The units and types the file uses: their meanings, the minimum reader, a number in a year's place.
+            if let Ok(text) = std::fs::read_to_string(file) {
+                let lines: Vec<Value> = text
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .filter_map(|l| json::parse(l.as_bytes()).ok())
+                    .collect();
+                for note in crate::units::publish_notes(&lines) {
+                    writeln!(err, "{note}").map_err(io)?;
+                }
+            }
             let p = r.publish(std::path::Path::new(file))?;
             jline(
                 out,

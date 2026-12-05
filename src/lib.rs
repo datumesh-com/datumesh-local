@@ -125,6 +125,8 @@ pub mod serve;
 mod testcases;
 #[cfg(feature = "resolver")]
 mod trust;
+
+mod units;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
