@@ -70,7 +70,8 @@ fn a_million_rows_import_in_a_stream_under_200_mb_resident() {
     assert!(output.status.success(), "the child's import\nstdout: {stdout}\nstderr: {stderr}");
     let kb: u64 = stdout
         .lines()
-        .find_map(|l| l.strip_prefix("TI_VMHWM_KB="))
+        // The harness may print "test <name> ... " on the same line before the child's own output.
+        .find_map(|l| l.split_once("TI_VMHWM_KB=").map(|(_, v)| v))
         .unwrap_or_else(|| panic!("the child's peak: {stdout}"))
         .trim()
         .parse()
