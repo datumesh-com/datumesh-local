@@ -112,20 +112,22 @@ const LINE_KINDS: &[&str] = &["function", "formula", "catalog", "cell", "close"]
 
 /// `datumesh publish --to-folder`: writes or grows the folder `folder` as a host of plain files of `host`. Returns the
 /// report (`{added, cells, changed, folder, functions, host, key, versions}`). `inputs` are publish lines.
+///
+/// With `skip_unchanged` (the table import, CONTRACT-table-import.md T3), a cell line whose value the folder's latest
+/// version already holds is left out, and the report counts it as `unchanged`.
 pub(crate) fn publish_to_folder(
     config: &Config,
     folder: &Path,
     host: &str,
     key_arg: Option<&Path>,
     inputs: &[PathBuf],
+    skip_unchanged: bool,
     err: &mut dyn Write,
 ) -> Result<Value, Error> {
-    let lines = read_lines(inputs, host)?;
+    let mut lines = read_lines(inputs, host)?;
     for note in crate::units::publish_notes(&lines) {
         writeln!(err, "{note}").map_err(|e| Error::Request(e.to_string()))?;
     }
-    let functions = lines.iter().filter(|l| l.get("function").is_some()).count();
-    let cells: Vec<&Value> = lines.iter().filter(|l| l.get("cell").is_some()).collect();
 
     // The key: the one given, or this host's key in the configuration (made when absent, and said so on stderr).
     let key_path = match key_arg {
@@ -154,6 +156,14 @@ pub(crate) fn publish_to_folder(
 
     // The folder as it is, verified first.
     let state = FolderState::read(folder, host, &key)?;
+    let mut unchanged = 0usize;
+    if skip_unchanged {
+        let keep: Vec<bool> = lines.iter().map(|l| !is_unchanged(&state, host, l)).collect();
+        unchanged = keep.iter().filter(|k| !**k).count();
+        lines = lines.into_iter().zip(keep).filter(|(_, k)| *k).map(|(l, _)| l).collect();
+    }
+    let functions = lines.iter().filter(|l| l.get("function").is_some()).count();
+    let cells: Vec<&Value> = lines.iter().filter(|l| l.get("cell").is_some()).collect();
     let now = datumesh_engine::SystemClock.now();
     // A binding that starts later than now is written (9.7), and the name is unbound until then: said on stderr.
     let now_text = now.to_string();
@@ -200,8 +210,54 @@ pub(crate) fn publish_to_folder(
     report.push(("folder".into(), Value::String(folder.to_string_lossy().into_owned())));
     report.push(("host".into(), Value::String(host.into())));
     report.push(("key".into(), Value::String(key_path.to_string_lossy().into_owned())));
+    if skip_unchanged {
+        report.push(("unchanged".into(), Value::String(unchanged.to_string())));
+    }
     report.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Value::Object(report))
+}
+
+/// Whether the folder's latest version of a cell line's cell already has the line's value (T3, the table import): the
+/// function bound at the line's tx, the cell's id, its versions file (one page), the latest version's receipt. A cell the
+/// folder does not hold, or whose versions run to another page, is changed.
+fn is_unchanged(state: &FolderState, host: &str, line: &Value) -> bool {
+    let read = || -> Option<bool> {
+        let cell = line.get("cell")?;
+        let name = cell.get("fn")?.as_str()?;
+        let tx = line.get("tx")?.as_str()?;
+        let (ns, f) = name.rsplit_once('/')?;
+        let list = state.bindings.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        let fn_hash = binding_at(list, tx)?.fn_hash.clone();
+        let args = cell.get("args").cloned().unwrap_or(Value::Object(Vec::new()));
+        let id = Cell::from_value(&Value::Object(vec![
+            ("args".into(), args),
+            ("fn".into(), Value::String(f.into())),
+            ("fn_hash".into(), Value::String(fn_hash)),
+            ("ns".into(), Value::String(ns.into())),
+        ]))
+        .ok()?
+        .id();
+        let versions = state.files.get(&format!("versions/{id}.json"))?;
+        let (entries, next) = parse_versions(versions, &id, host).ok()?;
+        if next.is_some() {
+            return None;
+        }
+        let latest = entries.iter().max_by(|a, b| a.0.cmp(&b.0))?;
+        let receipt = state.files.get(&format!("receipts/{}.json", latest.2))?;
+        let held = receipt_value(&json::parse(receipt).ok()?)?;
+        let value = line.get("value")?.get("value")?.as_str()?;
+        Some(held == value)
+    };
+    read().unwrap_or(false)
+}
+
+/// The lexical value of a receipt: its `value` as text (a receipt states it as a string, the value's form as its type
+/// says it), or the `value` member of a typed scalar.
+pub(crate) fn receipt_value(receipt: &Value) -> Option<String> {
+    match receipt.get("value")? {
+        Value::String(text) => Some(text.clone()),
+        typed => typed.get("value").and_then(Value::as_str).map(str::to_string),
+    }
 }
 
 /// A path as the file system names it, for comparing: absolute, its existing part canonical (symbolic links and `..`

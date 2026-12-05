@@ -1,0 +1,27 @@
+{
+  "function": "example.org/rates/policy_rate",
+  "define": {
+    "signature": {
+      "args": {
+        "country": {"type": "string", "valid": false},
+        "date": {"type": "date", "valid": true},
+        "instrument": {"type": "string", "valid": false}
+      },
+      "order": ["country", "instrument", "date"],
+      "returns": {"type": "number", "unit": "1"}
+    },
+    "bound": "2026-11-28T00:00:00.000000Z"
+  },
+  "keys": {
+    "country": {"column": "ccy_area", "map": {"Euro area": "EA", "United Kingdom": "GB"}},
+    "date": {"column": "obs_date", "format": "%d/%m/%Y"},
+    "instrument": {"const": "main"}
+  },
+  "value": {"column": "rate_pct", "scale": "0.01", "null": "skip"},
+  "asof": {"const": "2026-11-28T00:00:00.000000Z"},
+  "licence": "CC0-1.0",
+  "summary": "The policy rate in force from the date, as a ratio (0.0365 is 3.65 percent).",
+  "label": "policy rate",
+  "description": "The main policy rate of each currency area, as a ratio, from each date it came into force.",
+  "own": true
+}

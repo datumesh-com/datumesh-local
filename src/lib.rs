@@ -103,12 +103,14 @@ mod files;
 mod files_read;
 #[cfg(feature = "resolver")]
 pub mod gate;
+
 #[cfg(feature = "resolver")]
 pub mod index;
 #[cfg(feature = "resolver")]
 mod interval;
 #[cfg(feature = "resolver")]
 pub mod key;
+mod loader;
 #[cfg(feature = "resolver")]
 pub mod mcp;
 #[cfg(feature = "resolver")]

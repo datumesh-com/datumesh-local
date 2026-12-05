@@ -1,0 +1,20 @@
+{
+  "function": "example.org/co2/annual",
+  "define": {
+    "signature": {
+      "args": {"country": {"type": "string", "valid": false}, "year": {"type": "string", "valid": false}},
+      "order": ["country", "year"],
+      "returns": {"type": "number", "unit": "1"}
+    },
+    "bound": "2026-11-28T00:00:00.000000Z"
+  },
+  "keys": {"country": {"column": "country"}, "year": {"column": "year"}},
+  "value": {"column": "co2_mt"},
+  "asof": {"const": "2026-11-28T00:00:00.000000Z"},
+  "licence": "CC-BY-4.0",
+  "summary": "Annual CO2 emissions, in million tonnes of CO2 a year (total, excluding land-use change).",
+  "attribution": "Our World in Data, based on the Global Carbon Budget (Global Carbon Project).",
+  "label": "annual CO2 emissions",
+  "description": "Annual CO2 emissions of a country or the World, in million tonnes of CO2 a year (total, excluding land-use change). Source: Our World in Data, CO2 and Greenhouse Gas Emissions, https://github.com/owid/co2-data (column co2).",
+  "source": {"name": "ourworldindata.org", "url": "https://github.com/owid/co2-data"}
+}

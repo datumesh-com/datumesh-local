@@ -36,6 +36,18 @@ The walkthrough is `docs/publish-to-folder.md`.
   of a cell as of an instant, of a slice, and `calc` over its cells. Every receipt is verified with the host's key document
   before it is used, and the answer says it was read from the files, as published.
 
+- **`datumesh import-table <source>`** loads a table and keeps its cells (CONTRACT-table-import.md; tests
+  `tests/table_import.rs`, `tests/table_import_postgres.rs`, `tests/table_import_memory.rs`). A source is a `.csv`, `.tsv`
+  or `.jsonl` file, `sqlite:<path>` or `postgres://…` with `--query` (a read-only `SELECT`; the password from
+  `--password-file`, mode 0600, or `PGPASSWORD`, never on the command line). The description is a mapping file (`--map`)
+  or flags (`--function`, `--key`, `--value`, `--unit`, `--licence`, `--summary`, `--attribution`, `--description`,
+  `--asof`, `--bound`). Whose data it is is required: `--own`, or `--relayed-from <name> <url>` (the receipt's `source`).
+  Output is `--out` (publish lines), `--publish` (the local mesh) or `--to-folder` (a files folder); `--dry-run` describes
+  the source and prints the first 100 lines. Canonical numbers (`466.270` becomes `466.27`, a float as its shortest
+  decimal) are counted in the report. A row that fails is named by row and column; `--skip-bad` keeps the good rows and
+  lists the others. A second run writes only the values that changed. Reads are streamed: a million rows stay under
+  200 MB resident.
+
 ## 0.5.7 (2026-12-02)
 
 A refused read is never an absent cell (item 5 of 2 Dec, CONTRACT-item5-rate-limited-reads.md).
