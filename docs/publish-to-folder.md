@@ -44,23 +44,23 @@ its old name `--key`.
 
 ## 2. Publish a table with `import-table`
 
-A CSV file whose first line names its columns: here the emissions of three countries, as another body published them.
+A CSV file whose first line names its columns: here the mean sea level at three stations, as another body published it.
 The command asks whose data it is: `--relayed-from <name> <url>` for a table taken from another body (its DNS name and
 the `https://` address it was taken from), or `--own` for your own data. The name is the DNS name of the body that publishes the data, not the site that hosts the file: data in a GitHub
-repository is named after its owner, as in `--relayed-from ourworldindata.org https://github.com/owid/co2-data`.
+repository is named after its owner, as in `--relayed-from tidewater-survey.example https://forge.example/tidewater/harbour-levels`.
 `--retrieved` is required with `--relayed-from`: it says when you fetched the data from the source, and is written on every
-cell's source. Give an instant (`2026-11-28T09:30:00Z`), a date (`2026-11-28`, written as midnight UTC) or `now` (the time
+cell's source. Give an instant (`2025-03-14T09:30:00Z`), a date (`2025-03-14`, written as midnight UTC) or `now` (the time
 of the run). Each row becomes a cell: `--key` maps a column
 to an argument of the function (its type after a colon), `--value` is the column of the value, `--unit` its unit.
 
 ```sh
-cat > emissions.csv <<'EOF'
-country,year,co2
-France,2021,303.5
-Germany,2021,675.6
-Italy,2021,321.9
+cat > levels.csv <<'EOF'
+station,obs_month,level_mm
+Aberlady,2024-12,6921
+Brightwater,2024-12,7004
+Carrowmore,2024-12,6877
 EOF
-datumesh import-table emissions.csv --relayed-from ourworldindata.org https://ourworldindata.org/co2-and-greenhouse-gas-emissions --retrieved 2026-11-28 --function data.example.org/co2/emissions --key country=country:string --key year=year:year --value co2 --unit Mt --licence CC-BY-4.0 --summary "CO2 emissions in Mt, as relayed from Our World in Data." --to-folder data-site
+datumesh import-table levels.csv --relayed-from tidewater-survey.example https://forge.example/tidewater/harbour-levels --retrieved 2025-03-14 --function publisher.example/harbour/mean_level --key station=station:string --key month=obs_month:month --value level_mm --unit mm --licence CC-BY-4.0 --summary "Mean sea level in mm, as relayed from the Tidewater Survey." --to-folder data-site
 ```
 
 ```text
@@ -69,14 +69,14 @@ datumesh import-table emissions.csv --relayed-from ourworldindata.org https://ou
 
 The function (`--function`) is a name under your domain: the host (a DNS name), a `/`, then segments, and the last
 segment, the function itself, must be a name: lowercase a-z and 0-9, words joined by single `_`, starting with a
-letter. `publisher.example/co2/annual-emissions` is refused with `E_CANON_NAME`, because `"annual-emissions"` has a
-`-`; write `publisher.example/co2/annual_emissions`.
+letter. `publisher.example/harbour/mean-level` is refused with `E_CANON_NAME`, because `"mean-level"` has a
+`-`; write `publisher.example/harbour/mean_level`.
 
 The same command reads a database: `sqlite:<file>` with `--query` (a read-only SELECT), or `postgres://...`. This one is
-your own data, a table of monthly generation, with a month as an argument (`--key month=month:month`):
+your own data, a table of the area of woodland planted each year, with a year as an argument (`--key year=year:year`):
 
 ```sh no-run
-datumesh import-table sqlite:energy.db --query "SELECT month, region, twh FROM generation" --own --function data.example.org/energy/generation --key month=month:month --key region=region:string --value twh --unit TWh --licence CC-BY-4.0 --summary "Monthly generation in TWh, by example.org." --to-folder data-site
+datumesh import-table sqlite:woodland.db --query "SELECT region, year, planted_ha FROM planting" --own --function data.example.org/woodland/planted_area --key region=region:string --key year=year:year --value planted_ha --unit ha --licence CC-BY-4.0 --summary "Woodland planted each year, in hectares, by example.org." --to-folder data-site
 ```
 
 A `--key` with no type (`--key year=year`) is inferred from the column's values (a month, a date, a year, an integer,
@@ -187,19 +187,23 @@ Then tell the reader that `example.org` is, for now, that server, and allow it:
 
 ```sh
 datumesh allow add example.org
-sed -i.bak 's|"peers": {}|"peers": {"example.org": "http://127.0.0.1:8000"}|' "$DATUMESH_HOME/config.json"
-rm "$DATUMESH_HOME/config.json.bak"
 ```
 
 ```text
 added example.org to the allowlist
 ```
 
-(`sed -i.bak` works the same with GNU sed and with macOS sed; the second line removes the backup.)
+```sh
+datumesh peers add example.org http://127.0.0.1:8000
+```
 
-A reader reads a host at `https://<host>/` only, unless `peers` in its `config.json` maps the host to another origin:
-that entry is the way to read a folder served over plain http, here or on your own network. When https to a host is
-refused or fails, `get` says so and names this entry and the file to put it in.
+```text
+added example.org to peers: http://127.0.0.1:...
+```
+
+A reader reads a host at `https://<host>/` only, unless a `peers` entry maps the host to another origin (`datumesh peers add <host> <origin>`, `datumesh peers list`,
+`datumesh peers remove <host>`): that entry is the way to read a folder served over plain http, here or on your own
+network. When https to a host is refused or fails, `get` says so and names the command to run.
 
 ## 8. Read a cell back and verify it
 
@@ -209,7 +213,7 @@ datumesh get 'example.org/fx/rate(base: "EUR", quote: "USD", date: 2026-10-02)'
 
 ```text
 ..."outcome":"ok"...
-ok (read from the files at https://example.org/ (as published...
+ok (read from the files at http://127.0.0.1:.../ (peers entry for example.org, as published...
 ...signer example.org#...
 ```
 
@@ -305,7 +309,7 @@ git remote add origin git@github.com:<you>/<repo>.git && git push -u origin main
 # then, in the repository's settings: Pages, deploy from the main branch, custom domain example.org
 ```
 
-Then take the dry run's `peers` entry out of `$DATUMESH_HOME/config.json` (a reader elsewhere needs none: it reads
+Then take the dry run's entry out with `datumesh peers remove example.org` (a reader elsewhere needs none: it reads
 `https://example.org/` directly), and read the cell as in step 8. Each time you have new cells, run step 5 again with
 the new lines only, as step 9 did, and upload the folder again.
 

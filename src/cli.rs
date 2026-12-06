@@ -57,12 +57,12 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 /// The test mesh: the forward mesh of a home made before 0.5.1 (its configuration is not rewritten).
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
-const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|verify|serve|mcp|key|licence|trust|root|allow|units> ...
+const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
   get <request>...
   calc <formula> [--asof <instant>] [--remote]
   units [query] [--json] [--path]   the units of spec-0.7.3 with their meanings
   define <name> (--formula <source> | --stored | --descriptor <file> | --class <file>) [--signature <json>] [--tests <json array>]
-  import-table <file.csv|sqlite:<file>|...> (--own | --relayed-from <name> <url>) --function <name> --key <arg>=<column>[:<type>]... --value <column> --unit <unit> --to-folder <dir>   the way to publish a table (import-table --help)
+  import-table <file.csv|sqlite:<file>|...> (--own | --relayed-from <name> <url> --retrieved <instant|date|now>) --function <name> --key <arg>=<column>[:<type>]... --value <column> --unit <unit> --to-folder <dir>   the way to publish a table (import-table --help)
   publish <file.jsonl>
   publish --to <mesh url> --namespace <ns> --signing-key <file> [--export <file>] <name>...
   publish --to-folder <dir> --host <domain> [--signing-key <file>] [--own] <file.jsonl>...   (--own, or a source on every cell line)
@@ -83,6 +83,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   trust <add <file>|revoke <host>|list>
   root --namespace <ns> --key <file> [--export <file>] <name>...
   allow <add|list|remove> [<domain>]   the allowlist in config.json (comments kept)
+  peers <add|list|remove> [<host> [<origin>]]   the peers in config.json: the origin that serves a host's files (peers --help)
   (a read fetches the foreign slices it needs, up to slice_fetch_max members per evaluation in config.json,
    default 50000; past it E_SLICE_FETCH_LIMIT, and prefetch holds a slice first)";
 
@@ -269,6 +270,86 @@ fn allow_command(config: &Config, rest: &[String], out: &mut dyn Write) -> Resul
     Ok(0)
 }
 
+/// `datumesh peers --help` (stdout, exit 0).
+const PEERS_USAGE: &str = "usage: datumesh peers add <host> <origin>
+       datumesh peers remove <host>
+       datumesh peers list
+  The peers of config.json: the origin that serves the plain files of a host, used instead of https://<host>
+  (for a folder served over plain http on a private network or loopback). An origin starts with http:// or https://.
+  peers add <host> <origin>: adds the entry; for a host already there, the origin is replaced.
+  peers remove <host>: takes the entry out. peers list: one line `<host> <origin>` for each entry.
+  Only the peers member of config.json changes; its other lines and comments are kept.
+";
+
+/// The peers object in `config.json`'s text: its span (`{`..`}`) after the `\"peers\":` member (a comment line is skipped).
+fn peers_span(text: &str) -> Option<(usize, usize)> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if !line.trim_start().starts_with("//") {
+            if let Some(k) = line.find("\"peers\":") {
+                let open = at + k + line[k..].find('{')?;
+                let close = open + text[open..].find('}')?;
+                return Some((open, close + 1));
+            }
+        }
+        at += line.len();
+    }
+    None
+}
+
+/// `datumesh peers add <host> <origin> | remove <host> | list`: the peers member of `config.json`, and nothing else.
+fn peers_command(config: &Config, rest: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
+    let path = config.config_dir.join("config.json");
+    let usage = |m: &str| Failure::Usage(format!("peers: {m}"));
+    let (host, origin) = match rest {
+        [sub] if sub == "list" => {
+            for (h, o) in &config.peers {
+                writeln!(out, "{h} {o}").map_err(io)?;
+            }
+            return Ok(0);
+        }
+        [sub, h, o] if sub == "add" => (h.as_str(), Some(o.as_str())),
+        [sub, h] if sub == "remove" => (h.as_str(), None),
+        _ => return Err(usage("add <host> <origin>, remove <host>, or list")),
+    };
+    if !valid_domain(host) {
+        return Err(usage(&format!(
+            "{host}: a domain (lowercase letters, digits, hyphens and dots, no scheme, path, port or trailing dot)"
+        )));
+    }
+    let mut peers = config.peers.clone();
+    if let Some(origin) = origin {
+        let rest_of = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"));
+        if rest_of.is_none_or(str::is_empty) {
+            return Err(Failure::Error(Error::Config(format!(
+                "E_PEERS_ORIGIN {origin}: not an origin; it must start with http:// or https:// and name a host, for example http://127.0.0.1:8000"
+            ))));
+        }
+        peers.insert(host.to_string(), origin.to_string());
+    } else if peers.remove(host).is_none() {
+        writeln!(out, "{host} is not in peers").map_err(io)?;
+        return Ok(0);
+    }
+    let text = std::fs::read_to_string(&path).map_err(io)?;
+    let (open, close) = peers_span(&text)
+        .ok_or_else(|| Failure::Error(Error::Config(format!("{}: no peers member", path.display()))))?;
+    let object =
+        format!("{{{}}}", peers.iter().map(|(h, o)| format!("\"{h}\": \"{o}\"")).collect::<Vec<_>>().join(", "));
+    let updated = format!("{}{}{}", &text[..open], object, &text[close..]);
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, updated).map_err(io)?;
+    std::fs::rename(&tmp, &path).map_err(io)?;
+    let check = Config::in_dir(&config.config_dir)?;
+    if check.peers != peers {
+        return Err(Failure::Error(Error::Config(format!("{}: the peers were not written as asked", path.display()))));
+    }
+    match origin {
+        Some(o) => writeln!(out, "added {host} to peers: {o}").map_err(io)?,
+        None => writeln!(out, "removed {host} from peers").map_err(io)?,
+    }
+    Ok(0)
+}
+
 fn allow_list(config: &Config, out: &mut dyn Write) -> Result<i32, Failure> {
     for d in &config.allowlist {
         writeln!(out, "{d}").map_err(io)?;
@@ -344,6 +425,7 @@ fn help_target(args: &[String]) -> String {
         "trust",
         "root",
         "allow",
+        "peers",
         "units",
     ];
     let mut it = args.iter();
@@ -491,6 +573,13 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
     if cmd == "allow" {
         return allow_command(&config, rest, out);
     }
+    if cmd == "peers" {
+        if rest.iter().any(|a| a == "--help" || a == "-h") {
+            out.write_all(PEERS_USAGE.as_bytes()).map_err(io)?;
+            return Ok(0);
+        }
+        return peers_command(&config, rest, out);
+    }
     if cmd == "publish" && rest.iter().any(|a| a == "--help" || a == "-h") {
         out.write_all(PUBLISH_USAGE.as_bytes()).map_err(io)?;
         return Ok(0);
@@ -517,6 +606,8 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
         }
         return import_table_command(&config, rest, out, err);
     }
+    // The peers entries, for the get line's name of the origin it read.
+    let peers = config.peers.clone();
     // Where the configuration is, for the way to read over plain http (a transport failure's line).
     let config_file = config.config_dir.join("config.json");
     let r = Resolver::open(config)?;
@@ -542,7 +633,14 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                     Source::Forwarded { mesh } => format!("forwarded to {mesh}"),
                     Source::Unavailable => "not held, not fetched".to_string(),
                     Source::Files { origin } => {
-                        format!("read from the files at {origin}/ (as published)")
+                        let host = origin.strip_prefix("https://").unwrap_or(origin);
+                        match peers.get(host) {
+                            Some(peer) => format!(
+                                "read from the files at {}/ (peers entry for {host}, as published)",
+                                peer.trim_end_matches('/')
+                            ),
+                            None => format!("read from the files at {origin}/ (as published)"),
+                        }
                     }
                 };
                 let mut line = format!("{} ({source})", reply.outcome().unwrap_or_default());
@@ -569,7 +667,7 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                     matches!(&reply.detail, Some(d) if d.contains("https://")),
                 ) {
                     line.push_str(&format!(
-                        "; to read a folder served over plain http, map {host} to its origin in \"peers\" in {}, for example \"peers\": {{\"{host}\": \"http://127.0.0.1:8000\"}}",
+                        "; to read a folder served over plain http, run: datumesh peers add {host} http://127.0.0.1:8000 (it writes the \"peers\" entry of {})",
                         config_file.display()
                     ));
                 }

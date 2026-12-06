@@ -322,7 +322,7 @@ pub fn hint(message: &str) -> Option<String> {
         let text = quoted_after(message, "number").or_else(|| quoted_after(message, "E_CANON_NUMBER"))?;
         let canonical = canonical_number(&text)?;
         return Some(format!(
-            "the canonical spelling is \"{canonical}\"; to publish a table, import-table normalises its numbers: datumesh import-table data.csv --own --key year=year:year --value amount --unit Mt --to-folder site"
+            "the canonical spelling is \"{canonical}\"; to publish a table, import-table normalises its numbers: datumesh import-table data.csv --own --function data.example.org/woodland/planted_area --key year=year:year --value planted_ha --unit ha --to-folder site"
         ));
     }
     if message.contains("E_CANON_YEAR") {

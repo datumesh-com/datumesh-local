@@ -47,9 +47,11 @@ pub(crate) const IMPORT_USAGE: &str =
   --own: the data is the publisher's own. --relayed-from <name> <url>: it was taken from another body (its DNS name
   and the https:// address); exactly one of --own and --relayed-from is required. The name is the DNS name of the body
   that publishes the data, not the site that hosts the file: data in a GitHub repository is named after its owner, as in
-  --relayed-from ourworldindata.org https://github.com/owid/co2-data
-  --retrieved (required with --relayed-from): when the data was fetched from the source: an instant (2026-11-28T09:30:00Z),
-  a date (2026-11-28, written as midnight UTC) or now (the time of this run). It is written on every cell's source.
+  --relayed-from tidewater-survey.example https://forge.example/tidewater/harbour-levels
+  --retrieved (required with --relayed-from): when the data was fetched from the source: an instant (2025-03-14T09:30:00Z),
+  a date (2025-03-14, written as midnight UTC) or now (the time of this run). It is written on every cell's source.
+  --attribution <text>: the credit the licence asks for; the summary becomes \"<summary> Attribution: <text>\" (or
+  \"Attribution: <text>\" when there is no --summary).
   --out writes publish lines; --publish writes to the local mesh; --to-folder writes a folder for the host of the function's namespace.
 ";
 
@@ -201,7 +203,7 @@ pub(crate) fn parse_args(rest: &[String]) -> Res<Args> {
                 })?;
                 if lexical::check_dns_name(&name, "--relayed-from").is_err() {
                     return usage(format!(
-                        "--relayed-from {name}: not a DNS name (the source's domain, for example ourworldindata.org)"
+                        "--relayed-from {name}: not a DNS name (the source's domain, for example tidewater-survey.example)"
                     ));
                 }
                 if !(url.starts_with("https://") && url.len() > "https://".len()) {
@@ -1062,13 +1064,6 @@ impl Keeper<'_> {
                 ));
             }
         }
-        if let Some(r) = &self.plan.retrieved {
-            if *r > asof {
-                return refused(format!(
-                    "--retrieved {r} is later than the asof {asof} of a cell: a source is retrieved no later than its cell's asof"
-                ));
-            }
-        }
         let mut id = c.keys.join("\u{1f}");
         id.push('\u{1e}');
         id.push_str(&stamp);
@@ -1196,7 +1191,7 @@ fn whose(a: &Args, map: Option<&Value>) -> Res<Who> {
 
 /// The three forms of `--retrieved`, as the refusals and the help show them.
 const RETRIEVED_FORMS: &str =
-    "Give an instant (2026-11-28T09:30:00Z), a date (2026-11-28, taken as midnight UTC) or now (the time of this run).";
+    "Give an instant (2025-03-14T09:30:00Z), a date (2025-03-14, taken as midnight UTC) or now (the time of this run).";
 
 /// A `--retrieved` value as the canonical instant (3.3): an instant (a short one without a fraction is completed), a
 /// bare date (midnight UTC, with a note on stderr) or `now` (the run's clock). Anything else is `E_CANON_INSTANT`.
@@ -1482,19 +1477,20 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
         }
         Who::Own => None,
     };
+    if let Some(r) = &retrieved {
+        // The spec's rule (8.1, 8.2): retrieved <= issued, and the run's issue instant is not before now.
+        if r != STAMP && *r > now {
+            return refused(format!(
+                "E_TIME_ORDER --retrieved {r} is later than the run ({now}): a source cannot be retrieved after the receipt is issued"
+            ));
+        }
+    }
     if let Who::Relayed { retrieved: r, .. } = &mut who {
         r.clone_from(&retrieved);
     }
     if let Some(AsofCol::Const(c)) = &asof {
         if *c > now {
             return refused(format!("--asof {c} is later than now ({now}): an instant in the future is refused"));
-        }
-        if let Some(r) = &retrieved {
-            if r > c {
-                return refused(format!(
-                    "--retrieved {r} is later than the asof {c}: a source is retrieved no later than its cell's asof"
-                ));
-            }
         }
     }
 
@@ -1512,9 +1508,9 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
     let summary_text = a.summary.clone().or_else(|| mapping_string(m.and_then(|v| v.get("summary"))));
     let attribution = a.attribution.clone().or_else(|| mapping_string(m.and_then(|v| v.get("attribution"))));
     let summary = match (summary_text, attribution) {
-        (Some(s), Some(at)) => format!("{s} {at}"),
+        (Some(s), Some(at)) => format!("{s} Attribution: {at}"),
         (Some(s), None) => s,
-        (None, Some(at)) => at,
+        (None, Some(at)) => format!("Attribution: {at}"),
         (None, None) => {
             return usage("--summary or --attribution: a receipt needs a summary; give --summary <text>, --attribution <text> or both")
         }
