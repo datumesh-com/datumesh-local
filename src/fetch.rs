@@ -203,6 +203,11 @@ pub(crate) fn network_failure(e: &ClientError) -> Option<String> {
     if e.code != ErrorCode::InputUnavailable && e.code != ErrorCode::KeyUnavailable && e.code != ErrorCode::MeshDoc {
         return None;
     }
+    // A file the host lists that it does not give: the host was reached (its documents were read), so the failure is
+    // the host's files, `E_FILES_DOC`, not an unreachable host.
+    if e.detail.starts_with("E_FILES_DOC") {
+        return None;
+    }
     let d = e.detail.to_ascii_lowercase();
     if d.contains("is not an allowed host") {
         return Some(format!("not allowed: {}", e.detail));

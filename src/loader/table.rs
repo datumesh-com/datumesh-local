@@ -24,6 +24,8 @@ pub(crate) const DEFAULT_MAX_ROWS: u64 = 1_000_000;
 const DRY_ROWS: u64 = 100;
 /// The bad rows listed before the command stops (T3, T9.5).
 const MAX_LISTED: u64 = 10;
+/// The normalised values named on stderr before "... and n more".
+const MAX_NAMED: usize = 5;
 /// The run's instant, where no `--asof` and no `--bound` says it: a placeholder in the lines, filled in with the clock
 /// just before they are kept, so that a binding starts no earlier than the clock that publishes it (rule A). Its JSON
 /// form cannot occur in data: a NUL is written `\u0000` (RFC 8785).
@@ -43,7 +45,9 @@ pub(crate) const IMPORT_USAGE: &str =
   <source>: a .csv, .tsv or .jsonl file; sqlite:<path> or postgres://... with --query (a read-only SELECT).
   --key <arg>=<column>: with no :<type> the type is inferred (month, date, year, integer, else string) and said on stderr.
   --own: the data is the publisher's own. --relayed-from <name> <url>: it was taken from another body (its DNS name
-  and the https:// address); exactly one of --own and --relayed-from is required.
+  and the https:// address); exactly one of --own and --relayed-from is required. The name is the DNS name of the body
+  that publishes the data, not the site that hosts the file: data in a GitHub repository is named after its owner, as in
+  --relayed-from ourworldindata.org https://github.com/owid/co2-data
   --out writes publish lines; --publish writes to the local mesh; --to-folder writes a folder for the host of the function's namespace.
 ";
 
@@ -344,18 +348,18 @@ fn raw_text(r: &Raw) -> String {
 
 /// A value's canonical text and whether the canonical form changed its text (counted, T9.3). A SQL integer and a
 /// float are not counted: they have no text to change.
-fn number_value(r: &Raw, scale: &Dec) -> Result<(String, bool), String> {
+fn number_value(r: &Raw, scale: &Dec) -> Result<(String, Option<String>), String> {
     let (dec, changed) = match r {
-        Raw::Int(i) => (parse_dec(&i.to_string()).ok_or("not a number")?, false),
+        Raw::Int(i) => (parse_dec(&i.to_string()).ok_or("not a number")?, None),
         Raw::Real(x) => {
             if !x.is_finite() {
                 return Err(format!("{x} is not a finite number"));
             }
-            (parse_dec(&format!("{x}")).ok_or("not a number")?, false)
+            (parse_dec(&format!("{x}")).ok_or("not a number")?, None)
         }
         Raw::Text(t) => {
             let d = parse_dec(t).ok_or_else(|| format!("{} is not a number", t.trim()))?;
-            let changed = dec_canonical(&d) != t.trim();
+            let changed = (dec_canonical(&d) != t.trim()).then(|| t.trim().to_string());
             (d, changed)
         }
         Raw::Null => return Err("is empty".into()),
@@ -562,7 +566,7 @@ impl Plan {
             return Ok(None);
         }
         let (value, normalised) = if self.returns_ty == "string" {
-            (raw_text(vr), false)
+            (raw_text(vr), None)
         } else {
             number_value(vr, &self.scale).map_err(|m| err(&self.value_name, m))?
         };
@@ -1014,6 +1018,8 @@ struct Counts {
     accepted: u64,
     unchanged: u64,
     normalised: u64,
+    /// The first normalised values: row, as read, as written (named on stderr, at most `MAX_NAMED`).
+    named: Vec<(u64, String, String)>,
     rejected: u64,
     failed: u64,
     listed: u64,
@@ -1081,8 +1087,11 @@ impl Keeper<'_> {
         }
         self.seen.insert(key, c.place);
         self.counts.accepted += 1;
-        if c.normalised {
+        if let Some(read) = &c.normalised {
             self.counts.normalised += 1;
+            if self.counts.named.len() < MAX_NAMED {
+                self.counts.named.push((c.place, read.clone(), c.value.clone()));
+            }
         }
         if self.min_tx.as_ref().is_none_or(|m| stamp < *m) {
             self.min_tx = Some(stamp.clone());
@@ -1192,6 +1201,18 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
     };
     let m = map.as_ref();
     let who = whose(a, m)?;
+    if let Who::Relayed { name, url, .. } = &who {
+        let authority =
+            url.split_once("://").map_or(url.as_str(), |(_, r)| r).split(['/', '?', '#']).next().unwrap_or("");
+        let host = authority.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("").to_lowercase();
+        if *name == host {
+            writeln!(
+                err,
+                "import-table: note: --relayed-from {name} is the host of the address {url}; if the body that publishes the data is another, give its DNS name instead"
+            )
+            .map_err(io_refused)?;
+        }
+    }
 
     // The function and its arguments (T2).
     let function = match a.function.clone().or_else(|| mapping_string(m.and_then(|v| v.get("function")))) {
@@ -1208,7 +1229,7 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
         function.clone()
     };
     if lexical::check_function_name(&full, "function").is_err() {
-        return refused(format!("--function {function}: not a function name"));
+        return refused(format!("--function {function}: {}", crate::interval::not_a_function_name(&full)));
     }
     let host = full.split('/').next().unwrap_or_default().to_string();
     if let Who::Relayed { name, .. } = &who {
@@ -1587,6 +1608,27 @@ fn keep(
             "nothing written ({stopped}; {} listed, --skip-bad writes the good rows)",
             counts.failed
         ));
+    }
+    if counts.normalised > 0 {
+        writeln!(err, "import-table: normalised {} values to their canonical spelling:", counts.normalised)
+            .map_err(io_refused)?;
+        for (row, read, written) in &counts.named {
+            writeln!(err, "  row {row}: {read} -> {written}").map_err(io_refused)?;
+        }
+        if counts.normalised > counts.named.len() as u64 {
+            writeln!(err, "  ... and {} more", counts.normalised - counts.named.len() as u64).map_err(io_refused)?;
+        }
+    }
+    if target == Target::Dry && loaded.read >= DRY_ROWS {
+        // The rows a run would read: after --where and --limit.
+        let total = loader
+            .driver
+            .for_each(a.where_.as_deref(), a.limit, &mut |_, _| Ok(true))
+            .map_err(|u| refused::<()>(unavailable_text(u.detail, &u.message)).unwrap_err())?;
+        if total > loaded.read {
+            writeln!(err, "import-table: preview: the first {} of {total} rows; nothing written", loaded.read)
+                .map_err(io_refused)?;
+        }
     }
     body.flush().map_err(io_refused)?;
     if let Some(mut r) = rejects {

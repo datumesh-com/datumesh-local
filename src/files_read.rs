@@ -125,6 +125,18 @@ fn files_document(host: &str, files: &[u8]) -> Result<BTreeMap<String, String>, 
 
 /// The error a reader's fetch reports to the rest of the resolver: a mesh-document code as such, a files code in the
 /// detail (see [`files_code`]).
+/// What a failed transfer says: the client's own words, as the connection's closing is put in the reader's.
+fn transport_words(m: &str, url: &str) -> String {
+    let m = m.strip_prefix(url).and_then(|r| r.strip_prefix(": ")).unwrap_or(m);
+    let low = m.to_ascii_lowercase();
+    let closed = ["disconnect", "closed", "reset", "eof", "broken pipe", "incomplete"].iter().any(|w| low.contains(w));
+    if closed {
+        format!("the connection was closed before a full response [{m}]")
+    } else {
+        m.to_string()
+    }
+}
+
 pub(crate) fn client_err(f: FilesErr) -> ClientError {
     if f.code == "E_MESH_DOC" {
         return ClientError { code: ErrorCode::MeshDoc, detail: f.detail };
@@ -209,10 +221,19 @@ impl Shared {
     /// The bytes of a file of the host at `url`: `None` when it is not served (404).
     fn file_at(&self, url: &str) -> Result<Option<Vec<u8>>, FilesErr> {
         match self.client.get(url, MAX) {
-            Err(m) => files_err("E_FILES_DOC", format!("{url}: {m}")),
+            Err(m) => files_err("E_FILES_DOC", format!("{url}: {}", transport_words(&m, url))),
             Ok((200, body)) => Ok(Some(body)),
             Ok((404, _)) => Ok(None),
             Ok((status, _)) => files_err("E_FILES_DOC", format!("{url}: status {status}")),
+        }
+    }
+
+    /// The bytes of a file the files document lists: a 404 is a failure of the host's files (`E_FILES_DOC`, naming the
+    /// URL and the status) here, where `file_at` says `None` for a name or a cell the host does not have.
+    fn listed_file(&self, url: &str) -> Result<Vec<u8>, FilesErr> {
+        match self.file_at(url)? {
+            Some(bytes) => Ok(bytes),
+            None => files_err("E_FILES_DOC", format!("{url}: status 404")),
         }
     }
 
@@ -251,9 +272,7 @@ impl Shared {
     /// A receipt of the files host by its hash, verified by section 10 with the host's keys alone.
     fn files_receipt(&self, files: &FilesHost, hash: &str) -> Result<(Vec<u8>, crate::files::Version), FilesErr> {
         let url = files.url("receipt", &[("hash", hash)])?;
-        let Some(bytes) = self.file_at(&url)? else {
-            return files_err("E_FILES_DOC", format!("the receipt {hash} is not served"));
-        };
+        let bytes = self.listed_file(&url)?;
         let v = crate::files::verify_receipt(&bytes, &files.keys)
             .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?;
         if v.hash != hash {
@@ -298,9 +317,7 @@ impl Shared {
             return Ok(());
         }
         let url = files.url("descriptor", &[("hash", fn_hash)]).map_err(client_err)?;
-        let Some(bytes) = self.file_at(&url).map_err(client_err)? else {
-            return Err(client_err(FilesErr { code: "E_FILES_DOC", detail: format!("{url}: not served") }));
-        };
+        let bytes = self.listed_file(&url).map_err(client_err)?;
         let got = datumesh_core::function_hash(&bytes).map_err(|e| ClientError {
             code: ErrorCode::InputUnavailable,
             detail: format!("E_FILES_DOC: {url}: {e}"),

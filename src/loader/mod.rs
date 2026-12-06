@@ -55,8 +55,8 @@ pub(crate) struct LeanCell {
     pub(crate) keys: Vec<String>,
     pub(crate) value: String,
     pub(crate) asof: Option<String>,
-    /// Whether the value's text was changed by the canonical form (T9.3).
-    pub(crate) normalised: bool,
+    /// The value's text as read, when the canonical form changed it (T9.3).
+    pub(crate) normalised: Option<String>,
 }
 
 /// A row that could not be mapped: its place, the source's column, and why.

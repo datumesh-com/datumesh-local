@@ -62,7 +62,7 @@ impl Resolver {
         let s = &self.shared;
         let full = self.aliases_at(None).expand(function);
         if !datumesh_formula::names::is_function_name(&full) {
-            return Err(Error::Request(format!("{function}: not a function name")));
+            return Err(Error::Request(format!("{function}: {}", not_a_function_name(&full))));
         }
         let mesh = s.config.forward_mesh.clone().ok_or_else(|| Error::Client {
             code: "E_NO_FORWARD_MESH".into(),
@@ -172,4 +172,36 @@ fn summary(members: &[Value]) -> Value {
         ("max".into(), stat(max)),
         ("mean".into(), stat(mean)),
     ])
+}
+
+/// The refusal of a name that is not a function name (SPEC 2.2, 2.3): `E_CANON_NAME`, the first segment at fault, and
+/// the rule; the segment made a name when that does it.
+pub(crate) fn not_a_function_name(full: &str) -> String {
+    use datumesh_formula::names::{is_dns_name, is_name};
+    let segments: Vec<&str> = full.split('/').collect();
+    let last = segments.len() - 1;
+    let (at, what) = match segments.iter().enumerate().find(|(i, s)| {
+        if *i == 0 {
+            !is_dns_name(s)
+        } else if *i == last {
+            !is_name(s)
+        } else {
+            !is_name(s) && !is_dns_name(s)
+        }
+    }) {
+        Some((0, s)) if segments.len() > 1 => (*s, "the host (the first segment), is not a DNS name"),
+        Some((0, s)) => (*s, "has no host and no function: it is not a name of the form host/segments"),
+        Some((i, s)) if i == last => (*s, "the function (the last segment), is not a name"),
+        Some((_, s)) => (*s, "a middle segment, is neither a name nor a DNS name"),
+        None => (full, "is longer than a function name may be (512 bytes)"),
+    };
+    let fixed: String = at.to_lowercase().replace('-', "_");
+    let hint = if !at.is_empty() && at != full && is_name(&fixed) && fixed != at {
+        format!(" (here: {fixed})")
+    } else {
+        String::new()
+    };
+    format!(
+        "E_CANON_NAME not a function name: \"{at}\", {what}; a function name is the host (a DNS name: lowercase a-z, 0-9, \"-\" and \".\") then \"/\" and segments, each a name or a DNS name, and the last segment a name: lowercase a-z and 0-9, in words joined by single \"_\", starting with a letter{hint}"
+    )
 }

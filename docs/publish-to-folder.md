@@ -16,7 +16,9 @@ Pages, Netlify, Cloudflare Pages, S3 behind a CDN, or nginx with a directory. Fo
 A reader with the `datumesh` command reads a cell from it and verifies the signature with your key document alone
 (SPEC.md 9.10, "Hosts of plain files").
 
-This page goes from nothing to a verified read in ten steps. It uses `example.org`; put your own domain in its place.
+This page goes from nothing to a verified read in ten steps. It uses `example.org`; in its place, use the domain where
+the folder will be served, your own domain.
+The files layout is provisional: a later release will ask you to write the folder again.
 Steps 7 and 8 are a dry run on your own machine; step 10 is the real thing.
 
 ## 1. Install the command, and keep everything of this walkthrough in one place
@@ -44,7 +46,9 @@ its old name `--key`.
 
 A CSV file whose first line names its columns: here the emissions of three countries, as another body published them.
 The command asks whose data it is: `--relayed-from <name> <url>` for a table taken from another body (its DNS name and
-the `https://` address it was taken from), or `--own` for your own data. Each row becomes a cell: `--key` maps a column
+the `https://` address it was taken from), or `--own` for your own data. The name is the DNS name of the body that publishes the data, not the site that hosts the file: data in a GitHub
+repository is named after its owner, as in `--relayed-from ourworldindata.org https://github.com/owid/co2-data`.
+Each row becomes a cell: `--key` maps a column
 to an argument of the function (its type after a colon), `--value` is the column of the value, `--unit` its unit.
 
 ```sh
@@ -60,6 +64,11 @@ datumesh import-table emissions.csv --relayed-from ourworldindata.org https://ou
 ```text
 ...
 ```
+
+The function (`--function`) is a name under your domain: the host (a DNS name), a `/`, then segments, and the last
+segment, the function itself, must be a name: lowercase a-z and 0-9, words joined by single `_`, starting with a
+letter. `publisher.example/co2/annual-emissions` is refused with `E_CANON_NAME`, because `"annual-emissions"` has a
+`-`; write `publisher.example/co2/annual_emissions`.
 
 The same command reads a database: `sqlite:<file>` with `--query` (a read-only SELECT), or `postgres://...`. This one is
 your own data, a table of monthly generation, with a month as an argument (`--key month=month:month`):
@@ -121,7 +130,7 @@ checked site: 3 of 3 receipts verify against its key document
 
 The first run made your key. The next run uses it again, and reads the folder back to add to it: give it only your new
 lines. It never changes a file it wrote before except the index files, which only grow. Both commands check the folder
-after writing, every receipt of it. Check a folder at any time, on disk, with no server and no network:
+after writing, every receipt of it. `datumesh check-folder` checks a folder at any time, on disk, without serving it and with no network:
 
 ```sh
 datumesh check-folder site
