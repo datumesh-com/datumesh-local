@@ -1470,12 +1470,14 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
         }
     }
     let retrieved = match &who {
+        // `now` without an asof is the run's one instant, the same string as every cell's tx (the stamp is replaced
+        // by the run's clock when the lines are written), so retrieved is never later than tx or issued.
+        Who::Relayed { retrieved: Some(r), .. } if r == "now" && asof.is_none() => Some(STAMP.to_string()),
         Who::Relayed { retrieved: Some(r), .. } => Some(normal_retrieved(r, &now, err)?),
-        // Only the flag form is enforced; a mapping's source without `retrieved` stays as it was (the owner decides).
-        Who::Relayed { retrieved: None, .. } if a.relayed.is_none() => None,
+        // A relayed source with no retrieved is refused, from the flags or from a mapping (owner, 6 Dec).
         Who::Relayed { retrieved: None, .. } => {
             return refused(format!(
-                "E_RETRIEVED_MISSING --relayed-from needs --retrieved <when>: when the data was fetched from the source. {RETRIEVED_FORMS}"
+                "E_RETRIEVED_MISSING a relayed source needs a retrieved time (--retrieved <when>, or `retrieved` in the mapping's source): when the data was fetched from the source. {RETRIEVED_FORMS}"
             ))
         }
         Who::Own => None,
