@@ -48,7 +48,9 @@ A CSV file whose first line names its columns: here the emissions of three count
 The command asks whose data it is: `--relayed-from <name> <url>` for a table taken from another body (its DNS name and
 the `https://` address it was taken from), or `--own` for your own data. The name is the DNS name of the body that publishes the data, not the site that hosts the file: data in a GitHub
 repository is named after its owner, as in `--relayed-from ourworldindata.org https://github.com/owid/co2-data`.
-Each row becomes a cell: `--key` maps a column
+`--retrieved` is required with `--relayed-from`: it says when you fetched the data from the source, and is written on every
+cell's source. Give an instant (`2026-11-28T09:30:00Z`), a date (`2026-11-28`, written as midnight UTC) or `now` (the time
+of the run). Each row becomes a cell: `--key` maps a column
 to an argument of the function (its type after a colon), `--value` is the column of the value, `--unit` its unit.
 
 ```sh
@@ -58,7 +60,7 @@ France,2021,303.5
 Germany,2021,675.6
 Italy,2021,321.9
 EOF
-datumesh import-table emissions.csv --relayed-from ourworldindata.org https://ourworldindata.org/co2-and-greenhouse-gas-emissions --function data.example.org/co2/emissions --key country=country:string --key year=year:year --value co2 --unit Mt --licence CC-BY-4.0 --summary "CO2 emissions in Mt, as relayed from Our World in Data." --to-folder data-site
+datumesh import-table emissions.csv --relayed-from ourworldindata.org https://ourworldindata.org/co2-and-greenhouse-gas-emissions --retrieved 2026-11-28 --function data.example.org/co2/emissions --key country=country:string --key year=year:year --value co2 --unit Mt --licence CC-BY-4.0 --summary "CO2 emissions in Mt, as relayed from Our World in Data." --to-folder data-site
 ```
 
 ```text

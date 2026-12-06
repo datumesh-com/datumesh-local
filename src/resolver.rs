@@ -718,15 +718,16 @@ impl Resolver {
         if is_unrooted(host) || !datumesh_formula::names::is_function_name(name) || s.may_fetch(host).is_err() {
             return (Source::Local, None);
         }
-        match s.files_host(host) {
-            Ok(Some(_)) => {}
+        let files = match s.files_host(host) {
+            Ok(Some(f)) => f,
             _ => return (Source::Local, None),
-        }
+        };
         let detail = match s.store.resolve_binding(name, END) {
             Ok(Some(l)) if l.tx.as_str() > s.now().as_str() => {
                 Some(format!("E_NAME_UNBOUND: {name} is bound from {}", l.tx))
             }
-            _ => None,
+            // No bindings file (404): the answer names the file and the status.
+            _ => s.files_unbound_detail(&files, name),
         };
         (Source::Files { origin: format!("https://{host}") }, detail)
     }

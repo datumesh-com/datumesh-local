@@ -237,6 +237,17 @@ impl Shared {
         }
     }
 
+    /// What an unbound name's answer says when the host's bindings file is not there: its URL and `status 404` (9.10).
+    pub(crate) fn files_unbound_detail(&self, files: &FilesHost, name: &str) -> Option<String> {
+        let url = files.url("bindings", &[("name", name)]).ok()?;
+        match self.files_bindings(files, name) {
+            Ok(None) => {
+                Some(format!("E_NAME_UNBOUND: {name} is not bound: the bindings file {url} answers status 404"))
+            }
+            _ => None,
+        }
+    }
+
     /// The bindings of `name` on the files host, `None` when the name has no bindings file.
     fn files_bindings(&self, files: &FilesHost, name: &str) -> Result<Option<Vec<Binding>>, FilesErr> {
         let url = files.url("bindings", &[("name", name)])?;

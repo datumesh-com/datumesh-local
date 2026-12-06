@@ -35,7 +35,7 @@ const STAMP_JCS: &[u8] = br"\u0000datumesh-now\u0000";
 /// The usage text of `import-table --help` (stdout, exit 0): every flag of T1, T2b and T2c.
 pub(crate) const IMPORT_USAGE: &str =
     "usage: datumesh import-table <source> [--query <SELECT>] [--password-file <file>]
-                      (--own | --relayed-from <name> <url> [--retrieved <instant>])
+                      (--own | --relayed-from <name> <url> --retrieved <instant|date|now>)
                       [--map <mapping.json>] [--function <name>] [--key <arg>=<column>[:<type>]]...
                       [--value <column>[:<type>]] [--unit <unit>] [--licence <id>] [--summary <text>]
                       [--attribution <text>] [--description <text>] [--label <text>]
@@ -48,6 +48,8 @@ pub(crate) const IMPORT_USAGE: &str =
   and the https:// address); exactly one of --own and --relayed-from is required. The name is the DNS name of the body
   that publishes the data, not the site that hosts the file: data in a GitHub repository is named after its owner, as in
   --relayed-from ourworldindata.org https://github.com/owid/co2-data
+  --retrieved (required with --relayed-from): when the data was fetched from the source: an instant (2026-11-28T09:30:00Z),
+  a date (2026-11-28, written as midnight UTC) or now (the time of this run). It is written on every cell's source.
   --out writes publish lines; --publish writes to the local mesh; --to-folder writes a folder for the host of the function's namespace.
 ";
 
@@ -1192,6 +1194,39 @@ fn whose(a: &Args, map: Option<&Value>) -> Res<Who> {
     }
 }
 
+/// The three forms of `--retrieved`, as the refusals and the help show them.
+const RETRIEVED_FORMS: &str =
+    "Give an instant (2026-11-28T09:30:00Z), a date (2026-11-28, taken as midnight UTC) or now (the time of this run).";
+
+/// A `--retrieved` value as the canonical instant (3.3): an instant (a short one without a fraction is completed), a
+/// bare date (midnight UTC, with a note on stderr) or `now` (the run's clock). Anything else is `E_CANON_INSTANT`.
+fn normal_retrieved(r: &str, now: &str, err: &mut dyn Write) -> Res<String> {
+    let all_digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+    let is_date = r.len() == 10
+        && r.as_bytes()[4] == b'-'
+        && r.as_bytes()[7] == b'-'
+        && all_digits(&r[..4])
+        && all_digits(&r[5..7])
+        && all_digits(&r[8..]);
+    let canonical = if r == "now" {
+        now.to_string()
+    } else if is_date {
+        format!("{r}T00:00:00.000000Z")
+    } else if r.len() == 20 && r.ends_with('Z') && r.as_bytes()[10] == b'T' {
+        format!("{}.000000Z", &r[..19])
+    } else {
+        r.to_string()
+    };
+    if lexical::check_instant(&canonical, "--retrieved").is_err() {
+        return refused(format!("E_CANON_INSTANT --retrieved {r}: not an instant, a date or now. {RETRIEVED_FORMS}"));
+    }
+    if is_date {
+        writeln!(err, "import-table: note: --retrieved {r} is a date; written as {canonical} (midnight UTC)")
+            .map_err(io_refused)?;
+    }
+    Ok(canonical)
+}
+
 /// Reads the command: the description, the source's columns, the three checks of T2b, then the load and the keep.
 pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn Write) -> Res<i32> {
     let now = datumesh_engine::SystemClock.now();
@@ -1200,7 +1235,7 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
         None => None,
     };
     let m = map.as_ref();
-    let who = whose(a, m)?;
+    let mut who = whose(a, m)?;
     if let Who::Relayed { name, url, .. } = &who {
         let authority =
             url.split_once("://").map_or(url.as_str(), |(_, r)| r).split(['/', '?', '#']).next().unwrap_or("");
@@ -1435,13 +1470,18 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
         }
     }
     let retrieved = match &who {
-        Who::Relayed { retrieved, .. } => retrieved.clone(),
+        Who::Relayed { retrieved: Some(r), .. } => Some(normal_retrieved(r, &now, err)?),
+        // Only the flag form is enforced; a mapping's source without `retrieved` stays as it was (the owner decides).
+        Who::Relayed { retrieved: None, .. } if a.relayed.is_none() => None,
+        Who::Relayed { retrieved: None, .. } => {
+            return refused(format!(
+                "E_RETRIEVED_MISSING --relayed-from needs --retrieved <when>: when the data was fetched from the source. {RETRIEVED_FORMS}"
+            ))
+        }
         Who::Own => None,
     };
-    if let Some(r) = &retrieved {
-        if lexical::check_instant(r, "--retrieved").is_err() {
-            return refused(format!("--retrieved {r}: not an instant (YYYY-MM-DDTHH:MM:SS.ffffffZ)"));
-        }
+    if let Who::Relayed { retrieved: r, .. } = &mut who {
+        r.clone_from(&retrieved);
     }
     if let Some(AsofCol::Const(c)) = &asof {
         if *c > now {
