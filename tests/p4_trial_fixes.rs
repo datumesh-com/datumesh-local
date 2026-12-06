@@ -11,7 +11,7 @@
 //! * Item 7, `datumesh --help` lists `import-table` as the way to publish a table.
 //! * Item 8, a `--key <arg>=<column>` with no type: inferred from the column (month, date, year, integer, string, in
 //!   that order; every value must match) and said on stderr, one line per key.
-//! * Item 9, `publish --to-folder` refuses (`E_SOURCE_MISSING`) unless `--own` is given or every cell line carries a
+//! * Item 9, `publish --to-folder` refuses (`E_ORIGIN_UNDECLARED`) unless `--own` is given or every cell line carries a
 //!   `source`.
 //! * Item 10, after writing a folder, both commands check it and say how many receipts verify; `datumesh check-folder
 //!   <dir> [--host <domain>]` checks a folder on disk without serving it.
@@ -109,7 +109,7 @@ fn p4_09_publish_to_folder_without_own_or_source_is_refused_and_nothing_is_writt
     let lines = vec![function_line(RATE, RATE_SIG), rate_cell(0), rate_cell(1)];
     let (code, out, err, site, _) = publish_folder(dir.path(), &lines, &[]);
     assert_eq!(code, 1, "refused\nstdout: {out}\nstderr: {err}");
-    assert!(err.contains("E_SOURCE_MISSING"), "names the code: {err}");
+    assert!(err.contains("E_ORIGIN_UNDECLARED"), "names the code: {err}");
     assert!(err.contains("2 of 2 cell lines carry no source"), "counts the lines: {err}");
     assert!(err.contains("--own") && err.contains("\"source\""), "names both ways out: {err}");
     assert!(out.trim().is_empty(), "no report: {out}");
@@ -122,7 +122,7 @@ fn p4_09_some_lines_without_a_source_and_no_own_are_refused() {
     let lines = vec![function_line(RATE, RATE_SIG), with_source(&rate_cell(0)), rate_cell(1)];
     let (code, out, err, site, _) = publish_folder(dir.path(), &lines, &[]);
     assert_eq!(code, 1, "refused\nstdout: {out}\nstderr: {err}");
-    assert!(err.contains("E_SOURCE_MISSING") && err.contains("1 of 2 cell lines carry no source"), "{err}");
+    assert!(err.contains("E_ORIGIN_UNDECLARED") && err.contains("1 of 2 cell lines carry no source"), "{err}");
     assert!(snapshot(&site).is_empty(), "nothing written");
 }
 
@@ -135,7 +135,7 @@ fn p4_09_the_refusal_comes_before_a_key_is_made() {
     let (code, out, err) =
         run(&home, &sv(&["publish", "--to-folder", &path_str(&site), "--host", FILES_HOST, &path_str(&input)]));
     assert_eq!(code, 1, "refused\nstdout: {out}\nstderr: {err}");
-    assert!(err.contains("E_SOURCE_MISSING"), "{err}");
+    assert!(err.contains("E_ORIGIN_UNDECLARED"), "{err}");
     assert!(!home.join("keys/example.org.key").exists(), "no key is made");
 }
 
