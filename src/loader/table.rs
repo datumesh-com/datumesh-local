@@ -702,7 +702,8 @@ fn is_date(v: &str) -> bool {
     if !b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
         return false;
     }
-    let (y, m, d): (u32, u32, u32) = (v[..4].parse().unwrap_or(0), v[5..7].parse().unwrap_or(0), v[8..].parse().unwrap_or(0));
+    let (y, m, d): (u32, u32, u32) =
+        (v[..4].parse().unwrap_or(0), v[5..7].parse().unwrap_or(0), v[8..].parse().unwrap_or(0));
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
     let days = match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,

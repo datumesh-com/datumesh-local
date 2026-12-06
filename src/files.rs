@@ -115,6 +115,7 @@ const LINE_KINDS: &[&str] = &["function", "formula", "catalog", "cell", "close"]
 ///
 /// With `skip_unchanged` (the table import, CONTRACT-table-import.md T3), a cell line whose value the folder's latest
 /// version already holds is left out, and the report counts it as `unchanged`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn publish_to_folder(
     config: &Config,
     folder: &Path,
@@ -152,7 +153,11 @@ pub(crate) fn publish_to_folder(
                 members.push(("tx".into(), Value::String(now.to_string())));
             }
             if !members.iter().any(|(k, _)| k == "asof") {
-                let tx = members.iter().find(|(k, _)| k == "tx").map(|(_, v)| v.clone()).unwrap_or(Value::String(now.to_string()));
+                let tx = members
+                    .iter()
+                    .find(|(k, _)| k == "tx")
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or(Value::String(now.to_string()));
                 members.push(("asof".into(), tx));
             }
         }
@@ -293,8 +298,13 @@ pub(crate) fn folder_host(folder: &Path) -> Result<String, Error> {
     let mut it = hosts.into_iter();
     match (it.next(), it.next()) {
         (Some(h), None) => Ok(h.to_string()),
-        (None, _) => Err(Error::Request(format!("{}: no bindings, so no host: give --host <domain>", folder.display()))),
-        _ => Err(Error::Request(format!("{}: more than one host under bindings/: give --host <domain>", folder.display()))),
+        (None, _) => {
+            Err(Error::Request(format!("{}: no bindings, so no host: give --host <domain>", folder.display())))
+        }
+        _ => Err(Error::Request(format!(
+            "{}: more than one host under bindings/: give --host <domain>",
+            folder.display()
+        ))),
     }
 }
 
@@ -332,7 +342,9 @@ pub(crate) fn check_folder(folder: &Path, host: &str) -> Result<FolderCheck, Err
         check.receipts += 1;
         match verify_receipt(bytes, &keys) {
             Err(why) => failures.push(format!("{rel}: {why}")),
-            Ok(v) if v.hash != hash => failures.push(format!("{rel}: E_SIGNATURE holds the receipt {}, not this name", v.hash)),
+            Ok(v) if v.hash != hash => {
+                failures.push(format!("{rel}: E_SIGNATURE holds the receipt {}, not this name", v.hash))
+            }
             Ok(v) if !descriptors.contains(&v.cell.fn_hash) => {
                 failures.push(format!("{rel}: E_DESCRIPTOR_MISSING its descriptor is not in the folder"))
             }

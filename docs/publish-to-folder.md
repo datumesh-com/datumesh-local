@@ -9,13 +9,15 @@ job runs it. Keep it so: if the command changes, this page fails its test until 
 
 # Publish signed cells from a folder of plain files
 
-`datumesh publish --to-folder` makes a key, signs your functions and cells, and writes a folder that any web server
-can serve at your domain: GitHub Pages, Netlify, Cloudflare Pages, S3 behind a CDN, or nginx with a directory. You
-need no database and no mesh program. A reader with the `datumesh` command reads a cell from it and verifies the
-signature with your key document alone (SPEC.md 9.10, "Hosts of plain files").
+To publish a table (a CSV file or a database table), use `datumesh import-table`: one command reads the table, signs
+one cell per row with a key it makes for you, and writes a folder that any web server can serve at your domain: GitHub
+Pages, Netlify, Cloudflare Pages, S3 behind a CDN, or nginx with a directory. For lines you write yourself,
+`datumesh publish --to-folder` does the same from publish lines (step 4). You need no database and no mesh program.
+A reader with the `datumesh` command reads a cell from it and verifies the signature with your key document alone
+(SPEC.md 9.10, "Hosts of plain files").
 
-This page goes from nothing to a verified read in eight steps. It uses `example.org`; put your own domain in its
-place. Steps 5 to 7 are a dry run on your own machine; step 8 is the real thing.
+This page goes from nothing to a verified read in ten steps. It uses `example.org`; put your own domain in its place.
+Steps 7 and 8 are a dry run on your own machine; step 10 is the real thing.
 
 ## 1. Install the command, and keep everything of this walkthrough in one place
 
@@ -32,43 +34,107 @@ your usual home out of it:
 export DATUMESH_HOME="$PWD/datumesh-home"
 ```
 
-Keep the key folder of that home (`$DATUMESH_HOME/keys`) out of the folder you publish: `publish --to-folder` refuses
-to write a folder that holds its own key, since the key would be published with it.
+**Where the key lives.** The first run for a domain makes its Ed25519 key at `$DATUMESH_HOME/keys/<domain>.key` (mode
+0600) and says so on stderr; it is never printed and never written into the folder. Keep it secret and back it up: it
+is what makes your cells yours. Keep it out of the folder you publish: both commands refuse a key that is inside the
+folder (`E_KEY_IN_FOLDER`: it would be published with the folder), whether it is the home's key, `--key` or
+`--signing-key`.
 
-## 2. Write the publish lines
+## 2. Publish a table with `import-table`
 
-One JSON object per line: a function (its name under your domain, its signature and the instant it is bound from),
-the catalogue's text for it, and its stored cells (arguments, value, the instants `tx` and `asof`, a licence and a
-summary). It is the format `datumesh publish` and `datumesh-mesh publish-stored` read. What `bound`, `tx` and `asof`
-mean, and how to choose them for your own data, is step 7.
+A CSV file whose first line names its columns: here the emissions of three countries, as another body published them.
+The command asks whose data it is: `--relayed-from <name> <url>` for a table taken from another body (its DNS name and
+the `https://` address it was taken from), or `--own` for your own data. Each row becomes a cell: `--key` maps a column
+to an argument of the function (its type after a colon), `--value` is the column of the value, `--unit` its unit.
+
+```sh
+cat > emissions.csv <<'EOF'
+country,year,co2
+France,2021,303.5
+Germany,2021,675.6
+Italy,2021,321.9
+EOF
+datumesh import-table emissions.csv --relayed-from ourworldindata.org https://ourworldindata.org/co2-and-greenhouse-gas-emissions --function data.example.org/co2/emissions --key country=country:string --key year=year:year --value co2 --unit Mt --licence CC-BY-4.0 --summary "CO2 emissions in Mt, as relayed from Our World in Data." --to-folder data-site
+```
+
+```text
+...
+```
+
+The same command reads a database: `sqlite:<file>` with `--query` (a read-only SELECT), or `postgres://...`. This one is
+your own data, a table of monthly generation, with a month as an argument (`--key month=month:month`):
+
+```sh no-run
+datumesh import-table sqlite:energy.db --query "SELECT month, region, twh FROM generation" --own --function data.example.org/energy/generation --key month=month:month --key region=region:string --value twh --unit TWh --licence CC-BY-4.0 --summary "Monthly generation in TWh, by example.org." --to-folder data-site
+```
+
+A `--key` with no type (`--key year=year`) is inferred from the column's values (a month, a date, a year, an integer,
+else a string), and the command says on stderr which type it took; write the type to set it. The folder's receipts are
+checked after writing (the `checked ...` line of stderr, step 5). `datumesh import-table --help` lists every flag.
+
+## 3. The types of an argument
+
+Each argument of a function has a type, and a `--key` or a signature writes it:
+
+- `string`: any text.
+- `date`: a day, `YYYY-MM-DD`, for example `2026-10-02`.
+- `boolean`: `true` or `false`.
+- `integer`: a whole number, `-?(0|[1-9][0-9]*)`: `42`, not `042` or `+42`.
+- `year`: four digits, `0001` to `9999`: `2021`.
+- `month`: `YYYY-MM`, for example `2024-03`.
+
+A number is written in its canonical spelling (`12`, not `12.0`: `E_CANON_NUMBER`); `import-table` does that for you.
+
+## 4. Write the publish lines yourself
+
+When your data is not a table, write publish lines: one JSON object per line. A function (its name under your domain,
+its signature and the instant it is bound from), the catalogue's text for it, and its stored cells (arguments, value,
+a licence and a summary). It is the format `datumesh publish` and `datumesh-mesh publish-stored` read. A cell line
+needs no `tx` and no `asof`: both default to now, the clock of the run (`asof` to its `tx`, as 8.2 rule 1 says), which
+is what you want for data you publish as you record it. What `bound`, `tx` and `asof` mean, and how to set other
+instants, is step 9.
 
 ```sh
 cat > lines.jsonl <<'EOF'
 {"bound": "2026-09-01T00:00:00.000000Z", "function": "example.org/fx/rate", "signature": {"args": {"base": {"type": "string", "valid": false}, "date": {"type": "date", "valid": true}, "quote": {"type": "string", "valid": false}}, "order": ["base", "quote", "date"], "returns": {"type": "number", "unit": {"of": {"arg": "quote"}, "per": {"arg": "base"}}}}}
 {"catalog": "example.org/fx/rate", "kind": "function", "label": "reference exchange rate", "description": "Units of quote per unit of base, as published by example.org."}
-{"asof": "2026-10-01T16:00:00.000000Z", "cell": {"args": {"base": {"type": "string", "value": "EUR"}, "date": {"type": "date", "value": "2026-10-01"}, "quote": {"type": "string", "value": "USD"}}, "fn": "example.org/fx/rate"}, "licence": "CC-BY-4.0", "summary": "1 EUR in USD on 2026-10-01, by example.org.", "tx": "2026-10-01T16:00:00.000000Z", "value": {"type": "number", "value": "1.1695"}}
-{"asof": "2026-10-02T16:00:00.000000Z", "cell": {"args": {"base": {"type": "string", "value": "EUR"}, "date": {"type": "date", "value": "2026-10-02"}, "quote": {"type": "string", "value": "USD"}}, "fn": "example.org/fx/rate"}, "licence": "CC-BY-4.0", "summary": "1 EUR in USD on 2026-10-02, by example.org.", "tx": "2026-10-02T16:00:00.000000Z", "value": {"type": "number", "value": "1.1622"}}
-{"asof": "2026-10-03T16:00:00.000000Z", "cell": {"args": {"base": {"type": "string", "value": "EUR"}, "date": {"type": "date", "value": "2026-10-03"}, "quote": {"type": "string", "value": "USD"}}, "fn": "example.org/fx/rate"}, "licence": "CC-BY-4.0", "summary": "1 EUR in USD on 2026-10-03, by example.org.", "tx": "2026-10-03T16:00:00.000000Z", "value": {"type": "number", "value": "1.1554"}}
+{"cell": {"args": {"base": {"type": "string", "value": "EUR"}, "date": {"type": "date", "value": "2026-10-01"}, "quote": {"type": "string", "value": "USD"}}, "fn": "example.org/fx/rate"}, "licence": "CC-BY-4.0", "summary": "1 EUR in USD on 2026-10-01, by example.org.", "value": {"type": "number", "value": "1.1695"}}
+{"cell": {"args": {"base": {"type": "string", "value": "EUR"}, "date": {"type": "date", "value": "2026-10-02"}, "quote": {"type": "string", "value": "USD"}}, "fn": "example.org/fx/rate"}, "licence": "CC-BY-4.0", "summary": "1 EUR in USD on 2026-10-02, by example.org.", "value": {"type": "number", "value": "1.1622"}}
+{"cell": {"args": {"base": {"type": "string", "value": "EUR"}, "date": {"type": "date", "value": "2026-10-03"}, "quote": {"type": "string", "value": "USD"}}, "fn": "example.org/fx/rate"}, "licence": "CC-BY-4.0", "summary": "1 EUR in USD on 2026-10-03, by example.org.", "value": {"type": "number", "value": "1.1554"}}
 EOF
 ```
 
-## 3. Publish to a folder
+## 5. Publish to a folder, and check it
+
+`publish --to-folder` needs `--own` (the data is yours), or a `source` on every cell line (the relay form that
+`import-table --relayed-from` writes); else it refuses with `E_SOURCE_MISSING` and writes nothing.
 
 ```sh
-datumesh publish --to-folder site --host example.org lines.jsonl
+datumesh publish --to-folder site --host example.org --own lines.jsonl
 ```
 
 ```text
 {"added":[".nojekyll",".well-known/datumesh-files.json",".well-known/datumesh.json","README.txt","_headers","bindings/example.org/fx/rate.json","catalog.json",...],"cells":"3","changed":[],"folder":"site","functions":"1","host":"example.org","key":".../datumesh-home/keys/example.org.key","versions":"3"}
 made a key for example.org...
+checked site: 3 of 3 receipts verify against its key document
 ```
 
-The first run made your key: Ed25519, at `$DATUMESH_HOME/keys/example.org.key` with mode 0600. It is never printed and
-never written into the folder. Keep it secret and back it up: it is what makes your cells yours. The next run uses it
-again, and reads the folder back to add to it: give it only your new lines. It never changes a file it wrote before
-except the index files, which only grow.
+The first run made your key. The next run uses it again, and reads the folder back to add to it: give it only your new
+lines. It never changes a file it wrote before except the index files, which only grow. Both commands check the folder
+after writing, every receipt of it. Check a folder at any time, on disk, with no server and no network:
 
-## 4. Look at what was written
+```sh
+datumesh check-folder site
+```
+
+```text
+{"descriptors":"1","folder":"site","host":"example.org","receipts":"3","verified":"3"}
+checked site: 3 of 3 receipts verify against its key document
+```
+
+It exits 1 and names the file and the code of each receipt that does not verify.
+
+## 6. Look at what was written
 
 ```sh
 find site -type f | LC_ALL=C sort
@@ -98,7 +164,7 @@ site/versions/....json
 - `.nojekyll` lets GitHub Pages serve `.well-known`; `_headers` gives Netlify and Cloudflare Pages those cache rules;
   `README.txt` says the same for any other host.
 
-## 5. Serve it on your machine (a dry run)
+## 7. Serve it on your machine (a dry run)
 
 In another terminal, from the same directory:
 
@@ -124,7 +190,7 @@ A reader reads a host at `https://<host>/` only, unless `peers` in its `config.j
 that entry is the way to read a folder served over plain http, here or on your own network. When https to a host is
 refused or fails, `get` says so and names this entry and the file to put it in.
 
-## 6. Read a cell back and verify it
+## 8. Read a cell back and verify it
 
 ```sh
 datumesh get 'example.org/fx/rate(base: "EUR", quote: "USD", date: 2026-10-02)'
@@ -148,11 +214,12 @@ datumesh get 'example.org/fx/rate(base: "EUR", quote: "USD", date: 2026-10-03)?a
 ..."outcome":"not_covered"...
 ```
 
-(Not covered: as of noon on 3 October the rate of that day was not yet published; it was at 16:00.)
+(Not covered: the cells of step 4 have no `tx` of their own, so they took the run's clock, and as of an earlier instant they did not exist yet.)
 
-## 7. Choose `tx`, `asof` and `bound` for your own lines
+## 9. Choose `tx`, `asof` and `bound` for your own lines
 
-Every line of step 2 carries instants, and they are the one choice the command cannot make for you. Their meanings
+A cell line of step 4 carries no instants, and they default to now; when now is not what you mean, they are the one
+choice the command cannot make for you. Their meanings
 are the specification's (SPEC.md 8.2 "Time", 9.7 "Bindings", 9.10 "Hosts of plain files"):
 
 - **`tx`**, on a cell line: the transaction time at which the value was recorded.
@@ -164,8 +231,8 @@ are the specification's (SPEC.md 8.2 "Time", 9.7 "Bindings", 9.10 "Hosts of plai
   From that instant the name denotes this function; as of an earlier instant the name is unbound, and a read is not
   covered with `E_NAME_UNBOUND`, whatever cells you published. A later start is allowed (9.7): `publish` writes it
   and warns that the name is unbound until then. A start earlier than the clock of whatever writes the files is
-  backdating, which 9.7 forbids, except when importing the history of a namespace not yet bound there: step 2's
-  lines are such an import, at fixed instants so that this page prints the same at every run.
+  backdating, which 9.7 forbids, except when importing the history of a namespace not yet bound there: step 4's
+  function line is such an import, at a fixed instant so that this page prints the same at every run.
 - The day or the year a value is for is not one of these: it is an argument of the cell (its valid time, as `date`
   is here), whatever day you publish it.
 
@@ -189,7 +256,7 @@ answer, as the specification's example receipt does (8.1, `receipt/stored-number
 cat > more.jsonl <<'EOF'
 {"asof": "2026-10-05T09:00:00.000000Z", "cell": {"args": {"base": {"type": "string", "value": "EUR"}, "date": {"type": "date", "value": "2026-10-04"}, "quote": {"type": "string", "value": "USD"}}, "fn": "example.org/fx/rate"}, "licence": "CC-BY-4.0", "summary": "1 EUR in USD on 2026-10-04, by example.org.", "tx": "2026-10-04T16:00:00.000000Z", "value": {"type": "number", "value": "1.1587"}}
 EOF
-datumesh publish --to-folder site --host example.org more.jsonl
+datumesh publish --to-folder site --host example.org --own more.jsonl
 ```
 
 ```text
@@ -216,7 +283,7 @@ datumesh get 'example.org/fx/rate(base: "EUR", quote: "USD", date: 2026-10-04)?a
 
 (At 08:00 on 5 October the rate was recorded but not yet published; at 10:00 it was.)
 
-## 8. Publish it for real
+## 10. Publish it for real
 
 Serve the folder at your domain, over https, with any static host. With GitHub Pages:
 
@@ -228,8 +295,8 @@ git remote add origin git@github.com:<you>/<repo>.git && git push -u origin main
 ```
 
 Then take the dry run's `peers` entry out of `$DATUMESH_HOME/config.json` (a reader elsewhere needs none: it reads
-`https://example.org/` directly), and read the cell as in step 6. Each time you have new cells, run step 3 again with
-the new lines only, as step 7 did, and upload the folder again.
+`https://example.org/` directly), and read the cell as in step 8. Each time you have new cells, run step 5 again with
+the new lines only, as step 9 did, and upload the folder again.
 
 What a host of plain files cannot do: compute (a reader evaluates formulas over your cells itself with
 `datumesh calc`), search (`find`; your `catalog.json` is the list), or know that a reader has the newest files (the
