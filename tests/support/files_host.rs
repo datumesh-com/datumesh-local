@@ -82,7 +82,8 @@ pub fn dm(home: &Path, args: &[&str]) -> (i32, String, String) {
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
-/// `publish --to-folder <folder> --host example.org [--key <key>] <inputs>...`
+/// `publish --to-folder <folder> --host example.org [--key <key>] --own <inputs>...` (the tests' cells are the
+/// publisher's own: `--own`, CONTRACT-p4-trial-fixes.md item 9)
 pub fn publish_to_folder(home: &Path, folder: &Path, key: Option<&Path>, inputs: &[&Path]) -> (i32, String, String) {
     let folder = folder.to_string_lossy().into_owned();
     let mut args = vec!["publish", "--to-folder", folder.as_str(), "--host", FILES_HOST];
@@ -90,6 +91,7 @@ pub fn publish_to_folder(home: &Path, folder: &Path, key: Option<&Path>, inputs:
     if let Some(k) = &key {
         args.extend(["--key", k.as_str()]);
     }
+    args.push("--own");
     let inputs: Vec<String> = inputs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     args.extend(inputs.iter().map(String::as_str));
     dm(home, &args)

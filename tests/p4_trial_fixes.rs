@@ -998,7 +998,7 @@ fn fixture_value(column: &str, ty: Option<&str>, i: usize) -> String {
         "month" => format!("2024-{:02}", i + 1),
         "date" => format!("2024-01-{:02}", i + 1),
         "integer" => format!("{}", i + 1),
-        "boolean" => (i % 2 == 0).to_string(),
+        "boolean" => i.is_multiple_of(2).to_string(),
         _ => format!("R{i}"),
     }
 }
