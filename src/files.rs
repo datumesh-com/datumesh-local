@@ -122,9 +122,41 @@ pub(crate) fn publish_to_folder(
     key_arg: Option<&Path>,
     inputs: &[PathBuf],
     skip_unchanged: bool,
+    own: bool,
     err: &mut dyn Write,
 ) -> Result<Value, Error> {
-    let mut lines = read_lines(inputs, host)?;
+    let (mut lines, places) = read_lines(inputs, host)?;
+    // Without --own, every cell line says where its data came from (a relay's `source`); checked before a key is made.
+    if !own {
+        let cells: Vec<&String> =
+            lines.iter().zip(&places).filter(|(l, _)| l.get("cell").is_some()).map(|(_, at)| at).collect();
+        let missing: Vec<&String> = lines
+            .iter()
+            .zip(&places)
+            .filter(|(l, _)| l.get("cell").is_some() && l.get("source").is_none())
+            .map(|(_, at)| at)
+            .collect();
+        if let Some(first) = missing.first() {
+            return Err(Error::Request(format!(
+                "E_SOURCE_MISSING {} of {} cell lines carry no source (first: {first}): give --own if the data is your own, or a \"source\" {{\"name\", \"url\", \"retrieved\"}} on each line relayed from another body (import-table --relayed-from writes it)",
+                missing.len(),
+                cells.len()
+            )));
+        }
+    }
+    // A cell line with no tx takes the run's clock, and one with no asof takes its tx (8.2 rule 1).
+    let now = datumesh_engine::SystemClock.now();
+    for l in lines.iter_mut().filter(|l| l.get("cell").is_some()) {
+        if let Value::Object(members) = l {
+            if !members.iter().any(|(k, _)| k == "tx") {
+                members.push(("tx".into(), Value::String(now.to_string())));
+            }
+            if !members.iter().any(|(k, _)| k == "asof") {
+                let tx = members.iter().find(|(k, _)| k == "tx").map(|(_, v)| v.clone()).unwrap_or(Value::String(now.to_string()));
+                members.push(("asof".into(), tx));
+            }
+        }
+    }
     for note in crate::units::publish_notes(&lines) {
         writeln!(err, "{note}").map_err(|e| Error::Request(e.to_string()))?;
     }
@@ -142,7 +174,7 @@ pub(crate) fn publish_to_folder(
     // A key inside the folder would be published with it: refused before anything is written or made.
     if resolved(&key_path).starts_with(resolved(folder)) {
         return Err(Error::Request(format!(
-            "{} is inside {}: it would be published; keep the key outside the folder",
+            "E_KEY_IN_FOLDER {} is inside {}: it would be published; keep the key outside the folder",
             key_path.display(),
             folder.display()
         )));
@@ -164,7 +196,6 @@ pub(crate) fn publish_to_folder(
     }
     let functions = lines.iter().filter(|l| l.get("function").is_some()).count();
     let cells: Vec<&Value> = lines.iter().filter(|l| l.get("cell").is_some()).collect();
-    let now = datumesh_engine::SystemClock.now();
     // A binding that starts later than now is written (9.7), and the name is unbound until then: said on stderr.
     let now_text = now.to_string();
     for l in &lines {
@@ -214,7 +245,102 @@ pub(crate) fn publish_to_folder(
         report.push(("unchanged".into(), Value::String(unchanged.to_string())));
     }
     report.sort_by(|a, b| a.0.cmp(&b.0));
+    // The folder as written, checked whole (every receipt, not only this run's).
+    let check = check_folder(folder, host)?;
+    writeln!(err, "{}", check.line(&folder.to_string_lossy())).map_err(|e| Error::Request(e.to_string()))?;
+    if !check.ok() {
+        for f in &check.failures {
+            writeln!(err, "{f}").map_err(|e| Error::Request(e.to_string()))?;
+        }
+        return Err(Error::Request(format!(
+            "E_FOLDER_CHECK {} of {} receipts verify after writing {}: a bug, not a mistake of yours; the files stay as written",
+            check.verified,
+            check.receipts,
+            folder.display()
+        )));
+    }
     Ok(Value::Object(report))
+}
+
+/// What checking a folder found: receipts verified of all, descriptors, and one line per failure.
+pub(crate) struct FolderCheck {
+    pub(crate) receipts: usize,
+    pub(crate) verified: usize,
+    pub(crate) descriptors: usize,
+    pub(crate) failures: Vec<String>,
+}
+
+impl FolderCheck {
+    pub(crate) fn ok(&self) -> bool {
+        self.verified == self.receipts && self.failures.is_empty()
+    }
+
+    /// `checked <dir>: <n> of <m> receipts verify against its key document`.
+    pub(crate) fn line(&self, dir: &str) -> String {
+        format!("checked {dir}: {} of {} receipts verify against its key document", self.verified, self.receipts)
+    }
+}
+
+/// The host of a folder: the first segment of the names under `bindings/` (exactly one host).
+pub(crate) fn folder_host(folder: &Path) -> Result<String, Error> {
+    let files = snapshot(folder)?;
+    let hosts: BTreeSet<&str> = files
+        .keys()
+        .filter_map(|k| k.strip_prefix("bindings/"))
+        .filter_map(|r| r.split('/').next())
+        .map(|h| h.strip_suffix(".json").unwrap_or(h))
+        .collect();
+    let mut it = hosts.into_iter();
+    match (it.next(), it.next()) {
+        (Some(h), None) => Ok(h.to_string()),
+        (None, _) => Err(Error::Request(format!("{}: no bindings, so no host: give --host <domain>", folder.display()))),
+        _ => Err(Error::Request(format!("{}: more than one host under bindings/: give --host <domain>", folder.display()))),
+    }
+}
+
+/// Checks a folder on disk as `FolderState::read` does, counting instead of stopping: every receipt by section 10 with
+/// the folder's key document, every descriptor by its hash, and that every receipt's descriptor is present.
+pub(crate) fn check_folder(folder: &Path, host: &str) -> Result<FolderCheck, Error> {
+    let files = snapshot(folder)?;
+    let mut failures = Vec::new();
+    let mut keys = Keys::new();
+    match files.get(".well-known/datumesh.json") {
+        Some(doc) => {
+            if let Err(e) = datumesh_core::key_document_from_response(host, 200, Some(doc)) {
+                failures.push(format!(".well-known/datumesh.json: {e}"));
+            }
+            keys.insert_response(host, 200, Some(doc));
+        }
+        None => failures.push(".well-known/datumesh.json: no key document".into()),
+    }
+    let mut check = FolderCheck { receipts: 0, verified: 0, descriptors: 0, failures: Vec::new() };
+    let mut descriptors = BTreeSet::new();
+    for (rel, bytes) in &files {
+        if let Some(h) = rel.strip_prefix("descriptors/").and_then(|r| r.strip_suffix(".json")) {
+            check.descriptors += 1;
+            match datumesh_core::function_hash(bytes) {
+                Ok(got) if got == h => {
+                    descriptors.insert(h.to_string());
+                }
+                Ok(got) => failures.push(format!("{rel}: E_DESCRIPTOR_HASH a descriptor whose hash is {got}")),
+                Err(e) => failures.push(format!("{rel}: E_DESCRIPTOR_HASH {e}")),
+            }
+        }
+    }
+    for (rel, bytes) in &files {
+        let Some(hash) = rel.strip_prefix("receipts/").and_then(|r| r.strip_suffix(".json")) else { continue };
+        check.receipts += 1;
+        match verify_receipt(bytes, &keys) {
+            Err(why) => failures.push(format!("{rel}: {why}")),
+            Ok(v) if v.hash != hash => failures.push(format!("{rel}: E_SIGNATURE holds the receipt {}, not this name", v.hash)),
+            Ok(v) if !descriptors.contains(&v.cell.fn_hash) => {
+                failures.push(format!("{rel}: E_DESCRIPTOR_MISSING its descriptor is not in the folder"))
+            }
+            Ok(_) => check.verified += 1,
+        }
+    }
+    check.failures = failures;
+    Ok(check)
 }
 
 /// Whether the folder's latest version of a cell line's cell already has the line's value (T3, the table import): the
@@ -292,8 +418,9 @@ type VersionEntries = Vec<(String, String, String)>;
 type MemberEntries = Vec<(String, Value)>;
 
 /// The lines of the inputs, each checked to be a publish line under `host`.
-fn read_lines(inputs: &[PathBuf], host: &str) -> Result<Vec<Value>, Error> {
+fn read_lines(inputs: &[PathBuf], host: &str) -> Result<(Vec<Value>, Vec<String>), Error> {
     let mut out = Vec::new();
+    let mut places = Vec::new();
     for path in inputs {
         let text = std::fs::read_to_string(path).map_err(|e| Error::Request(format!("{}: {e}", path.display())))?;
         for (i, line) in text.lines().enumerate() {
@@ -304,9 +431,10 @@ fn read_lines(inputs: &[PathBuf], host: &str) -> Result<Vec<Value>, Error> {
             let v = json::parse(line.as_bytes()).map_err(|e| Error::Request(format!("{at}: {e}")))?;
             check_line(&v, host).map_err(|why| Error::Request(format!("{at}: {why}")))?;
             out.push(v);
+            places.push(at);
         }
     }
-    Ok(out)
+    Ok((out, places))
 }
 
 /// A publish line: one of the kinds, and every name in it a full name under `host`.

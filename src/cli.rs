@@ -57,14 +57,16 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 /// The test mesh: the forward mesh of a home made before 0.5.1 (its configuration is not rewritten).
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
-const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|publish|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|verify|serve|mcp|key|licence|trust|root|allow|units> ...
+const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|import-table|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|verify|serve|mcp|key|licence|trust|root|allow|units> ...
   get <request>...
   calc <formula> [--asof <instant>] [--remote]
   units [query] [--json] [--path]   the units of spec-0.7.3 with their meanings
   define <name> (--formula <source> | --stored | --descriptor <file> | --class <file>) [--signature <json>] [--tests <json array>]
+  import-table <file.csv|sqlite:<file>|...> (--own | --relayed-from <name> <url>) --function <name> --key <arg>=<column>[:<type>]... --value <column> --unit <unit> --to-folder <dir>   the way to publish a table (import-table --help)
   publish <file.jsonl>
   publish --to <mesh url> --namespace <ns> --key <file> [--export <file>] <name>...
-  publish --to-folder <dir> --host <domain> [--key <file>] <file.jsonl>...
+  publish --to-folder <dir> --host <domain> [--key <file>] [--own] <file.jsonl>...   (--own, or a source on every cell line)
+  check-folder <dir> [--host <domain>]   does every receipt of a folder verify against its key document
   describe <id>
   explain <request> [--depth <n>]
   find <text> [--remote]
@@ -87,7 +89,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
 /// `datumesh publish --help` (stdout, exit 0): the forms of publish.
 const PUBLISH_USAGE: &str = "usage: datumesh publish <file.jsonl>
   datumesh publish --to <mesh url> --namespace <ns> --key <file> [--export <file>] <name>...
-  datumesh publish --to-folder <dir> --host <domain> [--key <file>] <file.jsonl>...
+  datumesh publish --to-folder <dir> --host <domain> [--key <file>] [--own] <file.jsonl>...
 ";
 
 /// Whether `d` is a domain the allowlist takes: lowercase labels of letters, digits and hyphens, joined
@@ -128,7 +130,7 @@ fn publish_to_folder_command(
             _ => return Err(Failure::Usage("publish --to-folder needs a folder path: --to-folder <dir>".into())),
         }
     }
-    let a = Args::parse(rest, &["--to-folder", "--host", "--key"], &[])?;
+    let a = Args::parse(rest, &["--to-folder", "--host", "--key"], &["--own"])?;
     let (Some(folder), Some(host)) = (a.value("--to-folder"), a.value("--host")) else {
         return Err(Failure::Usage("publish --to-folder: a folder and --host <domain>".into()));
     };
@@ -146,10 +148,43 @@ fn publish_to_folder_command(
         a.value("--key").map(std::path::Path::new),
         &inputs,
         false,
+        a.has("--own"),
         err,
     )?;
     jline(out, report)?;
     Ok(0)
+}
+
+/// `datumesh check-folder <dir> [--host <domain>]`: every receipt of a folder on disk verified against its key document,
+/// every descriptor by its hash. One JSON line on stdout; the count and each failure on stderr; exit 1 on a failure.
+fn check_folder_command(rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let a = Args::parse(rest, &["--host"], &[])?;
+    let [dir] = a.positional.as_slice() else {
+        return Err(Failure::Usage("check-folder: one folder: check-folder <dir> [--host <domain>]".into()));
+    };
+    let folder = std::path::Path::new(dir);
+    if !folder.is_dir() {
+        return Err(Failure::Usage(format!("check-folder: {dir}: not a folder")));
+    }
+    let host = match a.value("--host") {
+        Some(h) if valid_domain(h) => h.to_string(),
+        Some(h) => return Err(Failure::Usage(format!("check-folder: --host {h} is not a domain"))),
+        None => crate::files::folder_host(folder).map_err(|e| Failure::Usage(format!("check-folder: {e}")))?,
+    };
+    let check = crate::files::check_folder(folder, &host)?;
+    writeln!(err, "{}", check.line(dir)).map_err(io)?;
+    for f in &check.failures {
+        writeln!(err, "{f}").map_err(io)?;
+    }
+    let report = Value::Object(vec![
+        ("descriptors".into(), Value::String(check.descriptors.to_string())),
+        ("folder".into(), Value::String(dir.clone())),
+        ("host".into(), Value::String(host)),
+        ("receipts".into(), Value::String(check.receipts.to_string())),
+        ("verified".into(), Value::String(check.verified.to_string())),
+    ]);
+    jline(out, report)?;
+    Ok(if check.ok() { 0 } else { 1 })
 }
 
 /// `datumesh import-table <source> ...` (CONTRACT-table-import.md T1): a table loaded and kept (see `loader::table`).
@@ -415,6 +450,9 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
     }
     if cmd == "publish" && rest.iter().any(|a| a == "--to-folder") {
         return publish_to_folder_command(&config, rest, out, err);
+    }
+    if cmd == "check-folder" {
+        return check_folder_command(rest, out, err);
     }
     if cmd == "units" {
         let a = Args::parse(rest, &[], &["--json", "--path"])?;

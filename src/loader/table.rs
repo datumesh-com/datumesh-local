@@ -41,6 +41,7 @@ pub(crate) const IMPORT_USAGE: &str =
                       [--out <file.jsonl> | --publish | --to-folder <dir> [--signing-key <file>]]
                       [--where <filter>] [--limit <n>] [--skip-bad] [--dry-run]
   <source>: a .csv, .tsv or .jsonl file; sqlite:<path> or postgres://... with --query (a read-only SELECT).
+  --key <arg>=<column>: with no :<type> the type is inferred (month, date, year, integer, else string) and said on stderr.
   --own: the data is the publisher's own. --relayed-from <name> <url>: it was taken from another body (its DNS name
   and the https:// address); exactly one of --own and --relayed-from is required.
   --out writes publish lines; --publish writes to the local mesh; --to-folder writes a folder of the source's host.
@@ -665,21 +666,138 @@ fn mapping_source(v: &Value) -> Res<(String, String, Option<String>)> {
     Ok((name, url, mapping_string(v.get("retrieved"))))
 }
 
-/// `arg=column[:type]` (a `--key`): the argument, its column and its type (`string` by default).
+/// `arg=column[:type]` (a `--key`): the argument, its column and its type (empty when none is written: inferred).
 fn key_flag(text: &str) -> Res<(String, String, String)> {
     let Some((arg, rest)) = text.split_once('=') else {
         return usage(format!("--key {text}: give <arg>=<column>[:<type>]"));
     };
-    let (column, ty) = rest.split_once(':').unwrap_or((rest, "string"));
+    let (column, ty) = rest.split_once(':').unwrap_or((rest, ""));
     if arg.is_empty() || column.is_empty() {
         return usage(format!("--key {text}: give <arg>=<column>[:<type>]"));
     }
-    if !matches!(ty, "string" | "date" | "boolean" | "integer" | "year" | "month") {
+    if !ty.is_empty() && !matches!(ty, "string" | "date" | "boolean" | "integer" | "year" | "month") {
         return usage(format!(
             "--key {text}: type {ty} is not a key type (string, date, boolean, integer, year or month)"
         ));
     }
     Ok((arg.to_string(), column.to_string(), ty.to_string()))
+}
+
+/// Whether `v` is `YYYY-MM` with a month from 01 to 12.
+fn is_month(v: &str) -> bool {
+    let b = v.as_bytes();
+    b.len() == 7
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..].iter().all(u8::is_ascii_digit)
+        && (1..=12).contains(&v[5..].parse::<u32>().unwrap_or(0))
+}
+
+/// Whether `v` is an ISO date `YYYY-MM-DD` that exists in the calendar.
+fn is_date(v: &str) -> bool {
+    let b = v.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    if !b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
+        return false;
+    }
+    let (y, m, d): (u32, u32, u32) = (v[..4].parse().unwrap_or(0), v[5..7].parse().unwrap_or(0), v[8..].parse().unwrap_or(0));
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&d)
+}
+
+/// Whether `v` is exactly four digits, 0001 to 9999.
+fn is_year(v: &str) -> bool {
+    v.len() == 4 && v.bytes().all(|c| c.is_ascii_digit()) && v != "0000"
+}
+
+/// Whether `v` is a whole number in canonical spelling: `-?(0|[1-9][0-9]*)`.
+fn is_integer(v: &str) -> bool {
+    let d = v.strip_prefix('-').unwrap_or(v);
+    !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()) && (d == "0" || !d.starts_with('0'))
+}
+
+/// A `--key <arg>=<column>` with no type takes the first type every value of its column matches (month, date, year when
+/// the column is named for a year, integer, else string), and says so on stderr. Reads the rows once more.
+fn infer_key_types(
+    keys: &mut [(String, String, String)],
+    columns: &[String],
+    driver: &Driver,
+    a: &Args,
+    err: &mut dyn Write,
+) -> Res<()> {
+    let todo: Vec<(usize, usize)> = keys
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, t))| t.is_empty())
+        .filter_map(|(i, (_, c, _))| columns.iter().position(|x| x == c).map(|idx| (i, idx)))
+        .collect();
+    if todo.is_empty() {
+        return Ok(());
+    }
+    // Per key: whether every value so far is a month, a date, four digits, a whole number.
+    let mut all = vec![[true; 4]; todo.len()];
+    let limit = if a.dry_run { Some(a.limit.map_or(DRY_ROWS, |l| l.min(DRY_ROWS))) } else { a.limit };
+    let cap = if a.limit.is_none() { DEFAULT_MAX_ROWS } else { u64::MAX };
+    let mut seen = 0u64;
+    let read = driver.for_each(a.where_.as_deref(), limit, &mut |_, raw| {
+        seen += 1;
+        if seen > cap {
+            return Ok(false);
+        }
+        for (n, (_, idx)) in todo.iter().enumerate() {
+            let text = match raw.get(*idx) {
+                Some(Raw::Text(t)) => t.clone(),
+                Some(Raw::Int(i)) => i.to_string(),
+                _ => String::new(),
+            };
+            let f = &mut all[n];
+            f[0] &= is_month(&text);
+            f[1] &= is_date(&text);
+            f[2] &= is_year(&text);
+            f[3] &= is_integer(&text);
+        }
+        Ok(true)
+    });
+    if let Err(u) = read {
+        return refused(unavailable_text(u.detail, &u.message));
+    }
+    for (n, (i, _)) in todo.iter().enumerate() {
+        let (arg, column, ty) = &mut keys[*i];
+        let f = all[n];
+        let named_year = {
+            let c = column.to_lowercase();
+            c == "year" || c == "yr" || c.ends_with("_year")
+        };
+        let (t, reason) = if seen == 0 {
+            ("string", "not every value is a month, a date, a year or a whole number")
+        } else if f[0] {
+            ("month", "every value is YYYY-MM")
+        } else if f[1] {
+            ("date", "every value is YYYY-MM-DD")
+        } else if f[2] && named_year {
+            ("year", "every value is four digits and the column is named for a year")
+        } else if f[3] {
+            ("integer", "every value is a whole number")
+        } else {
+            ("string", "not every value is a month, a date, a year or a whole number")
+        };
+        *ty = t.to_string();
+        writeln!(
+            err,
+            "import-table: --key {arg}={column} has no type: inferred {t} ({reason}); write --key {arg}={column}:{t} to set it"
+        )
+        .map_err(io_refused)?;
+    }
+    Ok(())
 }
 
 /// The source's driver, from its name and the flags (T1). The password is read from `--password-file` (0600) or
@@ -1132,6 +1250,7 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
         Err(u) => return refused(unavailable_text(u.detail, &u.message)),
     };
     let col_of = |name: &str| columns.iter().position(|c| c == name);
+    infer_key_types(&mut flag_keys, &columns, &driver, a, err)?;
     let missing_col = |name: &str| {
         ImportError::Refused(format!(
             "import-table: E_SOURCE_UNAVAILABLE schema: the source has no column {name} (its columns: {})",
@@ -1574,6 +1693,7 @@ fn keep(
                 &host,
                 key.as_deref(),
                 std::slice::from_ref(&lines_path),
+                true,
                 true,
                 err,
             );
