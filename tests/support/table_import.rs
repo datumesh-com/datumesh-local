@@ -115,7 +115,7 @@ pub fn trial_flags(function: &str) -> Vec<String> {
 pub fn trial_flags_unowned(function: &str) -> Vec<String> {
     let mut v = trial_flags(function);
     let at = v.iter().position(|a| a == "--relayed-from").unwrap();
-    v.drain(at..at + 3);
+    v.drain(at..at + 5);
     v
 }
 
@@ -130,7 +130,7 @@ pub fn trial_flags_now(function: &str) -> Vec<String> {
 }
 
 pub fn relayed() -> Vec<String> {
-    vec!["--relayed-from".into(), SOURCE_NAME.into(), SOURCE_URL.into()]
+    vec!["--relayed-from".into(), SOURCE_NAME.into(), SOURCE_URL.into(), "--retrieved".into(), T0.into()]
 }
 
 /// Replaces the value of `flag` in `args` (the word after it).

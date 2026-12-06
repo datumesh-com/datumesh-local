@@ -422,7 +422,7 @@ fn times_left_to_the_run_are_one_instant_of_the_run() {
     for c in cells(&lines) {
         assert_eq!(str_of(c, "tx"), bound, "tx = bound = the run's one instant");
         assert_eq!(str_of(c, "asof"), bound, "asof = tx (the page's rule)");
-        assert_eq!(str_of(c.get("source").unwrap(), "retrieved"), bound, "retrieved defaults to tx");
+        assert_eq!(str_of(c.get("source").unwrap(), "retrieved"), T0, "retrieved as given");
     }
 }
 
@@ -436,6 +436,7 @@ fn asof_from_a_column_sets_tx_and_asof_per_row_and_the_bound_to_the_earliest() {
     let mut args = trial_flags(CO2);
     set_flag(&mut args, "--asof", "released");
     drop_flag(&mut args, "--bound");
+    set_flag(&mut args, "--retrieved", "2024-11-13T00:00:00.000000Z");
     let (code, o, e) = import(&home, &path_str(&src), &with_out(&args, &out));
     assert_ok(code, &o, &e);
     let lines = read_lines(&out);
@@ -917,7 +918,7 @@ fn local_args(own: bool) -> Vec<String> {
     let mut args = trial_flags_now(CO2_LOCAL);
     if own {
         let at = args.iter().position(|a| a == "--relayed-from").unwrap();
-        args.drain(at..at + 3);
+        args.drain(at..at + 5);
         args.push("--own".into());
     }
     args.push("--publish".into());

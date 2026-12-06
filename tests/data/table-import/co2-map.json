@@ -16,5 +16,5 @@
   "attribution": "Our World in Data, based on the Global Carbon Budget (Global Carbon Project).",
   "label": "annual CO2 emissions",
   "description": "Annual CO2 emissions of a country or the World, in million tonnes of CO2 a year (total, excluding land-use change). Source: Our World in Data, CO2 and Greenhouse Gas Emissions, https://github.com/owid/co2-data (column co2).",
-  "source": {"name": "ourworldindata.org", "url": "https://github.com/owid/co2-data"}
+  "source": {"name": "ourworldindata.org", "url": "https://github.com/owid/co2-data", "retrieved": "2026-11-28T00:00:00.000000Z"}
 }
