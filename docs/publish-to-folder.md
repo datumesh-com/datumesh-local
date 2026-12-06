@@ -37,8 +37,8 @@ export DATUMESH_HOME="$PWD/datumesh-home"
 **Where the key lives.** The first run for a domain makes its Ed25519 key at `$DATUMESH_HOME/keys/<domain>.key` (mode
 0600) and says so on stderr; it is never printed and never written into the folder. Keep it secret and back it up: it
 is what makes your cells yours. Keep it out of the folder you publish: both commands refuse a key that is inside the
-folder (`E_KEY_IN_FOLDER`: it would be published with the folder), whether it is the home's key, `--key` or
-`--signing-key`.
+folder (`E_KEY_IN_FOLDER`: it would be published with the folder), whether it is the home's key, `--signing-key` or
+its old name `--key`.
 
 ## 2. Publish a table with `import-table`
 
@@ -107,7 +107,7 @@ EOF
 ## 5. Publish to a folder, and check it
 
 `publish --to-folder` needs `--own` (the data is yours), or a `source` on every cell line (the relay form that
-`import-table --relayed-from` writes); else it refuses with `E_SOURCE_MISSING` and writes nothing.
+`import-table --relayed-from` writes); else it refuses with `E_ORIGIN_UNDECLARED` and writes nothing.
 
 ```sh
 datumesh publish --to-folder site --host example.org --own lines.jsonl

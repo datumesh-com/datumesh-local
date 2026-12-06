@@ -44,7 +44,7 @@ pub(crate) const IMPORT_USAGE: &str =
   --key <arg>=<column>: with no :<type> the type is inferred (month, date, year, integer, else string) and said on stderr.
   --own: the data is the publisher's own. --relayed-from <name> <url>: it was taken from another body (its DNS name
   and the https:// address); exactly one of --own and --relayed-from is required.
-  --out writes publish lines; --publish writes to the local mesh; --to-folder writes a folder of the source's host.
+  --out writes publish lines; --publish writes to the local mesh; --to-folder writes a folder for the host of the function's namespace.
 ";
 
 /// A usage error (exit 2, its first line is the message) or a refusal (exit 1, nothing written).

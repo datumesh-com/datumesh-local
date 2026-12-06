@@ -64,8 +64,8 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   define <name> (--formula <source> | --stored | --descriptor <file> | --class <file>) [--signature <json>] [--tests <json array>]
   import-table <file.csv|sqlite:<file>|...> (--own | --relayed-from <name> <url>) --function <name> --key <arg>=<column>[:<type>]... --value <column> --unit <unit> --to-folder <dir>   the way to publish a table (import-table --help)
   publish <file.jsonl>
-  publish --to <mesh url> --namespace <ns> --key <file> [--export <file>] <name>...
-  publish --to-folder <dir> --host <domain> [--key <file>] [--own] <file.jsonl>...   (--own, or a source on every cell line)
+  publish --to <mesh url> --namespace <ns> --signing-key <file> [--export <file>] <name>...
+  publish --to-folder <dir> --host <domain> [--signing-key <file>] [--own] <file.jsonl>...   (--own, or a source on every cell line)
   check-folder <dir> [--host <domain>]   does every receipt of a folder verify against its key document
   describe <id>
   explain <request> [--depth <n>]
@@ -88,8 +88,14 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
 
 /// `datumesh publish --help` (stdout, exit 0): the forms of publish.
 const PUBLISH_USAGE: &str = "usage: datumesh publish <file.jsonl>
-  datumesh publish --to <mesh url> --namespace <ns> --key <file> [--export <file>] <name>...
-  datumesh publish --to-folder <dir> --host <domain> [--key <file>] [--own] <file.jsonl>...
+  datumesh publish --to <mesh url> --namespace <ns> --signing-key <file> [--export <file>] <name>...
+  datumesh publish --to-folder <dir> --host <domain> [--signing-key <file>] [--own] <file.jsonl>...
+  (--key is the old name of --signing-key and still works)
+";
+
+/// `datumesh check-folder --help` (stdout, exit 0).
+const CHECK_FOLDER_USAGE: &str = "usage: datumesh check-folder <dir> [--host <domain>]
+  Checks that every receipt of a folder verifies against its key document, and every descriptor by its hash.
 ";
 
 /// Whether `d` is a domain the allowlist takes: lowercase labels of letters, digits and hyphens, joined
@@ -130,7 +136,7 @@ fn publish_to_folder_command(
             _ => return Err(Failure::Usage("publish --to-folder needs a folder path: --to-folder <dir>".into())),
         }
     }
-    let a = Args::parse(rest, &["--to-folder", "--host", "--key"], &["--own"])?;
+    let a = Args::parse(rest, &["--to-folder", "--host", "--signing-key", "--key"], &["--own"])?;
     let (Some(folder), Some(host)) = (a.value("--to-folder"), a.value("--host")) else {
         return Err(Failure::Usage("publish --to-folder: a folder and --host <domain>".into()));
     };
@@ -145,7 +151,7 @@ fn publish_to_folder_command(
         config,
         std::path::Path::new(folder),
         host,
-        a.value("--key").map(std::path::Path::new),
+        a.value("--signing-key").or(a.value("--key")).map(std::path::Path::new),
         &inputs,
         false,
         a.has("--own"),
@@ -300,7 +306,7 @@ pub fn run_with(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &m
     match run_inner(info, args, out, err) {
         Ok(code) => code,
         Err(Failure::Usage(m)) => {
-            let _ = writeln!(err, "{m}\n{USAGE}");
+            let _ = writeln!(err, "{m}\nsee: datumesh {}--help", help_target(args));
             2
         }
         Err(Failure::Error(e)) => {
@@ -311,6 +317,47 @@ pub fn run_with(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &m
             1
         }
     }
+}
+
+/// The command a bad call names for its help: `"<cmd> "` for a known command, else nothing (the top-level help).
+fn help_target(args: &[String]) -> String {
+    const COMMANDS: &[&str] = &[
+        "get",
+        "calc",
+        "define",
+        "publish",
+        "check-folder",
+        "describe",
+        "explain",
+        "find",
+        "prefetch",
+        "whatif",
+        "refresh",
+        "export",
+        "import",
+        "import-table",
+        "verify",
+        "serve",
+        "mcp",
+        "key",
+        "licence",
+        "trust",
+        "root",
+        "allow",
+        "units",
+    ];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--home" => {
+                it.next();
+            }
+            "--offline" => {}
+            c if COMMANDS.contains(&c) => return format!("{c} "),
+            _ => break,
+        }
+    }
+    String::new()
 }
 
 /// The binary's entry: [`run`] with the process's arguments and streams.
@@ -452,6 +499,10 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
         return publish_to_folder_command(&config, rest, out, err);
     }
     if cmd == "check-folder" {
+        if rest.iter().any(|a| a == "--help" || a == "-h") {
+            out.write_all(CHECK_FOLDER_USAGE.as_bytes()).map_err(io)?;
+            return Ok(0);
+        }
         return check_folder_command(rest, out, err);
     }
     if cmd == "units" {
@@ -587,10 +638,11 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
             Ok(0)
         }
         "publish" if rest.iter().any(|a| a == "--to") => {
-            let a = Args::parse(rest, &["--to", "--namespace", "--key", "--export"], &[])?;
-            let (Some(to), Some(namespace), Some(key)) = (a.value("--to"), a.value("--namespace"), a.value("--key"))
+            let a = Args::parse(rest, &["--to", "--namespace", "--signing-key", "--key", "--export"], &[])?;
+            let (Some(to), Some(namespace), Some(key)) =
+                (a.value("--to"), a.value("--namespace"), a.value("--signing-key").or(a.value("--key")))
             else {
-                return Err(Failure::Usage("publish --to: --namespace and --key".into()));
+                return Err(Failure::Usage("publish --to: --namespace and --signing-key".into()));
             };
             if a.positional.is_empty() {
                 return Err(Failure::Usage("publish --to: at least one name".into()));

@@ -139,7 +139,7 @@ pub(crate) fn publish_to_folder(
             .collect();
         if let Some(first) = missing.first() {
             return Err(Error::Request(format!(
-                "E_SOURCE_MISSING {} of {} cell lines carry no source (first: {first}): give --own if the data is your own, or a \"source\" {{\"name\", \"url\", \"retrieved\"}} on each line relayed from another body (import-table --relayed-from writes it)",
+                "E_ORIGIN_UNDECLARED {} of {} cell lines carry no source (first: {first}): give --own if the data is your own, or a \"source\" {{\"name\", \"url\", \"retrieved\"}} on each line relayed from another body (import-table --relayed-from writes it)",
                 missing.len(),
                 cells.len()
             )));
