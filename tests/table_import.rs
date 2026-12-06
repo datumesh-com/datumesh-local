@@ -436,7 +436,7 @@ fn asof_from_a_column_sets_tx_and_asof_per_row_and_the_bound_to_the_earliest() {
     let mut args = trial_flags(CO2);
     set_flag(&mut args, "--asof", "released");
     drop_flag(&mut args, "--bound");
-    set_flag(&mut args, "--retrieved", "2024-11-13T00:00:00.000000Z");
+    set_flag(&mut args, "--retrieved", T0);
     let (code, o, e) = import(&home, &path_str(&src), &with_out(&args, &out));
     assert_ok(code, &o, &e);
     let lines = read_lines(&out);
