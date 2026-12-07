@@ -48,9 +48,9 @@ pub const SUMMARY: &str = "Annual CO2 emissions, in million tonnes of CO2 a year
 pub const LABEL: &str = "annual CO2 emissions";
 pub const DESCRIPTION: &str = "Annual CO2 emissions of a country or the World, in million tonnes of CO2 a year (total, excluding land-use change). Source: Our World in Data, CO2 and Greenhouse Gas Emissions, https://github.com/owid/co2-data (column co2).";
 
-/// The receipt summary the trial's flags give: the summary text, a space, the attribution text (T2c).
+/// The receipt summary the trial's flags give: the summary text, a space, "Attribution: ", the attribution text (T2c).
 pub fn trial_summary() -> String {
-    format!("{SUMMARY} {ATTRIBUTION}")
+    format!("{SUMMARY} Attribution: {ATTRIBUTION}")
 }
 
 /// The fixture's rows: (country, year, the CSV's text of the value, its canonical form).

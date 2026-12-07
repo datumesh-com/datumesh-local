@@ -68,7 +68,7 @@ fn import_help() -> String {
 
 const BODY_RULE: &str = "the DNS name of the body that publishes the data";
 const NOT_THE_HOST: &str = "not the site that hosts the file";
-const GITHUB_EXAMPLE: &str = "--relayed-from ourworldindata.org https://github.com/owid/co2-data";
+const GITHUB_EXAMPLE: &str = "--relayed-from tidewater-survey.example https://forge.example/tidewater/harbour-levels";
 
 #[test]
 fn p5_1_import_table_help_says_the_name_is_the_body_that_publishes_the_data() {
@@ -337,14 +337,14 @@ fn p5_3_a_versions_file_answering_503_names_its_url_and_the_status() {
 // =====================================================================================================================
 // P5-4: smaller points
 
-const BAD_NAME: &str = "publisher.example/co2/annual-emissions";
+const BAD_NAME: &str = "publisher.example/harbour/mean-level";
 
 /// The parts every statement of the function-name rule holds, for the trial's name.
 fn assert_states_the_rule(what: &str, text: &str) {
     assert!(text.contains("E_CANON_NAME"), "{what}: the spec's code E_CANON_NAME: {text}");
     assert!(text.contains(BAD_NAME), "{what}: the name given: {text}");
-    assert!(text.contains("\"annual-emissions\""), "{what}: names the segment at fault: {text}");
-    assert!(text.contains("annual_emissions"), "{what}: the name that would do: {text}");
+    assert!(text.contains("\"mean-level\""), "{what}: names the segment at fault: {text}");
+    assert!(text.contains("mean_level"), "{what}: the name that would do: {text}");
     assert!(text.contains("host") && text.contains("DNS name"), "{what}: the host, a DNS name, comes first: {text}");
     assert!(text.contains("\"_\""), "{what}: words of the function joined by \"_\": {text}");
 }
@@ -376,7 +376,7 @@ fn p5_4_interval_names_e_canon_name_and_the_rule_for_a_bad_function_name() {
 fn p5_4_the_page_states_the_function_name_rule_with_the_trials_case() {
     let page = flat(&page());
     assert!(page.contains(BAD_NAME), "the page uses the trial's case {BAD_NAME}");
-    assert!(page.contains("annual_emissions"), "and the name that would do");
+    assert!(page.contains("mean_level"), "and the name that would do");
     assert!(page.contains("E_CANON_NAME"), "and the code");
 }
 

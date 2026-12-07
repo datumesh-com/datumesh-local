@@ -129,7 +129,10 @@ fn a_bound_at_or_before_now_is_not_warned_about() {
     assert!(!err.to_ascii_lowercase().contains("warning"), "no warning for a past bound: {err}");
 }
 
-const SAYS: &str = "read from the files at https://example.org/";
+/// The `get` line's source text: the served origin, then the peers entry for the files host.
+fn says(origin: &str) -> String {
+    format!("read from the files at {origin}/ (peers entry for example.org")
+}
 
 /// The `get` line of stderr (the outcome and where it came from).
 fn get_line(err: &str) -> String {
@@ -153,7 +156,7 @@ fn a_name_bound_in_the_future_read_from_files_says_files_not_local_store() {
     assert_eq!((st(&env, "outcome"), st(&env, "error")), ("not_covered".into(), "E_NAME_UNBOUND".into()), "{out}");
     let line = get_line(&err);
     assert!(!line.contains("local store"), "the name was read from the files, not the local store: {line}");
-    assert!(line.contains(SAYS), "the line says where the name was read: {line}");
+    assert!(line.contains(&says(&server.origin())), "the line says where the name was read: {line}");
     assert!(line.contains(FUTURE), "and when its binding starts: {line}");
     assert!(server.paths().iter().any(|p| p.starts_with("/bindings/")), "the bindings file was read");
 }
@@ -174,7 +177,7 @@ fn a_name_with_no_bindings_file_read_from_files_says_files_not_local_store() {
     assert_eq!((st(&env, "outcome"), st(&env, "error")), ("not_covered".into(), "E_NAME_UNBOUND".into()), "{out}");
     let line = get_line(&err);
     assert!(!line.contains("local store"), "the name was looked up in the files, not the local store: {line}");
-    assert!(line.contains(SAYS), "the line says where the name was looked up: {line}");
+    assert!(line.contains(&says(&server.origin())), "the line says where the name was looked up: {line}");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

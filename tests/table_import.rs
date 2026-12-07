@@ -159,7 +159,7 @@ fn relaying_oneself_is_refused() {
 }
 
 #[test]
-fn retrieved_sets_the_sources_instant_and_may_not_follow_the_asof() {
+fn retrieved_sets_the_sources_instant_and_may_not_be_later_than_the_run() {
     let dir = TempDir::new("ti-retrieved");
     let mut args = trial_flags(CO2);
     args.extend(["--retrieved".into(), "2026-11-27T12:00:00.000000Z".into()]);
@@ -170,12 +170,12 @@ fn retrieved_sets_the_sources_instant_and_may_not_follow_the_asof() {
     }
     std::fs::remove_file(&file).unwrap();
 
-    // Later than the asof (so later than the receipt's issued): SPEC 8.2, retrieved <= issued.
+    // Later than the run (so later than the receipt's issued): E_TIME_ORDER, nothing written.
     let mut args = trial_flags(CO2);
-    args.extend(["--retrieved".into(), "2026-11-29T00:00:00.000000Z".into()]);
+    args.extend(["--retrieved".into(), "2099-01-01T00:00:00.000000Z".into()]);
     let (code, out, err, file) = import_csv(dir.path(), &args);
     assert_eq!(code, 1, "refused\nstdout: {out}\nstderr: {err}");
-    assert!(err.contains("--retrieved"), "{err}");
+    assert!(err.contains("E_TIME_ORDER"), "{err}");
     assert_nothing_written(&file);
 }
 
@@ -195,7 +195,7 @@ fn the_attribution_text_goes_in_the_summary() {
     let (code, out, err, file) = import_csv(dir.path(), &args);
     assert_ok(code, &out, &err);
     for c in cells(&read_lines(&file)) {
-        assert_eq!(str_of(c, "summary"), ATTRIBUTION);
+        assert_eq!(str_of(c, "summary"), format!("Attribution: {ATTRIBUTION}"));
     }
     std::fs::remove_file(&file).unwrap();
 

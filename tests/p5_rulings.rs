@@ -55,9 +55,9 @@ fn assert_no_see_line(what: &str, err: &str) {
 // R1: --retrieved with --relayed-from
 
 /// The instant form the hint shows.
-const HINT_INSTANT: &str = "2026-11-28T09:30:00Z";
+const HINT_INSTANT: &str = "2025-03-14T09:30:00Z";
 /// The bare-date form the hint shows.
-const HINT_DATE: &str = "2026-11-28";
+const HINT_DATE: &str = "2025-03-14";
 
 /// Whether `w` occurs in `text` as a word (between characters that are not letters or digits).
 fn has_word(text: &str, w: &str) -> bool {

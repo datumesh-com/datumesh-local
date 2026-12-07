@@ -36,7 +36,13 @@ use datumesh_core::json::{self, Value};
 use files_check::*;
 use files_host::*;
 
-const SAYS: &str = "read from the files at https://example.org/";
+/// The `calc` source text (src/calc.rs states the files host's own origin, unchanged).
+const CALC_SAYS: &str = "read from the files at https://example.org/";
+
+/// The `get` line's source text: the served origin, then the peers entry for the files host.
+fn says(origin: &str) -> String {
+    format!("read from the files at {origin}/ (peers entry for example.org")
+}
 
 struct World {
     dir: TempDir,
@@ -109,7 +115,7 @@ fn get_ok_from_files(w: &World, home: &Path, request: &str) -> (Value, String) {
     assert_eq!(code, 0, "{request}\nstdout: {out}\nstderr: {err}");
     let env = envelope(&out);
     assert_eq!(st(&env, "outcome"), "ok", "{out}");
-    assert!(err.contains(SAYS), "the output names the source: {err}");
+    assert!(err.contains(&says(&w.server.origin())), "the output names the source: {err}");
     assert!(err.contains("as published"), "and says the files are as published: {err}");
     let (bytes, hash) = receipt_of(&env);
     assert_eq!(verify_signed(&bytes, &w.keys()).unwrap_or_else(|e| panic!("{request}: {e}")), hash);
@@ -208,7 +214,7 @@ fn get_of_a_slice_reads_the_members_file_and_equals_the_mesh() {
     for (request, count) in [(slice.clone(), 25), (format!("{slice}?asof=2026-10-10T00:00:00.000000Z"), 9)] {
         let (code, out, err) = get(&w.reader(), &request);
         assert_eq!(code, 0, "{request}\nstdout: {out}\nstderr: {err}");
-        assert!(err.contains(SAYS), "{err}");
+        assert!(err.contains(&says(&w.server.origin())), "{err}");
         let files = slice_members(&out);
         assert_eq!(files.len(), count, "{request}: a member is dropped when it has no version as of then");
         let (mcode, mout, merr) = get(&m.home, &request);
@@ -243,7 +249,7 @@ fn calc_of_a_formula_over_the_files_cells_equals_the_mesh() {
     ] {
         let (code, out, err) = dm(&w.reader(), &args);
         assert_eq!(code, 0, "{args:?}\nstdout: {out}\nstderr: {err}");
-        assert!(format!("{out}{err}").contains(SAYS), "{args:?}: the output names the source: {out}{err}");
+        assert!(format!("{out}{err}").contains(CALC_SAYS), "{args:?}: the output names the source: {out}{err}");
         let (fvalue, flineage) = calc_answer(&out);
         let (mcode, mout, merr) = dm(&m.home, &args);
         assert_eq!(mcode, 0, "{merr}");
