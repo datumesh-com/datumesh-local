@@ -35,6 +35,11 @@ The trial ran on local `c684956` (branch `p6-fixes`) and CLI `929168d`. The rele
   spelling; the dry run says its normalised count covers only the first 100 rows; the page says a retrieved date is written
   as midnight UTC; `licence list` says when nothing is accepted, and that an open licence needs no acceptance; the page says
   how to find a body's DNS name.
+- **Builds on every platform the CI covers.**
+  - On Windows, `import-table --password-file` no longer checks the file's mode: Windows has no Unix file modes, and the
+    file's access is left to the system's own rules. On Unix the 0600 check is unchanged.
+  - Builds without the `resolver` feature (wasm) leave out the loader and units modules.
+  - `public-api.txt` lists `cli::FORMULA_PAGE`.
 
 ### Details
 
