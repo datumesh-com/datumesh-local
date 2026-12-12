@@ -406,7 +406,10 @@ fn d24_a_bare_name_is_refused_alike() {
     for (what, text) in [("define", &in_define), ("calc", &in_calc)] {
         assert!(text.contains("E_FORMULA_UNKNOWN_FUNCTION"), "{what}: {text}");
         assert!(text.contains("nosuch is not a built-in"), "{what}: {text}");
-        assert!(text.contains("local/nosuch"), "{what} names the way to write a function of this machine: {text}");
+        assert!(
+            text.contains("local.invalid/nosuch"),
+            "{what} names the way to write a function of this machine: {text}"
+        );
     }
     let tail = |t: &str| t.rsplit("E_FORMULA_UNKNOWN_FUNCTION: ").next().unwrap_or("").to_string();
     assert_eq!(tail(&in_define), tail(&in_calc), "one text in define and calc");
@@ -429,6 +432,7 @@ fn d24_the_page_states_the_rule_and_the_alias_answer() {
 // =====================================================================================================================
 // D26: two functions that call each other
 
+// Checked against the spec's formula.py at 776dffb: same values; the reference has no rebinding step, so its final world was built by hand (REPORT-mutual-recursion.md).
 #[test]
 fn d26_mutual_recursion_by_rebinding() {
     let dir = TempDir::new("d26-mutual");
@@ -851,7 +855,10 @@ fn d24_one_spelling_errors_about_a_local_name() {
     }
     for spelling in SPELLINGS {
         let text = both(&h, &["calc", &format!("{spelling}(zz: 1)")]);
-        assert!(text.contains("E_FORMULA_ARG_UNKNOWN") && text.contains("local.invalid/f has no argument zz"), "{text}");
+        assert!(
+            text.contains("E_FORMULA_ARG_UNKNOWN") && text.contains("local.invalid/f has no argument zz"),
+            "{text}"
+        );
         assert_eq!(other_spelling(&text), None, "{spelling}: {text}");
     }
     for spelling in ["local/nosuch", "local.invalid/nosuch"] {

@@ -10,7 +10,7 @@
 //! * The answer (structured content; a result that is not an error): `kind: "calculation"`,
 //!   `value`, `type`, `formula` (as given), `asof`, `lineage` (an array; each entry has `call`,
 //!   `receipt` (hash), `publisher`, `trust`) and, for a local calculation, `name`:
-//!   `local/calc_<h>`, `<h>` the first 16 hex digits of the SHA-256 of the canonical formula
+//!   `local.invalid/calc_<h>`, `<h>` the first 16 hex digits of the SHA-256 of the canonical formula
 //!   (the printed canonical AST of 15.6, no final LF: `datumesh_formula::canonical_ast(f,
 //!   None).print()`).
 //! * An error is an error result whose structured content has `error` (or `fault`) with the
@@ -111,14 +111,14 @@ fn calc(srv: &McpServer, formula: &str) -> Value {
     tool(srv, "calc", &calc_args(formula))
 }
 
-/// The name `local/calc_<h>` of a formula (D28), and its full form.
+/// The name `local.invalid/calc_<h>` of a formula (D28), and its full form.
 fn calc_hash(formula: &str) -> String {
     let canonical = datumesh_formula::canonical_ast(formula, None).unwrap().print();
     datumesh_core::sha256_hex(canonical.as_bytes())[..16].to_string()
 }
 
 fn calc_name(formula: &str) -> String {
-    format!("local/calc_{}", calc_hash(formula))
+    format!("local.invalid/calc_{}", calc_hash(formula))
 }
 
 fn calc_full(formula: &str) -> String {
@@ -193,7 +193,7 @@ impl W {
         self.r.publish(&f).unwrap();
     }
 
-    /// The held cell `local/calc_<h>()`: a get of it (never an evaluation of its own).
+    /// The held cell `local.invalid/calc_<h>()`: a get of it (never an evaluation of its own).
     fn held(&self, formula: &str) -> datumesh_local::Reply {
         self.r.get(&format!("{}()", calc_name(formula))).unwrap()
     }
@@ -294,7 +294,7 @@ fn the_result_is_kept_as_a_local_cell_signed_by_the_machine() {
     // the function is bound under the name, with no arguments
     let full = calc_full(F1);
     assert!(w.r.store().resolve_binding(&full, END).unwrap().is_some(), "{full} is bound");
-    // its cell is held: a get of `local/calc_<h>()` is answered from the store
+    // its cell is held: a get of `local.invalid/calc_<h>()` is answered from the store
     let a = w.held(F1);
     assert_eq!(a.status, 200, "{}", String::from_utf8_lossy(&a.body));
     assert_eq!(a.source, Source::Local);
@@ -340,9 +340,9 @@ fn a_local_calc_is_found_later_by_find_and_a_new_resolver_reads_the_cell() {
     let canonical = datumesh_formula::canonical_ast(F1, None).unwrap().print();
     let desc = s(f, "description");
     assert!(desc == F1 || desc == canonical, "the formula is the description: {desc}");
-    // `get local/calc_<h>()` answers from the store, the same bytes, with no request
+    // `get local.invalid/calc_<h>()` answers from the store, the same bytes, with no request
     let before = up.requests();
-    let a = r2.get(&format!("local/calc_{h}()")).unwrap();
+    let a = r2.get(&format!("local.invalid/calc_{h}()")).unwrap();
     assert_eq!(a.status, 200, "{}", String::from_utf8_lossy(&a.body));
     assert_eq!(a.source, Source::Local);
     assert_eq!(a.body, body_before);
@@ -351,7 +351,7 @@ fn a_local_calc_is_found_later_by_find_and_a_new_resolver_reads_the_cell() {
     // and the same calc again is not run again either
     let again = calc(&srv2, F1);
     assert_eq!(s(structured(&again), "value"), "20");
-    assert_eq!(r2.get(&format!("local/calc_{h}()")).unwrap().body, body_before);
+    assert_eq!(r2.get(&format!("local.invalid/calc_{h}()")).unwrap().body, body_before);
 }
 
 // ---------------------------------------------------------------------------------------------
