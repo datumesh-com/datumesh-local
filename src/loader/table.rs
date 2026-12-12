@@ -865,13 +865,19 @@ fn open_driver(a: &Args) -> Res<Driver> {
 
 /// The password of a `--password-file`: its mode must be 0600 (T1).
 fn read_password(path: &str) -> Res<String> {
-    use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::metadata(path)
         .map_err(|e| ImportError::Refused(format!("import-table: --password-file {path}: {e}")))?;
-    let mode = meta.permissions().mode() & 0o777;
-    if mode != 0o600 {
-        return refused(format!("--password-file {path}: mode {mode:o}, but it must be 0600 (its owner only)"));
+    // File modes exist on Unix only; elsewhere the file's access rules are the system's.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode != 0o600 {
+            return refused(format!("--password-file {path}: mode {mode:o}, but it must be 0600 (its owner only)"));
+        }
     }
+    #[cfg(not(unix))]
+    let _ = &meta;
     let text = std::fs::read_to_string(path)
         .map_err(|e| ImportError::Refused(format!("import-table: --password-file {path}: {e}")))?;
     let pw = text.trim_end_matches(['\n', '\r']).to_string();
