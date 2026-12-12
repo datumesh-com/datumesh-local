@@ -110,6 +110,7 @@ pub mod index;
 mod interval;
 #[cfg(feature = "resolver")]
 pub mod key;
+#[cfg(feature = "resolver")]
 mod loader;
 #[cfg(feature = "resolver")]
 pub mod mcp;
@@ -128,6 +129,7 @@ mod testcases;
 #[cfg(feature = "resolver")]
 mod trust;
 
+#[cfg(feature = "resolver")]
 mod units;
 #[cfg(feature = "wasm")]
 pub mod wasm;
