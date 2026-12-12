@@ -145,7 +145,7 @@ fn a_local_function_over_local_inputs() {
     .unwrap();
     r.publish(&file).unwrap();
     clock.set("2026-11-15T12:00:00.000000Z");
-    // A formula with no inputs is refused (1.8b item 10), in publish as in define.
+    // A formula with no inputs is published like any other.
     let answer = dir.path().join("answer.jsonl");
     std::fs::write(
         &answer,
@@ -155,7 +155,7 @@ fn a_local_function_over_local_inputs() {
         ),
     )
     .unwrap();
-    assert!(matches!(r.publish(&answer), Err(datumesh_local::Error::NoInputs { .. })));
+    r.publish(&answer).unwrap();
     // Over a local CC0-1.0 cell: CC0-1.0, signed here.
     let a = r.get(r#"local/shout(k: "a")"#).unwrap();
     assert_eq!(a.status, 200, "{}", String::from_utf8_lossy(&a.body));

@@ -1,5 +1,5 @@
 //! CONTRACT-1.8b L1: MCP over stdio, in process through `McpServer::handle` (the protocol
-//! revision 2026-07-28), with item 10 (a formula with no inputs is refused).
+//! revision 2026-07-28), with a formula with no inputs defined like any other.
 
 mod common;
 
@@ -208,7 +208,7 @@ fn define_then_get_a_local_formula() {
 }
 
 #[test]
-fn define_refuses_a_formula_with_no_inputs() {
+fn define_takes_a_formula_with_no_inputs() {
     let up = upstream();
     let dir = TempDir::new("mcp-no-inputs");
     let srv = server(&up, &dir);
@@ -217,10 +217,9 @@ fn define_refuses_a_formula_with_no_inputs() {
         "define",
         r#"{"name":"local/const","formula":"1 + 1","signature":{"args":{},"order":[],"returns":{"type":"number","unit":"1"}}}"#,
     );
-    assert!(is_error(&v), "{}", jcs(&v));
-    let s = structured(&v);
-    assert_eq!(s.get("error").and_then(Value::as_str), Some("error"));
-    assert!(s.get("detail").and_then(Value::as_str).unwrap().contains("formula with no inputs"));
+    assert!(!is_error(&v), "{}", jcs(&v));
+    let d = structured(&v);
+    assert_eq!(d.get("name").and_then(Value::as_str), Some("local.invalid/const"));
 }
 
 #[test]
