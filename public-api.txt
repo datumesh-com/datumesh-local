@@ -116,6 +116,7 @@ impl core::fmt::Debug for datumesh_local::cli::CommandInfo
 pub fn datumesh_local::cli::CommandInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for datumesh_local::cli::CommandInfo
 impl core::marker::StructuralPartialEq for datumesh_local::cli::CommandInfo
+pub const datumesh_local::cli::FORMULA_PAGE: &str
 pub fn datumesh_local::cli::main() -> i32
 pub fn datumesh_local::cli::main_with(datumesh_local::cli::CommandInfo) -> i32
 pub fn datumesh_local::cli::run(&[alloc::string::String], &mut dyn core::io::write::Write, &mut dyn core::io::write::Write) -> i32
