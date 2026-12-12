@@ -13,6 +13,30 @@ build from crates.io until they are.
   to a name nothing binds is refused at define naming the alias, the entry and the expansion, not `E_FORMULA_UNRESOLVED`.
   A full name with no binding stays `E_FORMULA_UNRESOLVED`.
 
+Part D (CONTRACT-part-d.md, owner's items 22 to 28 and the P6 notes). Tests first: `tests/part_d.rs`.
+
+- **The formula language has one reference page**, `docs/formula.md`, and `datumesh help formula` prints it (the file is built
+  into the command). Its Built-ins section is generated from the engine's table (`datumesh_formula::BUILTIN_NAMES`) by
+  `cargo run --example formula_builtins -- --write` (`--check` exits 1 when the page is stale); the tool refuses to run when
+  the engine accepts a built-in it has no row for. The page has a worked loan schedule that defines three functions (one
+  reads itself, month by month) and whose values a test evaluates.
+- **Every command answers `--help`**, and `datumesh help <command>` prints the same text (exit 0, first line
+  `usage: datumesh <command> ...`). `datumesh --help` has a line `offline (no network needed): ...` naming the commands that
+  need no network (the page says the same).
+- **One rule for names in define and calc.** `local/f`, `@local/f` and `local.invalid/f` all name `local.invalid/f` in a
+  define's name, a define's body and calc, with one `fn_hash` for one body. A bare `f(...)` is `E_FORMULA_UNKNOWN_FUNCTION`
+  and the text says to write `local/f`; a bare define name is `E_CANON_NAME` naming `local/<name>`. An unbound name says the
+  same in define and calc (`E_FORMULA_UNRESOLVED`, or `E_FORMULA_ALIAS` through `@`). In a body `local/f(` is rewritten only
+  where it is called, and not inside a string.
+- **`calc` names the address it read**, as `get` does: `read from the files at <origin>/ (peers entry for <host>, as published)`.
+- **The examples are renamed**: the relay example's host is `quayside.example` and the sqlite example's column is `district`.
+- **P6 notes.** `import-table --unit Ml` suggests `"ML"` and `"mL"` (every listed spelling that differs only in case), and
+  `datumesh units --exact <spelling>` prints the one entry spelled so, or exits 1 with the near matches on stderr. A dry run
+  over more rows than it reads says its `normalised` count is of the first 100 rows. The walkthrough says a date is written
+  `2025-03-14T00:00:00.000000Z`, midnight UTC, next to the relay example, and how to find the DNS name of a body known on a
+  code-hosting site by a short owner name. `licence list` with none accepted says `no restricted licence accepted` and
+  `an open licence needs no acceptance`.
+
 - **`datumesh units [query] [--json] [--path]`** prints the 727 units of spec-0.7.3 with their meanings, from the units.md
   built into the command. `--json` gives an array of `{"unit", "meaning", "group"}`; `--path` writes the units.md into the
   home and prints its path. No network.

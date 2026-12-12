@@ -58,32 +58,77 @@ fn number_of(text: &str) -> Value {
 
 /// The formula error as a tool error: its code (`E_FORMULA_*`) and detail.
 fn formula_error(e: datumesh_formula::Error) -> Error {
-    Error::Client { code: e.code.as_str().to_string(), detail: e.to_string() }
+    Error::Client { code: e.code.as_str().to_string(), detail: local_hint(&e.to_string()) }
 }
 
 /// A definition error as a tool error: its code (the core's or the formula's).
 fn define_error(e: DefineError) -> Error {
-    Error::Client { code: e.code().to_string(), detail: e.to_string() }
+    Error::Client { code: e.code().to_string(), detail: local_hint(&e.to_string()) }
 }
 
-/// The local spelling of a formula: `local/<name>` reads `local.invalid/<name>` (D30). A name is
-/// only rewritten where it starts, not inside another name.
-fn expand_local(text: &str) -> String {
+/// The local spelling of a formula (D30, part D item 24): `local/<name>(` reads `local.invalid/<name>(`, as a define's
+/// body does, so that a function of this machine is written the same way everywhere (`@local/<name>` is the alias
+/// form, expanded with the other prefix aliases). A name is only rewritten where it starts, not inside another name or a
+/// string, and only where it is called: an argument named `local` keeps its division.
+pub(crate) fn expand_local(text: &str) -> String {
+    let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for (i, _) in text.match_indices("local/") {
-        let starts_name = text[..i]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/')));
-        if starts_name {
-            out.push_str(&text[last..i]);
-            out.push_str("local.invalid/");
-            last = i + "local/".len();
+    let (mut last, mut i, mut in_string) = (0, 0, false);
+    while i < b.len() {
+        let c = b[i];
+        if in_string {
+            if c == b'\\' {
+                i += 1;
+            } else if c == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
         }
+        if c == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        if text[i..].starts_with("local/")
+            && text[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|p| !(p.is_ascii_alphanumeric() || matches!(p, '.' | '-' | '_' | '/' | '@')))
+        {
+            let name_end = i
+                + 6
+                + text[i + 6..]
+                    .find(|d: char| !(d.is_ascii_alphanumeric() || matches!(d, '_' | '/')))
+                    .unwrap_or(text.len() - i - 6);
+            let called = text[name_end..].trim_start().starts_with(['(', '@']);
+            if called && name_end > i + 6 {
+                out.push_str(&text[last..i]);
+                out.push_str("local.invalid/");
+                last = i + 6;
+            }
+            i += 6;
+            continue;
+        }
+        i += 1;
     }
     out.push_str(&text[last..]);
     out
+}
+
+/// The way to write a function of this machine, said where the formula crate's text names `@alias/` and `<owner>/`.
+pub(crate) fn local_hint(text: &str) -> String {
+    let Some((head, _)) =
+        text.split_once(" is not a built-in; user functions are written qualified or as @alias; write @alias/")
+    else {
+        return text.to_string();
+    };
+    let (prefix, name) = head.rsplit_once(' ').map_or(("", head), |(p, n)| (p, n));
+    let sp = if prefix.is_empty() { "" } else { " " };
+    format!(
+        "{prefix}{sp}{name} is not a built-in; a function of this machine is written local/{name} (or @local/{name}), \
+         a function of another host by its full name"
+    )
 }
 
 /// The error of an evaluation that did not answer a value: its code (the envelope's `error` or
@@ -271,12 +316,23 @@ impl Resolver {
     fn calc_here(&self, formula: &str, asof: Option<&str>) -> Result<Value, Error> {
         let s = &self.shared;
         // The prefix aliases (`@boe/bank_rate`) are expanded first, as a definition's source is (L6).
-        let expanded = self.aliases_at(None).expand_source(&expand_local(formula));
+        let (expanded, notes) = self.aliases_at(None).expand_source_noting(&expand_local(formula));
         let canonical = self.canonical_of(&expanded)?;
         let h = datumesh_core::sha256_hex(canonical.as_bytes())[..16].to_string();
         let name = format!("local.invalid/calc_{h}");
         let now = s.now();
-        let def = self.calc_definition(&name, &canonical, &now)?;
+        let def = self.calc_definition(&name, &canonical, &now).map_err(|e| match e {
+            // The same text as a define's for an alias that resolves to nothing (15.7).
+            Error::Client { detail, .. }
+                if detail.contains("E_FORMULA_UNRESOLVED") || detail.contains("has no binding") =>
+            {
+                match crate::alias::unresolved_alias(&detail, &notes) {
+                    Some(text) => Error::Client { code: "E_FORMULA_ALIAS".into(), detail: text },
+                    None => Error::Client { code: "E_FORMULA_UNRESOLVED".into(), detail },
+                }
+            }
+            e => e,
+        })?;
         let constant = def.descriptor.inputs.is_empty();
         s.store.put_descriptor(&def.bytes).map_err(|e| Error::Store(e.to_string()))?;
         let pinned = format!("{name}@{}()", def.fn_hash);
@@ -306,13 +362,22 @@ impl Resolver {
         members.push(("asof", js(asof.unwrap_or(&now))));
         let lineage = self.calc_lineage(&receipt)?;
         // An input read from a host of plain files says so (9.10): the answer's source, as the origin of that host.
-        let files = lineage
-            .iter()
-            .filter_map(|l| l.get("publisher").and_then(Value::as_str))
-            .find_map(|h| s.files_host(h).ok().flatten().map(|f| f.origin()));
+        let files = lineage.iter().filter_map(|l| l.get("publisher").and_then(Value::as_str)).find_map(|h| {
+            let origin = s.files_host(h).ok().flatten().map(|f| f.origin())?;
+            // Like get: the origin it read and, for a host a peers entry maps, the entry.
+            Some(match s.config.peers.get(h) {
+                Some(peer) => {
+                    format!(
+                        "read from the files at {}/ (peers entry for {h}, as published)",
+                        peer.trim_end_matches('/')
+                    )
+                }
+                None => format!("read from the files at {origin}/ (as published)"),
+            })
+        });
         members.push(("lineage", Value::Array(lineage)));
-        if let Some(origin) = files {
-            members.push(("source", js(format!("read from the files at {origin}/ (as published)"))));
+        if let Some(source) = files {
+            members.push(("source", js(source)));
         }
         members.push(("name", if constant { Value::Null } else { js(format!("local/calc_{h}")) }));
         // The answer's own call and receipt: the short answer names the receipt, and `explain` takes the call (A2, A3).

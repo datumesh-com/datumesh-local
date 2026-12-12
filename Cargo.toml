@@ -11,7 +11,7 @@ documentation = "https://docs.rs/datumesh-local"
 readme = "README.md"
 keywords = ["datumesh", "receipt", "provenance", "cache", "resolver"]
 categories = ["command-line-utilities", "database"]
-include = ["/src/**/*.rs", "/defaults/*", "/Cargo.toml", "/LICENSE", "/README.md"]
+include = ["/src/**/*.rs", "/defaults/*", "/docs/formula.md", "/Cargo.toml", "/LICENSE", "/README.md"]
 
 [lib]
 name = "datumesh_local"

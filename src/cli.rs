@@ -84,8 +84,40 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   root --namespace <ns> --key <file> [--export <file>] <name>...
   allow <add|list|remove> [<domain>]   the allowlist in config.json (comments kept)
   peers <add|list|remove> [<host> [<origin>]]   the peers in config.json: the origin that serves a host's files (peers --help)
+  offline (no network needed): units, define, calc, get, describe, explain, export, import, verify, key, publish, check-folder, licence, trust, allow, peers
+  <command> --help (or help <command>) says how a command is used; help formula prints the formula language's reference page.
   (a read fetches the foreign slices it needs, up to slice_fetch_max members per evaluation in config.json,
    default 50000; past it E_SLICE_FETCH_LIMIT, and prefetch holds a slice first)";
+
+/// The formula language's reference page (`datumesh help formula`): docs/formula.md as the package carries it.
+pub const FORMULA_PAGE: &str = include_str!("../docs/formula.md");
+
+/// What `datumesh <command> --help` and `datumesh help <command>` print, or `None` for a word that is not a command:
+/// a command's own text where it has one, else its line of the top-level usage; `formula` is the reference page.
+fn help_for(cmd: &str) -> Option<String> {
+    match cmd {
+        "formula" => return Some(FORMULA_PAGE.to_string()),
+        "peers" => return Some(PEERS_USAGE.to_string()),
+        "publish" => return Some(PUBLISH_USAGE.to_string()),
+        "check-folder" => return Some(CHECK_FOLDER_USAGE.to_string()),
+        "import-table" => return Some(crate::loader::table::IMPORT_USAGE.to_string()),
+        _ => {}
+    }
+    let list = USAGE.lines().next()?;
+    let commands = list.split("] <").nth(1)?.split('>').next()?;
+    if !commands.split('|').any(|c| c == cmd) {
+        return None;
+    }
+    let mut text = String::new();
+    for line in USAGE.lines().skip(1) {
+        if let Some(rest) =
+            line.strip_prefix("  ").and_then(|l| l.strip_prefix(cmd)).filter(|r| r.is_empty() || r.starts_with(' '))
+        {
+            text.push_str(&format!("{}datumesh {cmd}{rest}\n", if text.is_empty() { "usage: " } else { "       " }));
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
 
 /// `datumesh publish --help` (stdout, exit 0): the forms of publish.
 const PUBLISH_USAGE: &str = "usage: datumesh publish <file.jsonl>
@@ -540,6 +572,15 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                 i += 1;
             }
             "-h" | "--help" | "help" => {
+                if args[i] == "help" {
+                    if let Some(c) = args.get(i + 1) {
+                        let Some(text) = help_for(c) else {
+                            return Err(Failure::Usage(format!("help: {c} is not a command (the usage lists them)")));
+                        };
+                        out.write_all(text.as_bytes()).map_err(io)?;
+                        return Ok(0);
+                    }
+                }
                 writeln!(out, "{USAGE}").map_err(io)?;
                 return Ok(0);
             }
@@ -552,6 +593,12 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
     }
     let Some(cmd) = args.get(i) else { return Err(Failure::Usage("no command".into())) };
     let rest = &args[i + 1..];
+    if rest.iter().any(|a| a == "--help" || a == "-h") {
+        if let Some(text) = help_for(cmd) {
+            out.write_all(text.as_bytes()).map_err(io)?;
+            return Ok(0);
+        }
+    }
     let mut config = match home {
         Some(h) => Config::in_dir(h)?,
         None => Config::load()?,
@@ -595,9 +642,17 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
         return check_folder_command(rest, out, err);
     }
     if cmd == "units" {
-        let a = Args::parse(rest, &[], &["--json", "--path"])?;
-        return crate::units::command(&config.config_dir, &a.positional, a.has("--json"), a.has("--path"), out, err)
-            .map_err(Failure::Error);
+        let a = Args::parse(rest, &["--exact"], &["--json", "--path"])?;
+        return crate::units::command(
+            &config.config_dir,
+            &a.positional,
+            a.has("--json"),
+            a.has("--path"),
+            a.value("--exact"),
+            out,
+            err,
+        )
+        .map_err(Failure::Error);
     }
     if cmd == "import-table" {
         if rest.iter().any(|a| a == "--help" || a == "-h") {
@@ -1153,8 +1208,13 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                         .map_err(io)?;
                 }
                 [c] if c == "list" => {
-                    for l in r.licences_in_force()? {
+                    let held = r.licences_in_force()?;
+                    for l in &held {
                         writeln!(out, "{}\taccepted {}", l.licence, l.accepted_at).map_err(io)?;
+                    }
+                    if held.is_empty() {
+                        writeln!(out, "no restricted licence accepted").map_err(io)?;
+                        writeln!(out, "an open licence needs no acceptance").map_err(io)?;
                     }
                 }
                 [c, licence] if c == "revoke" => {

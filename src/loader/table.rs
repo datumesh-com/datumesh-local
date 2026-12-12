@@ -450,11 +450,11 @@ pub(crate) fn unit_check(unit: &str) -> Result<(), String> {
     if lexical::is_literal_unit(unit) {
         return Ok(());
     }
-    let lower = unit.to_ascii_lowercase();
-    let hint = if lower != unit && lexical::is_literal_unit(&lower) {
-        format!(" (did you mean \"{lower}\"?)")
-    } else {
+    let near = crate::units::case_matches(unit);
+    let hint = if near.is_empty() {
         String::new()
+    } else {
+        format!(" (did you mean {}? datumesh units --exact <spelling> shows one)", crate::units::quoted_or(&near))
     };
     Err(format!("--unit {unit}: not a unit listed in units.md (spec-0.7.1){hint}"))
 }
@@ -1647,8 +1647,20 @@ fn keep(
             counts.failed
         ));
     }
+    // A dry run reads at most the first rows: when the table has more, its counts are of those rows only.
+    let partial = if target == Target::Dry && loaded.read >= DRY_ROWS {
+        // The rows a run would read: after --where and --limit.
+        let total = loader
+            .driver
+            .for_each(a.where_.as_deref(), a.limit, &mut |_, _| Ok(true))
+            .map_err(|u| refused::<()>(unavailable_text(u.detail, &u.message)).unwrap_err())?;
+        (total > loaded.read).then_some(total)
+    } else {
+        None
+    };
     if counts.normalised > 0 {
-        writeln!(err, "import-table: normalised {} values to their canonical spelling:", counts.normalised)
+        let of = if partial.is_some() { format!(" in the first {} rows", loaded.read) } else { String::new() };
+        writeln!(err, "import-table: normalised {} values{of} to their canonical spelling:", counts.normalised)
             .map_err(io_refused)?;
         for (row, read, written) in &counts.named {
             writeln!(err, "  row {row}: {read} -> {written}").map_err(io_refused)?;
@@ -1657,16 +1669,9 @@ fn keep(
             writeln!(err, "  ... and {} more", counts.normalised - counts.named.len() as u64).map_err(io_refused)?;
         }
     }
-    if target == Target::Dry && loaded.read >= DRY_ROWS {
-        // The rows a run would read: after --where and --limit.
-        let total = loader
-            .driver
-            .for_each(a.where_.as_deref(), a.limit, &mut |_, _| Ok(true))
-            .map_err(|u| refused::<()>(unavailable_text(u.detail, &u.message)).unwrap_err())?;
-        if total > loaded.read {
-            writeln!(err, "import-table: preview: the first {} of {total} rows; nothing written", loaded.read)
-                .map_err(io_refused)?;
-        }
+    if let Some(total) = partial {
+        writeln!(err, "import-table: preview: the first {} of {total} rows; nothing written", loaded.read)
+            .map_err(io_refused)?;
     }
     body.flush().map_err(io_refused)?;
     if let Some(mut r) = rejects {

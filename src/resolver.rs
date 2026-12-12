@@ -1216,9 +1216,10 @@ impl Resolver {
     ) -> Result<Defined, Error> {
         let s = &self.shared;
         let aliases = self.aliases_at(None);
-        let name = aliases.expand(name);
-        // A prefix alias in the source (`@ecb/fx_rate`) is expanded first: the hash is that of the full name.
-        let (source, expanded) = aliases.expand_source_noting(source);
+        let name = aliases.expand(name.strip_prefix('@').unwrap_or(name));
+        // A prefix alias in the source (`@ecb/fx_rate`) is expanded first: the hash is that of the full name. A
+        // function of this machine is written `local/f(`, `@local/f(` or `local.invalid/f(`, as in calc (item 24).
+        let (source, expanded) = aliases.expand_source_noting(&crate::calc::expand_local(source));
         let now = s.now();
         let start = start.unwrap_or(&now).to_string();
         let callees = Callees::new(s);
@@ -1236,15 +1237,12 @@ impl Resolver {
                 if let Some(input) = callees.untrusted.take() {
                     return Err(Error::UntrustedInput { function: name, input });
                 }
-                let text = e.to_string();
+                let text = crate::calc::local_hint(&e.to_string());
                 // An alias written with a `/` that went through a prefix entry to a name nothing binds
                 // is an alias that resolves to nothing: `E_FORMULA_ALIAS`, naming both (15.7).
                 if text.contains("E_FORMULA_UNRESOLVED") {
-                    if let Some((alias, key, value, full)) = expanded.iter().find(|n| text.contains(n.3.as_str())) {
-                        return Err(Error::Define(format!(
-                            "E_FORMULA_ALIAS: the alias {alias} resolves to nothing: the prefix entry {key} -> {value} \
-                             expands it to {full}, which has no binding"
-                        )));
+                    if let Some(why) = crate::alias::unresolved_alias(&text, &expanded) {
+                        return Err(Error::Define(format!("E_FORMULA_ALIAS: {why}")));
                     }
                 }
                 return Err(Error::Define(text));
@@ -1265,7 +1263,7 @@ impl Resolver {
 
     /// Defines a stored function `name` with `signature`, bound from now.
     pub fn define_stored(&self, name: &str, signature: &Value) -> Result<Defined, Error> {
-        let name = self.aliases_at(None).expand(name);
+        let name = self.aliases_at(None).expand(name.strip_prefix('@').unwrap_or(name));
         let d = FunctionDescriptor::from_value(&fetch::stored_descriptor(signature))
             .map_err(|e| Error::Define(e.to_string()))?;
         let now = self.shared.now();
@@ -1275,7 +1273,7 @@ impl Resolver {
     /// Defines a function from a descriptor (JSON) as `name`, bound from now: the rooting
     /// rule checked on its `inputs`.
     pub fn define(&self, name: &str, descriptor: &[u8]) -> Result<Defined, Error> {
-        let name = self.aliases_at(None).expand(name);
+        let name = self.aliases_at(None).expand(name.strip_prefix('@').unwrap_or(name));
         let d = FunctionDescriptor::from_json(descriptor).map_err(|e| Error::Define(e.to_string()))?;
         check_rooting(&name, &d)?;
         let now = self.shared.now();
@@ -1289,7 +1287,12 @@ impl Resolver {
             // name as the last segment, spec-0.6.1 2.3) is E_CANON_NAME.
             return Err(Error::Define(match datumesh_core::lexical::check_function_name(name, "$") {
                 Err(e) if e.code() == ErrorCode::CanonName => {
-                    format!("E_CANON_NAME: {name} is not a full function name")
+                    let local = if name.contains('/') {
+                        String::new()
+                    } else {
+                        format!("; a function of this machine is written local/{name}")
+                    };
+                    format!("E_CANON_NAME: {name} is not a full function name{local}")
                 }
                 _ => format!("{name} is not a full function name"),
             }));

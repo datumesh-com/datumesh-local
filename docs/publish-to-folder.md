@@ -48,6 +48,8 @@ A CSV file whose first line names its columns: here the mean sea level at three 
 The command asks whose data it is: `--relayed-from <name> <url>` for a table taken from another body (its DNS name and
 the `https://` address it was taken from), or `--own` for your own data. The name is the DNS name of the body that publishes the data, not the site that hosts the file: data in a GitHub
 repository is named after its owner, as in `--relayed-from tidewater-survey.example https://forge.example/tidewater/harbour-levels`.
+A body known on a code-hosting site only by a short owner name (`tidewater`) has a DNS name too: it is the address of
+the body's own website, which is where the body says who it is (its home page, or the footer of its pages): write that name, not the owner name.
 `--retrieved` is required with `--relayed-from`: it says when you fetched the data from the source, and is written on every
 cell's source. Give an instant (`2025-03-14T09:30:00Z`), a date (`2025-03-14`, written as midnight UTC) or `now` (the time
 of the run). Each row becomes a cell: `--key` maps a column
@@ -60,23 +62,25 @@ Aberlady,2024-12,6921
 Brightwater,2024-12,7004
 Carrowmore,2024-12,6877
 EOF
-datumesh import-table levels.csv --relayed-from tidewater-survey.example https://forge.example/tidewater/harbour-levels --retrieved 2025-03-14 --function publisher.example/harbour/mean_level --key station=station:string --key month=obs_month:month --value level_mm --unit mm --licence CC-BY-4.0 --summary "Mean sea level in mm, as relayed from the Tidewater Survey." --to-folder data-site
+datumesh import-table levels.csv --relayed-from tidewater-survey.example https://forge.example/tidewater/harbour-levels --retrieved 2025-03-14 --function quayside.example/harbour/mean_level --key station=station:string --key month=obs_month:month --value level_mm --unit mm --licence CC-BY-4.0 --summary "Mean sea level in mm, as relayed from the Tidewater Survey." --to-folder data-site
 ```
 
 ```text
 ...
 ```
 
+`--retrieved 2025-03-14` is written on every cell's source as `2025-03-14T00:00:00.000000Z`: a date is midnight UTC.
+
 The function (`--function`) is a name under your domain: the host (a DNS name), a `/`, then segments, and the last
 segment, the function itself, must be a name: lowercase a-z and 0-9, words joined by single `_`, starting with a
-letter. `publisher.example/harbour/mean-level` is refused with `E_CANON_NAME`, because `"mean-level"` has a
-`-`; write `publisher.example/harbour/mean_level`.
+letter. `quayside.example/harbour/mean-level` is refused with `E_CANON_NAME`, because `"mean-level"` has a
+`-`; write `quayside.example/harbour/mean_level`.
 
 The same command reads a database: `sqlite:<file>` with `--query` (a read-only SELECT), or `postgres://...`. This one is
 your own data, a table of the area of woodland planted each year, with a year as an argument (`--key year=year:year`):
 
 ```sh no-run
-datumesh import-table sqlite:woodland.db --query "SELECT region, year, planted_ha FROM planting" --own --function data.example.org/woodland/planted_area --key region=region:string --key year=year:year --value planted_ha --unit ha --licence CC-BY-4.0 --summary "Woodland planted each year, in hectares, by example.org." --to-folder data-site
+datumesh import-table sqlite:woodland.db --query "SELECT district, year, planted_ha FROM planting" --own --function data.example.org/woodland/planted_area --key district=district:string --key year=year:year --value planted_ha --unit ha --licence CC-BY-4.0 --summary "Woodland planted each year, in hectares, by example.org." --to-folder data-site
 ```
 
 A `--key` with no type (`--key year=year`) is inferred from the column's values (a month, a date, a year, an integer,

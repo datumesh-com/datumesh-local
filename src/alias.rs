@@ -332,3 +332,12 @@ pub(crate) fn request_asof(text: &str) -> Option<String> {
     let v = rest[..end].trim();
     (!v.is_empty()).then(|| v.to_string())
 }
+
+/// The refusal for an alias written with a `/` that went through a prefix entry to a name nothing binds, when the
+/// text of a `E_FORMULA_UNRESOLVED` names it (`notes`: [`AliasMap::expand_source_noting`]'s): 15.7.
+pub(crate) fn unresolved_alias(text: &str, notes: &[(String, String, String, String)]) -> Option<String> {
+    let (alias, key, value, full) = notes.iter().find(|n| text.contains(n.3.as_str()))?;
+    Some(format!(
+        "the alias {alias} resolves to nothing: the prefix entry {key} -> {value} expands it to {full}, which has no binding"
+    ))
+}

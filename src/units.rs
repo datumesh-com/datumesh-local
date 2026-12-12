@@ -179,6 +179,21 @@ pub fn matching(query: Option<&str>) -> Vec<&'static Unit> {
         .collect()
 }
 
+/// The listed spellings that differ from `unit` only in case (`Ml`: `ML`, `mL`), in the order of the list.
+pub fn case_matches(unit: &str) -> Vec<&'static str> {
+    let l = unit.to_lowercase();
+    list().iter().filter(|u| u.unit != unit && u.unit.to_lowercase() == l).map(|u| u.unit.as_str()).collect()
+}
+
+/// `"ML"` and `"mL"`: spellings quoted, joined for a sentence.
+pub fn quoted_or(spellings: &[&str]) -> String {
+    let q: Vec<String> = spellings.iter().map(|s| format!("\"{s}\"")).collect();
+    match q.split_last() {
+        Some((last, head)) if !head.is_empty() => format!("{} or {last}", head.join(", ")),
+        _ => q.join(""),
+    }
+}
+
 /// The text of `datumesh units` for a set of units: one line each, the unit then its meaning.
 pub fn text_of(units: &[&Unit]) -> String {
     units.iter().map(|u| format!("{:<8} {}\n", u.unit, u.meaning)).collect()
@@ -441,6 +456,7 @@ pub fn command(
     query: &[String],
     json: bool,
     path: bool,
+    exact: Option<&str>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32, Error> {
@@ -448,6 +464,21 @@ pub fn command(
     if path {
         let written = write_to(config_dir)?;
         writeln!(out, "{}", written.display()).map_err(io)?;
+        return Ok(0);
+    }
+    if let Some(spelling) = exact {
+        let Some(u) = list().iter().find(|u| u.unit == spelling) else {
+            let near = case_matches(spelling);
+            let hint = if near.is_empty() { String::new() } else { format!(" (did you mean {}?)", quoted_or(&near)) };
+            writeln!(err, "no unit is spelled \"{spelling}\" in units.md{hint}").map_err(io)?;
+            return Ok(1);
+        };
+        if json {
+            out.write_all(&json_of(&[u]).to_jcs()).map_err(io)?;
+            out.write_all(b"\n").map_err(io)?;
+        } else {
+            out.write_all(text_of(&[u]).as_bytes()).map_err(io)?;
+        }
         return Ok(0);
     }
     let q = (!query.is_empty()).then(|| query.join(" "));
