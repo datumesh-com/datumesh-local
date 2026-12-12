@@ -185,6 +185,10 @@ reads a name that is not defined yet is refused with `E_FORMULA_UNRESOLVED` (or 
 `@local/`). Define the first with a stub body and its final signature, define the second reading it, then define the first
 again with its real body: reads resolve by name, so the second now reads the new first.
 
+Redefine a function and every value that reads it is recomputed on the next read, with a new receipt that points at the new
+inputs; a value you got before the redefinition is not served again and is not marked stale. A receipt names the receipts it
+read, not the callee's function hash.
+
 ```sh no-run
 datumesh define local/odd --formula '0' --signature '{"args": {"n": {"type": "integer", "valid": false}}, "order": ["n"], "returns": {"type": "number", "unit": "1"}}'
 datumesh define local/even --formula 'if n = 0 then 1 else local/odd(n: n - 1)' --signature '{"args": {"n": {"type": "integer", "valid": false}}, "order": ["n"], "returns": {"type": "number", "unit": "1"}}'
@@ -222,7 +226,7 @@ other units do not convert.
 
 A function of this machine is written the same way everywhere a function name is written: in `define`'s name, in a
 `define` body and in `calc`. The three spellings `local/f`, `@local/f` and `local.invalid/f` all name `local.invalid/f`, and
-one body has one hash whichever is used. A bare `f` is never a function name: `f(...)` is `E_FORMULA_UNKNOWN_FUNCTION`
+one body has one hash whichever is used. The tool prints `local.invalid/f` (and writes `local.invalid/f`) in every output, never another spelling; the other two are accepted as input only. A bare `f` is never a function name: `f(...)` is `E_FORMULA_UNKNOWN_FUNCTION`
 unless `f` is a built-in. A function of another host is written by its full name (`datumesh.com/std/...`) or with an alias
 (`@ecb/fx_rate`).
 

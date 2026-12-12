@@ -126,7 +126,7 @@ pub(crate) fn local_hint(text: &str) -> String {
     let (prefix, name) = head.rsplit_once(' ').map_or(("", head), |(p, n)| (p, n));
     let sp = if prefix.is_empty() { "" } else { " " };
     format!(
-        "{prefix}{sp}{name} is not a built-in; a function of this machine is written local/{name} (or @local/{name}), \
+        "{prefix}{sp}{name} is not a built-in; a function of this machine is written local.invalid/{name}, \
          a function of another host by its full name"
     )
 }
@@ -379,7 +379,7 @@ impl Resolver {
         if let Some(source) = files {
             members.push(("source", js(source)));
         }
-        members.push(("name", if constant { Value::Null } else { js(format!("local/calc_{h}")) }));
+        members.push(("name", if constant { Value::Null } else { js(format!("local.invalid/calc_{h}")) }));
         // The answer's own call and receipt: the short answer names the receipt, and `explain` takes the call (A2, A3).
         members.push(("call", js(call_form(receipt.cell()))));
         members.push(("receipt_hash", js(receipt.hash())));
