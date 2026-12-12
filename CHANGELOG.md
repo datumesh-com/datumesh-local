@@ -1,14 +1,46 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-12)
 
 Units, integer, year and month (CONTRACT-units-year-integer.md; spec-0.7.3, D136 to D141). Tests first: `tests/units_round.rs`.
-Version 0.6.0. The dependencies are unreleased (core 0.4.0, formula, engine and store 0.8.0, http 0.7.0), so this does not
-build from crates.io until they are.
+Dependencies: datumesh-core 0.4.0, datumesh-formula, datumesh-engine and datumesh-store 0.8.0, datumesh-http 0.7.0
+(all from crates.io).
+
+### Differences from the trial binary 0.6.0-trial.4
+
+The trial ran on local `c684956` (branch `p6-fixes`) and CLI `929168d`. The release adds the following, each one test first.
+
+- **The compiler fixes (owner, 7 Dec).**
+  - A formula with no inputs is defined, published and answered. Its receipt is as the spec has it: empty `inputs`, trust
+    `primary`, licence reason `no_inputs`.
+  - An alias that resolves to nothing is `E_FORMULA_ALIAS`. The message names the alias and the prefix entry it went through.
+    Prefix entries stay as a datumesh-local extension.
+- **`datumesh help formula`** prints the formula reference page (docs/formula.md). Its built-ins table is generated from the
+  engine's list (`cargo run --example formula_builtins -- --check`). It has a worked loan schedule, checked by a test.
+- **`--help` and `help <cmd>`** on every command. `datumesh --help` lists the commands that need no network.
+- **One rule for names.** `local/f`, `@local/f` and `local.invalid/f` reach one function with one hash, in define and calc.
+  The tool prints only `local.invalid/f`.
+  - **Changed:** calc's JSON member `name` is now `local.invalid/calc_<h>` (was `local/calc_<h>`). A script that reads it
+    must follow.
+  - **Memoised calcs:** a calc that 0.5.x memoised is still found. The stored function was already named
+    `local.invalid/calc_<h>`, with the same hash, so only the printed name changed.
+  - **The bare-name hint** names `local.invalid/<name>`.
+  - **In calc,** `local/f` is rewritten only where it is called, so a bare `local/f` without a call is a division, as in define.
+- **Two functions that call each other** are defined with a stub, then rebinding; the page says how. After a redefinition, a
+  current read recalculates; a read as of an earlier time returns the old value with the receipt issued then (checked
+  12 Dec). The spec's formula.py gives the same values; it has no rebinding step, so that final world was built by hand.
+- **`calc`** names the address it read, like `get`.
+- **Example names:** the relay example publishes under `quayside.example`; the SQLite example's column is `district`.
+- **From P6:** `--unit Ml` suggests `ML` and `mL`; `datumesh units --exact <spelling>` looks a unit up by its exact
+  spelling; the dry run says its normalised count covers only the first 100 rows; the page says a retrieved date is written
+  as midnight UTC; `licence list` says when nothing is accepted, and that an open licence needs no acceptance; the page says
+  how to find a body's DNS name.
+
+### Details
 
 - **A formula with no inputs is defined** (owner, 7 Dec). The spec has no rule against it: its receipt has empty `inputs`, its
   licence is the mesh's own with reason `no_inputs`, and its trust is `primary` when the namespace's host signs it (5.5).
-  `Error::NoInputs` is removed (a public enum; 0.6.0 is unreleased).
+  `Error::NoInputs` is removed (a public enum).
 - **An alias that resolves to nothing is `E_FORMULA_ALIAS`.** `@local/g9` through the prefix entry `local/ -> local.invalid/`
   to a name nothing binds is refused at define naming the alias, the entry and the expansion, not `E_FORMULA_UNRESOLVED`.
   A full name with no binding stays `E_FORMULA_UNRESOLVED`.
@@ -78,6 +110,24 @@ The walkthrough is `docs/publish-to-folder.md`.
   decimal) are counted in the report. A row that fails is named by row and column; `--skip-bad` keeps the good rows and
   lists the others. A second run writes only the values that changed. Reads are streamed: a million rows stay under
   200 MB resident.
+## 0.5.8 (2026-12-05)
+
+- **Listed names (spec-0.7.1 S3; SPEC 5.5, 16.8).** A mesh may list a function of another mesh: it holds its description, not
+  its cells. Tests first: `tests/listed_names.rs`, on the world of `tests/support/listed.rs`.
+  - `find` marks a listed result `listed from <mesh>`, the mesh as the mesh gave it: the CLI result's `listed` member, the MCP
+    line (both profiles) and, in the full profile, the entry's `listed` and `mesh`. A result the mesh holds is not marked.
+  - A listed result is refused as a mesh's name only when its `mesh` is the origin of its host (`https://<host>`) or the peer
+    map's origin for it. Any other `mesh` is not used.
+  - `get`, `describe`, `explain`, `prefetch` and a calc of a listed name whose host is not allowed answer with the listing
+    mesh's code, `E_LISTED_ELSEWHERE` (with `mesh` and `name`, and no `detail` in the envelope), and say that the host is not
+    allowed, with `datumesh allow add <host>`. The allowed forward mesh is asked for the name's description; the host is never
+    asked, and no answer says `offline` for it. The MCP `get`, `describe` and `calc` tools give the same, with the code, the mesh and
+    the name in the error body. `get`, `describe` and `explain` exit 3.
+  - `describe` of a listed name is not `E_NAME_UNBOUND`.
+  - `calc --remote` (and the MCP `calc` tool) keep `mesh` and `name` of an `E_LISTED_ELSEWHERE` answer.
+  - Unknown members of a describe answer are ignored (core 0.3.15, 16.8); a member of another kind is still refused.
+  - Public API: `Found::listed`, `Found::mesh`, and the `Error::ListedElsewhere` variant (`mesh`, `name`, `detail`).
+  - Dependency: datumesh-core 0.3.15 (spec-0.7.1).
 
 ## 0.5.7 (2026-12-02)
 
