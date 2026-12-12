@@ -186,8 +186,9 @@ reads a name that is not defined yet is refused with `E_FORMULA_UNRESOLVED` (or 
 again with its real body: reads resolve by name, so the second now reads the new first.
 
 Redefine a function and every value that reads it is recomputed on the next read, with a new receipt that points at the new
-inputs; a value you got before the redefinition is not served again and is not marked stale. A receipt names the receipts it
-read, not the callee's function hash.
+inputs; a value you got before the redefinition is not served again on a current read, and is not marked stale. A read as of
+an earlier time still returns it, with the receipt issued for it then. A receipt names the receipts it read, not the callee's
+function hash.
 
 ```sh no-run
 datumesh define local/odd --formula '0' --signature '{"args": {"n": {"type": "integer", "valid": false}}, "order": ["n"], "returns": {"type": "number", "unit": "1"}}'
