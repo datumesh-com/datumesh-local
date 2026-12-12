@@ -741,3 +741,160 @@ fn p6e_the_page_says_how_to_find_a_dns_name() {
         .expect("a paragraph of the walkthrough with \"short owner name\"");
     assert!(para.contains("website") && para.contains("DNS name"), "{para}");
 }
+
+// =====================================================================================================================
+// D24 (planner note 2026-12-12-05): the tool reads three spellings of a local name and WRITES one: `local.invalid/f`
+// (the name every listing, receipt, lineage line and file already carries).
+
+/// Every way of writing the function `f` of this machine.
+const SPELLINGS: [&str; 3] = ["local/f", "@local/f", "local.invalid/f"];
+
+/// A home with `f` and `g` (`g` reads `f`) defined.
+fn home_with_f_and_g(dir: &Path, name: &str) -> PathBuf {
+    let h = home(dir, name);
+    define_ok(&h, "local/f", "2", C_SIG);
+    define_ok(&h, "local/g", "local/f() + 1", C_SIG);
+    h
+}
+
+/// A text names a function of this machine as `local/<f>` or `@local/<f>` (not `local.invalid/<f>`; a word ending in
+/// `local`, like the bundle id `datumesh-local/1`, is not a name): the first such line.
+fn other_spelling(text: &str) -> Option<String> {
+    text.lines()
+        .find(|l| {
+            l.match_indices("local/").any(|(i, _)| {
+                !l[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.')
+            })
+        })
+        .map(str::to_string)
+}
+
+/// Run `args` (any exit) and return stdout and stderr together.
+fn both(h: &Path, args: &[&str]) -> String {
+    let (_, out, err) = off(h, args);
+    format!("{out}\n{err}")
+}
+
+#[test]
+fn d24_one_spelling_listings_and_descriptions() {
+    let dir = TempDir::new("d24-one-listing");
+    let h = home_with_f_and_g(dir.path(), "h");
+    // `describe` and `get` take an id, not a formula: the alias form `@local/` is the formula language's.
+    for spelling in ["local/f", "local.invalid/f"] {
+        for args in [vec!["describe", spelling], vec!["explain", "local.invalid/g()"], vec!["find", "f"]] {
+            let text = both(&h, &args);
+            assert!(text.contains("local.invalid/"), "{args:?} names the function as local.invalid/...:\n{text}");
+            assert_eq!(other_spelling(&text), None, "{args:?} prints another spelling:\n{text}");
+        }
+    }
+    let text = both(&h, &["find", "local"]);
+    assert_eq!(other_spelling(&text), None, "find lists names:\n{text}");
+    let text = both(&h, &["whatif", "local/g()", "--set", "local/f()=5"]);
+    assert!(text.contains("local.invalid/g() = 6") && text.contains("with local.invalid/f() = 5"), "{text}");
+    assert_eq!(other_spelling(&text), None, "whatif:\n{text}");
+}
+
+#[test]
+fn d24_one_spelling_define_and_get() {
+    let dir = TempDir::new("d24-one-define-get");
+    let h = home(dir.path(), "h");
+    for name in SPELLINGS {
+        let out = both(&h, &["define", name, "--formula", "2", "--signature", C_SIG]);
+        assert!(out.contains(r#""name":"local.invalid/f""#), "define {name}:\n{out}");
+        assert_eq!(other_spelling(&out), None, "define {name}:\n{out}");
+    }
+    for name in ["local/f", "local.invalid/f"] {
+        let out = both(&h, &["get", name]);
+        assert!(out.contains("local.invalid/f"), "get {name}:\n{out}");
+        assert_eq!(other_spelling(&out), None, "get {name} (the origin line, the summary, the signer):\n{out}");
+    }
+}
+
+#[test]
+fn d24_one_spelling_calc_origin_and_lineage() {
+    let dir = TempDir::new("d24-one-calc");
+    let h = home_with_f_and_g(dir.path(), "h");
+    for spelling in SPELLINGS {
+        let formula = format!("{spelling}() + 1");
+        let (code, out, err) = off(&h, &["calc", &formula]);
+        assert_eq!(code, 0, "calc '{formula}'\nstdout: {out}\nstderr: {err}");
+        let v = first_json(&out);
+        assert!(st(&v, "canonical").contains("local.invalid/f"), "{formula}: {out}");
+        // `formula` echoes what the user typed, in the user's own spelling: the one member that is not the tool's.
+        let written: String = ["name", "call", "canonical", "lineage"]
+            .iter()
+            .map(|k| String::from_utf8(v.get(k).unwrap_or_else(|| panic!("{k} in {out}")).to_jcs()).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(other_spelling(&written), None, "calc '{formula}' (name, call, canonical, lineage):\n{written}");
+        assert_eq!(other_spelling(&err), None, "calc '{formula}' stderr:\n{err}");
+    }
+}
+
+#[test]
+fn d24_one_spelling_errors_about_a_local_name() {
+    let dir = TempDir::new("d24-one-errors");
+    let h = home_with_f_and_g(dir.path(), "h");
+    for spelling in ["local/nosuch", "local.invalid/nosuch"] {
+        for args in [
+            vec!["describe", spelling],
+            vec!["calc", &format!("{spelling}() + 1")[..]],
+            vec!["define", "local/z", "--formula", &format!("{spelling}() + 1")[..], "--signature", C_SIG],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let text = both(&h, &refs);
+            assert!(text.contains("local.invalid/nosuch"), "{refs:?} names the function:\n{text}");
+            // The echo of the user's own command line is not in the output; only the tool's words are.
+            assert_eq!(other_spelling(&text), None, "{refs:?} prints another spelling:\n{text}");
+        }
+    }
+    for spelling in SPELLINGS {
+        let text = both(&h, &["calc", &format!("{spelling}(zz: 1)")]);
+        assert!(text.contains("E_FORMULA_ARG_UNKNOWN") && text.contains("local.invalid/f has no argument zz"), "{text}");
+        assert_eq!(other_spelling(&text), None, "{spelling}: {text}");
+    }
+    for spelling in ["local/nosuch", "local.invalid/nosuch"] {
+        let text = both(&h, &["get", spelling]);
+        assert_eq!(other_spelling(&text), None, "get {spelling}:\n{text}");
+    }
+    // The alias refusal names the alias as typed (D24's own wording, pinned above); it is the one text that may.
+    let text = both(&h, &["calc", "@local/nosuch() + 1"]);
+    assert!(text.contains("E_FORMULA_ALIAS") && text.contains("local.invalid/nosuch"), "{text}");
+}
+
+#[test]
+fn d24_one_spelling_the_bare_name_hint() {
+    let dir = TempDir::new("d24-one-hint");
+    let h = home(dir.path(), "h");
+    // The hint for a bare name says how to write a function of this machine: in the spelling the tool writes.
+    // (The older pin d24_a_bare_name_is_refused_alike expects `local/nosuch`; that pin is the planner's to move.)
+    let text = both(&h, &["calc", "nosuch() + 1"]);
+    assert!(text.contains("E_FORMULA_UNKNOWN_FUNCTION"), "{text}");
+    assert!(text.contains("local.invalid/nosuch"), "the hint names the function as local.invalid/nosuch:\n{text}");
+    assert_eq!(other_spelling(&text), None, "the hint:\n{text}");
+}
+
+#[test]
+fn d24_one_spelling_files_the_tool_writes() {
+    let dir = TempDir::new("d24-one-files");
+    let h = home_with_f_and_g(dir.path(), "h");
+    for spelling in SPELLINGS {
+        ok(&h, &["calc", &format!("{spelling}() + 1")]);
+    }
+    let out = dir.path().join("export.jsonl");
+    ok(&h, &["export", "--out", &out.to_string_lossy()]);
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("local.invalid/f") && text.contains("local.invalid/g"), "the export names f and g");
+    assert_eq!(other_spelling(&text), None, "the export file (bindings, descriptors, inputs):\n{text}");
+}
+
+#[test]
+fn d24_one_spelling_the_page_names_it() {
+    let page = formula_page();
+    let names = flat(&section(&page, "names").expect("a Names section on docs/formula.md"));
+    assert!(
+        names.contains("prints `local.invalid/") || names.contains("writes `local.invalid/"),
+        "the Names section says which spelling the tool prints or writes (`local.invalid/f`):\n{names}"
+    );
+}
