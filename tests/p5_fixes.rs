@@ -337,7 +337,7 @@ fn p5_3_a_versions_file_answering_503_names_its_url_and_the_status() {
 // =====================================================================================================================
 // P5-4: smaller points
 
-const BAD_NAME: &str = "publisher.example/harbour/mean-level";
+const BAD_NAME: &str = "quayside.example/harbour/mean-level";
 
 /// The parts every statement of the function-name rule holds, for the trial's name.
 fn assert_states_the_rule(what: &str, text: &str) {

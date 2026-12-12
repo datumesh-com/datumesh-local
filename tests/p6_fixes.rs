@@ -82,10 +82,10 @@ const RETRIEVED_DATE: &str = "2025-03-14";
 const RETRIEVED_WRITTEN: &str = "2025-03-14T00:00:00.000000Z";
 /// The instant form the help and the refusals show for `--retrieved`.
 const HINT_INSTANT: &str = "2025-03-14T09:30:00Z";
-const FUNCTION: &str = "publisher.example/harbour/mean_level";
-const FUNCTION_HOST: &str = "publisher.example";
+const FUNCTION: &str = "quayside.example/harbour/mean_level";
+const FUNCTION_HOST: &str = "quayside.example";
 /// The function-name rule's case (E_CANON_NAME): the pinned function with a `-`.
-const BAD_FUNCTION: &str = "publisher.example/harbour/mean-level";
+const BAD_FUNCTION: &str = "quayside.example/harbour/mean-level";
 const CSV_HEADER: &str = "station,obs_month,level_mm";
 const KEY_STATION: &str = "station=station:string";
 const KEY_MONTH: &str = "month=obs_month:month";
