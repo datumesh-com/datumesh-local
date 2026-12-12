@@ -36,9 +36,6 @@ use datumesh_core::json::{self, Value};
 use files_check::*;
 use files_host::*;
 
-/// The `calc` source text (src/calc.rs states the files host's own origin, unchanged).
-const CALC_SAYS: &str = "read from the files at https://example.org/";
-
 /// The `get` line's source text: the served origin, then the peers entry for the files host.
 fn says(origin: &str) -> String {
     format!("read from the files at {origin}/ (peers entry for example.org")
@@ -249,7 +246,9 @@ fn calc_of_a_formula_over_the_files_cells_equals_the_mesh() {
     ] {
         let (code, out, err) = dm(&w.reader(), &args);
         assert_eq!(code, 0, "{args:?}\nstdout: {out}\nstderr: {err}");
-        assert!(format!("{out}{err}").contains(CALC_SAYS), "{args:?}: the output names the source: {out}{err}");
+        // Like get, calc names the origin it read and the peers entry (part D, owner approved 12 Dec).
+        let said = format!("{}, as published)", says(&w.server.origin()));
+        assert!(format!("{out}{err}").contains(&said), "{args:?}: the output names the source: {out}{err}");
         let (fvalue, flineage) = calc_answer(&out);
         let (mcode, mout, merr) = dm(&m.home, &args);
         assert_eq!(mcode, 0, "{merr}");
