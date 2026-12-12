@@ -1185,8 +1185,6 @@ impl Resolver {
     /// `signature` (a JSON signature with `order`), bound from now. Its callees are as bound
     /// now (foreign ones fetched when not held). A function under a rooted namespace whose
     /// inputs name an unrooted one is refused ([`Error::UnrootedInput`]).
-    ///
-    /// A formula with no inputs is refused ([`Error::NoInputs`]).
     pub fn define_formula(&self, name: &str, source: &str, signature: &Value) -> Result<Defined, Error> {
         self.define_formula_at(name, source, signature, None, None)
     }
@@ -1220,7 +1218,7 @@ impl Resolver {
         let aliases = self.aliases_at(None);
         let name = aliases.expand(name);
         // A prefix alias in the source (`@ecb/fx_rate`) is expanded first: the hash is that of the full name.
-        let source = aliases.expand_source(source);
+        let (source, expanded) = aliases.expand_source_noting(source);
         let now = s.now();
         let start = start.unwrap_or(&now).to_string();
         let callees = Callees::new(s);
@@ -1238,12 +1236,20 @@ impl Resolver {
                 if let Some(input) = callees.untrusted.take() {
                     return Err(Error::UntrustedInput { function: name, input });
                 }
-                return Err(Error::Define(e.to_string()));
+                let text = e.to_string();
+                // An alias written with a `/` that went through a prefix entry to a name nothing binds
+                // is an alias that resolves to nothing: `E_FORMULA_ALIAS`, naming both (15.7).
+                if text.contains("E_FORMULA_UNRESOLVED") {
+                    if let Some((alias, key, value, full)) = expanded.iter().find(|n| text.contains(n.3.as_str())) {
+                        return Err(Error::Define(format!(
+                            "E_FORMULA_ALIAS: the alias {alias} resolves to nothing: the prefix entry {key} -> {value} \
+                             expands it to {full}, which has no binding"
+                        )));
+                    }
+                }
+                return Err(Error::Define(text));
             }
         };
-        if def.descriptor.inputs.is_empty() {
-            return Err(Error::NoInputs { function: name });
-        }
         check_rooting(&name, &def.descriptor)?;
         let kept = match tests {
             Some(t) => Some(self.normalize_tests(&name, &def.descriptor, t)?),
@@ -1271,9 +1277,6 @@ impl Resolver {
     pub fn define(&self, name: &str, descriptor: &[u8]) -> Result<Defined, Error> {
         let name = self.aliases_at(None).expand(name);
         let d = FunctionDescriptor::from_json(descriptor).map_err(|e| Error::Define(e.to_string()))?;
-        if d.lang != "stored" && d.inputs.is_empty() {
-            return Err(Error::NoInputs { function: name });
-        }
         check_rooting(&name, &d)?;
         let now = self.shared.now();
         self.bind(&name, &d.canonical(), &d.hash(), &now)

@@ -245,12 +245,6 @@ pub enum Error {
         /// The clock's now.
         now: String,
     },
-    /// A formula with no inputs is refused at define time (it reads nothing, so it has no
-    /// lineage to sign). A stored function with no inputs is definable.
-    NoInputs {
-        /// The formula refused.
-        function: String,
-    },
     /// The definition failed (the formula's checks).
     Define(String),
     /// A bundle could not be read or written.
@@ -290,7 +284,6 @@ impl std::fmt::Display for Error {
                 f,
                 "binding start {start} of {name} is earlier than the mesh clock {now} (rule A)"
             ),
-            Error::NoInputs { function } => write!(f, "{function} is a formula with no inputs: refused"),
             Error::Define(d) => write!(f, "define: {d}"),
             Error::Bundle(d) => write!(f, "bundle: {d}"),
             Error::Rooting(d) => write!(f, "rooting: {d}"),

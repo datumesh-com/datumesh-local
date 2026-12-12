@@ -6,6 +6,13 @@ Units, integer, year and month (CONTRACT-units-year-integer.md; spec-0.7.3, D136
 Version 0.6.0. The dependencies are unreleased (core 0.4.0, formula, engine and store 0.8.0, http 0.7.0), so this does not
 build from crates.io until they are.
 
+- **A formula with no inputs is defined** (owner, 7 Dec). The spec has no rule against it: its receipt has empty `inputs`, its
+  licence is the mesh's own with reason `no_inputs`, and its trust is `primary` when the namespace's host signs it (5.5).
+  `Error::NoInputs` is removed (a public enum; 0.6.0 is unreleased).
+- **An alias that resolves to nothing is `E_FORMULA_ALIAS`.** `@local/g9` through the prefix entry `local/ -> local.invalid/`
+  to a name nothing binds is refused at define naming the alias, the entry and the expansion, not `E_FORMULA_UNRESOLVED`.
+  A full name with no binding stays `E_FORMULA_UNRESOLVED`.
+
 - **`datumesh units [query] [--json] [--path]`** prints the 727 units of spec-0.7.3 with their meanings, from the units.md
   built into the command. `--json` gives an array of `{"unit", "meaning", "group"}`; `--path` writes the units.md into the
   home and prints its path. No network.

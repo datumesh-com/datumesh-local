@@ -244,6 +244,22 @@ impl AliasMap {
     /// full names. A bare `@name`, a pin, a string literal and an alias with no entry are as they
     /// are (the formula's own alias check refuses one with no entry, `E_FORMULA_ALIAS`).
     pub fn expand_source(&self, source: &str) -> String {
+        self.expand_source_noting(source).0
+    }
+
+    /// The prefix entry that expands `alias` (with a `/`), as `(key, value)`, as [`Aliases::expand`] picks it.
+    fn prefix_entry(&self, alias: &str) -> Option<(String, String)> {
+        let map = self.entries();
+        map.iter()
+            .filter(|(k, _)| k.ends_with('/') && alias.starts_with(k.as_str()))
+            .max_by_key(|(k, _)| k.len())
+            .map(|(k, v)| (k.clone(), v.clone()))
+    }
+
+    /// [`Aliases::expand_source`], with each alias it expanded through a prefix entry noted as
+    /// `(alias as written with its `@`, entry key, entry value, full name)`.
+    pub(crate) fn expand_source_noting(&self, source: &str) -> (String, Vec<(String, String, String, String)>) {
+        let mut notes = Vec::new();
         let b = source.as_bytes();
         let mut out: Vec<u8> = Vec::with_capacity(b.len());
         let mut i = 0;
@@ -288,13 +304,16 @@ impl AliasMap {
             let alias = &source[i + 1..j];
             let full = if alias.contains('/') { self.expand(alias) } else { alias.to_string() };
             if alias.contains('/') && full != alias {
+                if let Some((k, v)) = self.prefix_entry(alias) {
+                    notes.push((format!("@{alias}"), k, v, full.clone()));
+                }
                 out.extend_from_slice(full.as_bytes());
             } else {
                 out.extend_from_slice(&b[i..j]);
             }
             i = j;
         }
-        String::from_utf8(out).unwrap_or_else(|_| source.to_string())
+        (String::from_utf8(out).unwrap_or_else(|_| source.to_string()), notes)
     }
 }
 
