@@ -2163,6 +2163,6 @@ mod memory_tests {
         assert_eq!(memory_refusal(1000, None), None);
         assert_eq!(memory_refusal(1000, Some(1000 * BYTES_A_ROW)), None);
         let t = memory_refusal(450_000, Some(2_400_000_000)).expect("refused");
-        assert_eq!(t, "import-table: 450000 rows need about 3.7 GB of memory, 2.4 GB is free; split the table");
+        assert_eq!(t, "import-table: 450000 rows need about 3.7 GB of memory, 2.4 GB is free; split the table, or load it in chunks with --allow-chunks");
     }
 }
