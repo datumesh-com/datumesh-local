@@ -690,9 +690,11 @@ fn p6_7_a_bad_origin_is_refused_with_a_code_and_nothing_changes() {
 #[test]
 fn p6_7_a_failed_https_read_names_the_peers_command() {
     let dir = TempDir::new("p6-7-hint");
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
+    // Bound and never listening, held to the end of the test: a connection is refused, and no other test can take
+    // the port meanwhile.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
     // https to the host is refused (a peers origin over https on a closed loopback port), as in files_trial2.
     let home = reader_home(dir.path(), "reader", &format!("https://127.0.0.1:{port}"));
     let (code, out, err) = dm(&home, &["get", &the_call()]);

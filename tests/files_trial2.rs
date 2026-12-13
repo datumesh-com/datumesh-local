@@ -197,12 +197,13 @@ fn home_with(dir: &Path, name: &str, host: &str, peers: &str) -> PathBuf {
     home
 }
 
-/// A loopback port nothing listens on.
-fn closed_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    port
+/// A loopback port nothing listens on, and the socket that holds it: bound and never listening, so a connection
+/// is refused and no other test can take the port while the caller keeps the socket.
+fn closed_port() -> (u16, tokio::net::TcpSocket) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (port, socket)
 }
 
 fn assert_names_the_plain_http_way(home: &Path, line: &str) {
@@ -216,7 +217,8 @@ fn assert_names_the_plain_http_way(home: &Path, line: &str) {
 fn https_refused_names_the_peers_entry_for_plain_http() {
     let dir = TempDir::new("trial2-https-refused");
     // As the trial: https to the host is refused (here a peers origin over https on a closed loopback port).
-    let peers = format!(r#"{{"{FILES_HOST}": "https://127.0.0.1:{}"}}"#, closed_port());
+    let (port, _held) = closed_port();
+    let peers = format!(r#"{{"{FILES_HOST}": "https://127.0.0.1:{port}"}}"#);
     let home = home_with(dir.path(), "reader", FILES_HOST, &peers);
     let (code, out, err) = dm(&home, &["get", &rate_call("EUR", "USD", &day(1))]);
     assert_eq!(code, 3, "no answer\nstdout: {out}\nstderr: {err}");
