@@ -32,6 +32,10 @@ const MAX_NAMED: usize = 5;
 const STAMP: &str = "\u{0}datumesh-now\u{0}";
 const STAMP_JCS: &[u8] = br"\u0000datumesh-now\u0000";
 
+/// What a row needs in memory while `--publish` or `--to-folder` publishes the whole lines file in one call: measured
+/// about 7.7 KB (2.3 GiB at 300,000 rows), 8 KiB with a margin.
+const BYTES_A_ROW: u64 = 8 * 1024;
+
 /// The usage text of `import-table --help` (stdout, exit 0): every flag of T1, T2b and T2c.
 pub(crate) const IMPORT_USAGE: &str =
     "usage: datumesh import-table <source> [--query <SELECT>] [--password-file <file>]
@@ -1699,7 +1703,6 @@ fn keep(
     }
 
     // `--out` with no bound and no asof leaves the start to the publish: the function line has no bound.
-    // `--out` with no bound and no asof leaves the start to the publish: the function line has no bound.
     if matches!(target, Target::Publish | Target::Folder(_)) {
         // The lines that go to the one call: the accepted rows, less those the mesh already holds (not written).
         let rows = counts.accepted.saturating_sub(counts.unchanged);
@@ -1889,11 +1892,83 @@ fn source_refused(e: SourceError) -> ImportError {
     }
 }
 
+/// The refusal text when `rows` need more than `free` bytes (None: fits, or the free memory is unknown).
+fn memory_refusal(rows: u64, free: Option<u64>) -> Option<String> {
+    let free = free?;
+    let need = rows.saturating_mul(BYTES_A_ROW);
+    (need > free).then(|| {
+        format!(
+            "import-table: {rows} rows need about {:.1} GB of memory, {:.1} GB is free; split the table",
+            need as f64 / 1e9,
+            free as f64 / 1e9
+        )
+    })
+}
+
+/// A file's first number (None when the file is missing, unreadable or says `max`).
+#[cfg(target_os = "linux")]
+fn first_number(path: &str) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.split_whitespace().next()?.parse().ok()
+}
+
+/// The value of `key` in a `memory.stat` text.
+#[cfg(target_os = "linux")]
+fn stat_value(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')?.trim().parse().ok())
+}
+
+/// Bytes free to this process: the container's memory limit less its use (cgroup v2, else v1; the use leaves out
+/// `inactive_file`, page cache the kernel takes back before it kills anything), else `MemAvailable`. None where it
+/// cannot be read, and on other systems than Linux: the check is skipped.
+#[cfg(target_os = "linux")]
+fn free_memory() -> Option<u64> {
+    let stat = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    if let (Some(max), Some(cur)) =
+        (first_number("/sys/fs/cgroup/memory.max"), first_number("/sys/fs/cgroup/memory.current"))
+    {
+        let cache = stat_value(&stat("/sys/fs/cgroup/memory.stat"), "inactive_file").unwrap_or(0);
+        return Some(max.saturating_sub(cur.saturating_sub(cache)));
+    }
+    if let (Some(limit), Some(used)) = (
+        first_number("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+        first_number("/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+    ) {
+        // v1 reports "no limit" as about 2^63: none.
+        if limit < (1u64 << 60) {
+            let cache = stat_value(&stat("/sys/fs/cgroup/memory/memory.stat"), "total_inactive_file").unwrap_or(0);
+            return Some(limit.saturating_sub(used.saturating_sub(cache)));
+        }
+    }
+    let kb = std::fs::read_to_string("/proc/meminfo")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())?;
+    Some(kb * 1024)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn free_memory() -> Option<u64> {
+    None
+}
+
 /// Removes what a run wrote that is not its output: a refused run writes nothing.
 fn cleanup(body: &Path, lines: &Path, target: &Target) {
     let _ = std::fs::remove_file(body);
     let _ = std::fs::remove_file(lines);
     if let Target::Out(o) = target {
         let _ = std::fs::remove_file(format!("{}.partial", o.display()));
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_only_above_what_is_free() {
+        assert_eq!(memory_refusal(1000, None), None);
+        assert_eq!(memory_refusal(1000, Some(1000 * BYTES_A_ROW)), None);
+        let t = memory_refusal(450_000, Some(2_400_000_000)).expect("refused");
+        assert_eq!(t, "import-table: 450000 rows need about 3.7 GB of memory, 2.4 GB is free; split the table");
     }
 }
