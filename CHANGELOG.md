@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (branch python-p1)
+
+Python functions, stage P1, stop 2 (DRAFT-spec-python-p1.md section 17; CONTRACT-python-functions.md 1-3; ADDENDUM-python-files-and-route2.md 1). Tests first: `tests/python_p1.rs`, `tests/python_p1_nofeature.rs`. Needs datumesh-core with `code.runtime` and the Python faults (branch python-p1 of datumesh-core, unreleased); every name here is provisional until the owner approves it.
+
+- **The cargo feature `python`** (off by default; implies `resolver`): a function whose descriptor is `lang: python` is evaluated by the sandbox component (sha256 b44568db...31a9) on wasmtime 50.0.1 with the fixed clocks (every wall clock reads the asof, asked of the engine only when the guest reads it), a fixed random stream, no preopens, a 768 MB memory limit and fuel. The component is taken only from `<data dir>/components/<sha256>.wasm`, checked by its hash; nothing is fetched. A missing file or one that does not hash to its name is an `error` naming the checksum and the path. A build without the feature answers `E_EVAL_UNAVAILABLE` for such a function, and `define --python` says the build has no Python runtime.
+- **Column mode.** One evaluation of the body computes the whole table as of the asof, and `get` of any output cell stores every row (the runtime answers each cell from the table and replays the reads, so every row's receipt lists the lineage). A fresh instance for each evaluation. A changed input makes the whole table stale. The gate binds `read`, `slice`, `blob` and `asof` to the store at the evaluation's asof; the lineage is the receipt hashes of the cells and blobs read and one `slice:<id>:<members hash>` entry for each slice.
+- **Faults** (`E_PY_INPUT_UNDECLARED`, `E_PY_RAISED`, `E_PY_VALUE`, `E_PY_OUTPUT`: `not_covered`) are kept in `<data dir>/python-faults/` with the reads they rest on, and answered again, with no component and no run, while those reads give what they gave. **Failures** (`E_PY_TRAP`, `E_PY_BUDGET`: `error`, `E_EVAL_UNAVAILABLE`, the code in the detail) are kept nowhere. The table is checked against the signature host-side: a missing column or key, a row that does not fit, a repeated row are `E_PY_OUTPUT`.
+- **`Config::python_fuel`** (config member `python_fuel`, a whole number): the Python fuel of one evaluation in WebAssembly instructions (default 20,000,000,000). It is kept apart from the engine's request fuel in this stage.
+- **`datumesh define <name> --python <file.py> --signature <json> --input <name>...`**: stores a descriptor with the source as the body and the component's checksum as `code.runtime`; every `--input` must be a bound function.
+- **`datumesh import-file <path> --function <name> [--key k=v]... --media <type> (--own | --relayed-from <name> <url>) [--licence <id>] [--summary <text>]`**: the bytes in the store by hash and one signed stored cell whose value is `<sha256>:<length>:<media>`.
+- **`datumesh_local::cli::run_with_clock`**: `cli::run` with a clock for every "now" of the command.
+
 ## 0.6.1 (2026-12-13)
 
 Patch: a faster `import-table --publish` (piece 3, CONTRACT-piece3-final.md), one name rule for `import-table` (fault 1), the two-step route (fault 2), and a refusal of tables that will not fit in memory. Tests first: `tests/piece3_fast_import.rs`, `tests/import_table_061_routes.rs`, `tests/import_table_061_memory.rs`. Requires datumesh-store 0.8.1 (one transaction a `put_cells` call), from crates.io.

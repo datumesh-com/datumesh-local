@@ -11,7 +11,7 @@ documentation = "https://docs.rs/datumesh-local"
 readme = "README.md"
 keywords = ["datumesh", "receipt", "provenance", "cache", "resolver"]
 categories = ["command-line-utilities", "database"]
-include = ["/src/**/*.rs", "/defaults/*", "/docs/formula.md", "/Cargo.toml", "/LICENSE", "/README.md"]
+include = ["/src/**/*.rs", "/wit/python/*.wit", "/defaults/*", "/docs/formula.md", "/Cargo.toml", "/LICENSE", "/README.md"]
 
 [lib]
 name = "datumesh_local"
@@ -39,6 +39,9 @@ resolver = [
 # wasm32 bindings: the core's verification and call parsing (not the engine). Build with
 # `--no-default-features --features wasm --target wasm32-unknown-unknown`.
 wasm = ["dep:wasm-bindgen"]
+# Python functions (stage P1, DRAFT-spec-python-p1.md section 17): `lang: python` functions evaluated by the sandbox
+# component (WebAssembly, wasmtime), taken only from `<home>/components/<sha256>.wasm`. Implies `resolver`; off by default.
+python = ["resolver", "dep:wasmtime", "dep:wasmtime-wasi"]
 
 [dependencies]
 datumesh-core = "0.4.0"
@@ -58,6 +61,9 @@ rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 # NFC of a verify's quoted text and of the blob's text (CONTRACT-build2-part2-read R4); already in the lock through idna.
 unicode-normalization = { version = "0.1", optional = true }
 wasm-bindgen = { version = "0.2.129", optional = true }
+# The Python runtime's host (feature `python`): the versions the component was measured with (determinism: one pair).
+wasmtime = { version = "=50.0.1", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation"], optional = true }
+wasmtime-wasi = { version = "=50.0.1", optional = true }
 # Plain HTTP for a whatif to a mesh's endpoint and a publish to a public mesh (the http client has
 # only GET and its own POSTs): ureq as datumesh-http 0.4.0 uses it, with rustls.
 ureq = { version = "3.4.2", default-features = false, features = ["rustls"], optional = true }

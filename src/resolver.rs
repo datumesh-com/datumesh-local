@@ -571,6 +571,28 @@ impl Resolver {
     }
 
     /// The resolver's clock now (a canonical instant).
+    /// For a Python function, the line `describe` adds after its answer: the code member of its descriptor (language,
+    /// runtime checksum, source), as stored.
+    pub(crate) fn python_code_of(&self, id: &str) -> Option<String> {
+        let name = self.expand_name(id);
+        let hash = self.shared.store.resolve_name(&name, END).ok().flatten()?;
+        let d = FunctionDescriptor::from_json(&self.shared.store.descriptor(&hash)?).ok()?;
+        if d.lang != "python" {
+            return None;
+        }
+        let code = Value::Object(vec![
+            ("body".into(), Value::String(d.body)),
+            ("lang".into(), Value::String(d.lang)),
+            ("runtime".into(), Value::String(d.runtime.unwrap_or_default())),
+        ]);
+        Some(String::from_utf8_lossy(&Value::Object(vec![("code".into(), code)]).to_jcs()).into_owned())
+    }
+
+    /// A name as the store has it: aliases and `local/` expanded.
+    pub(crate) fn expand_name(&self, name: &str) -> String {
+        self.aliases_at(None).expand(name.strip_prefix('@').unwrap_or(name))
+    }
+
     pub(crate) fn clock_now(&self) -> String {
         self.shared.now()
     }
@@ -1139,16 +1161,37 @@ impl Resolver {
             }
         }
         let source = if fetched.get() || !ctx.added.is_empty() { Source::Fetched } else { Source::Local };
-        let reply = self.mesh_reply(reply, source);
+        let mut reply = self.mesh_reply(reply, source);
         if let Some(r) = reply.receipt() {
             if r.signer_host() == s.config.host && !r.inputs().is_empty() {
                 s.index.answered(r.hash(), &r.cell().id(), &s.now())?;
             }
         }
+        // A Python function (stage P1): the fault's or the failure's detail, and every other row of the table the
+        // evaluation just computed (column mode: one evaluation stores them all).
+        if let Some(d) = ctx.py_detail {
+            reply.detail = Some(d);
+        }
+        if !ctx.py_rows.is_empty() {
+            self.store_python_rows(&mesh, &target, &ctx.py_rows);
+        }
         Ok(reply)
     }
 
     /// Forwards a request the gate refused to the configured mesh; its answer is kept.
+    /// Column mode: the evaluation of a Python function computed every row of its table; each other row is answered now,
+    /// at the same asof, from that table (the runtime replays its reads), so the whole table is stored by the one
+    /// evaluation. A row that cannot be stored is not an error here: the row asked for is already answered.
+    fn store_python_rows(&self, mesh: &Mesh, target: &datumesh_http::call::Target, rows: &[datumesh_core::Args]) {
+        let (ns, fn_name) = (&target.cell.ns, &target.cell.fn_name);
+        for args in rows.iter().filter(|a| **a != target.cell.args) {
+            let rest = call_form_of(ns, fn_name, args, None, target.asof());
+            let _ = fetch::with_eval_at(target.asof().map(str::to_string), || {
+                self.shared.evaluating(|| mesh.cell(&rest, None))
+            });
+        }
+    }
+
     fn forward(&self, target: &datumesh_http::call::Target, why: String) -> Result<Reply, Error> {
         let s = &self.shared;
         let Some(mesh) = s.config.forward_mesh.clone() else {
@@ -1296,6 +1339,45 @@ impl Resolver {
             .map_err(|e| Error::Define(e.to_string()))?;
         let now = self.shared.now();
         self.bind(&name, &d.canonical(), &d.hash(), &now)
+    }
+
+    /// Defines a Python function `name`: the descriptor `{code: {body: <source>, lang: python, runtime: <the one
+    /// component this build knows>}, inputs, signature}`, bound from now. Every input must be a bound function. The
+    /// component is not needed to define.
+    #[cfg(feature = "python")]
+    pub(crate) fn define_python(
+        &self,
+        name: &str,
+        source: &str,
+        signature: &Value,
+        inputs: &[String],
+    ) -> Result<Defined, Error> {
+        let aliases = self.aliases_at(None);
+        let mut full: Vec<String> = Vec::new();
+        for i in inputs {
+            let n = aliases.expand(i.strip_prefix('@').unwrap_or(i));
+            if self.shared.store.resolve_name(&n, END).map_err(|e| Error::Store(e.to_string()))?.is_none() {
+                return Err(Error::Define(format!(
+                    "--input {i}: {n} is not a bound function; define or import it first"
+                )));
+            }
+            full.push(n);
+        }
+        full.sort();
+        full.dedup();
+        let descriptor = Value::Object(vec![
+            (
+                "code".into(),
+                Value::Object(vec![
+                    ("body".into(), Value::String(source.to_string())),
+                    ("lang".into(), Value::String("python".into())),
+                    ("runtime".into(), Value::String(crate::python::runtime_ref())),
+                ]),
+            ),
+            ("inputs".into(), Value::Array(full.into_iter().map(Value::String).collect())),
+            ("signature".into(), signature.clone()),
+        ]);
+        self.define(name, &descriptor.to_jcs())
     }
 
     /// Defines a function from a descriptor (JSON) as `name`, bound from now: the rooting
@@ -2300,10 +2382,15 @@ pub(crate) fn build_mesh(shared: &Arc<Shared>, aliases: &AliasMap, base_url: Opt
     let formula: Arc<dyn datumesh_engine::Runtime> =
         Arc::new(datumesh_formula::runtime::FormulaRuntime::new(shared.store.clone()));
     let rt = Arc::new(Gated::new(formula, shared.clone()));
-    Mesh::builder(c, shared.store.clone())
-        .without_formula()
-        .clock(shared.clock.clone())
-        .runtime(rt)
+    let builder = Mesh::builder(c, shared.store.clone()).without_formula().clock(shared.clock.clone()).runtime(rt);
+    // Python functions (stage P1): behind the cargo feature, with the same reads in front of them.
+    #[cfg(feature = "python")]
+    let builder = {
+        let python: Arc<dyn datumesh_engine::Runtime> =
+            Arc::new(crate::python::runtime::PythonRuntime::new(&shared.config));
+        builder.runtime(Arc::new(Gated::new(python, shared.clone())))
+    };
+    builder
         .signing_key(shared.key().signing_key().clone())
         .licence(shared.config.licence.clone())
         .build()

@@ -105,6 +105,8 @@ mod files_read;
 pub mod gate;
 
 #[cfg(feature = "resolver")]
+mod import_file;
+#[cfg(feature = "resolver")]
 pub mod index;
 #[cfg(feature = "resolver")]
 mod interval;
@@ -118,6 +120,8 @@ pub mod mcp;
 mod net;
 #[cfg(feature = "resolver")]
 mod public;
+#[cfg(feature = "resolver")]
+pub(crate) mod python;
 #[cfg(feature = "resolver")]
 mod resolver;
 #[cfg(feature = "resolver")]
