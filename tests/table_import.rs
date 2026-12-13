@@ -409,19 +409,19 @@ fn a_bound_after_the_cells_asof_is_refused() {
     assert_nothing_written(&file);
 }
 
+/// Changed for fault 2 of 0.6.0 (to/build 2026-12-13-04, section 3; CONTRACT-piece3-final.md): times left to the run
+/// are left to the publish. The file has no `bound`, no `tx` and no `asof`, so `datumesh publish <file>` starts the
+/// binding at its own clock (rule A) and tx = asof = that start (the page's rule, at the publish). Was: the file
+/// carried the instant it was written, which `publish` then refused as earlier than its clock.
 #[test]
-fn times_left_to_the_run_are_one_instant_of_the_run() {
+fn times_left_to_the_run_are_left_to_the_publish() {
     let dir = TempDir::new("ti-times-now");
-    let before = now_instant();
     let (code, out, err, file) = import_csv(dir.path(), &trial_flags_now(CO2));
-    let after = now_instant();
     assert_ok(code, &out, &err);
     let lines = read_lines(&file);
-    let bound = str_of(function_lines(&lines)[0], "bound");
-    assert!(is_instant(&bound) && before <= bound && bound <= after, "bound is the run's instant: {bound}");
+    assert!(function_lines(&lines)[0].get("bound").is_none(), "no bound: the publish starts the binding");
     for c in cells(&lines) {
-        assert_eq!(str_of(c, "tx"), bound, "tx = bound = the run's one instant");
-        assert_eq!(str_of(c, "asof"), bound, "asof = tx (the page's rule)");
+        assert!(c.get("tx").is_none() && c.get("asof").is_none(), "no tx, no asof: the publish's clock gives them");
         assert_eq!(str_of(c.get("source").unwrap(), "retrieved"), T0, "retrieved as given");
     }
 }

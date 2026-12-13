@@ -173,8 +173,9 @@ fn r1_now_takes_the_clock_within_the_run() {
         let r = str_of(c.get("source").unwrap_or_else(|| panic!("a source member: {}", jcs(c))), "retrieved");
         assert!(is_instant(&r), "an instant: {r}");
         assert!(before <= r && r <= after, "the clock of the run: {before} <= {r} <= {after}");
-        let tx = str_of(c, "tx");
-        assert!(r <= tx, "retrieved no later than the receipt's tx (SPEC 8.2): {r} > {tx}");
+        // Changed for fault 2 of 0.6.0 (to/build 2026-12-13-04, section 3): the --out file leaves tx to the publish,
+        // whose clock is later (retrieved <= tx at the publish: import_table_061_routes.rs). Was: r <= the file's tx.
+        assert!(c.get("tx").is_none(), "tx is left to the publish: {}", jcs(c));
     }
 }
 

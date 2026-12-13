@@ -5,7 +5,8 @@
 //!   flag, a relayed import is refused `E_RETRIEVED_MISSING` (nothing written, no key made); with one, the cells'
 //!   `source.retrieved` is that value in the canonical instant form (3.3).
 //! * `--retrieved now` with times left to the run (no `--asof`) is the run's one instant: every cell's
-//!   `source.retrieved` is exactly its `tx` (the same string), and never later than the receipt's `issued`.
+//!   `source.retrieved` is exactly its `tx` (the same string), and never later than the receipt's `issued`. In an
+//!   `--out` file (fault 2 of 0.6.0) tx is left to the publish: retrieved is the run's instant, and no later than tx.
 //! * A bare date in a mapping's `retrieved` behaves as the flag's: midnight UTC in the canonical form, with a note.
 
 #![cfg(unix)]
@@ -162,16 +163,18 @@ fn pb_c_retrieved_now_without_asof_is_exactly_the_cells_tx() {
     let dir = TempDir::new("p5b-c-out");
     let (code, out, err, file) = import_out(dir.path(), &now_flags());
     assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    // Changed for fault 2 of 0.6.0 (to/build 2026-12-13-04, section 3): the --out file leaves tx and asof to the
+    // publish, so retrieved is the run's one instant and tx is the publish's (retrieved <= tx, SPEC 8.2; tested in
+    // import_table_061_routes.rs). Was: tx in the file, equal to retrieved. The one-run routes below keep retrieved = tx.
     let lines = read_lines(&file);
     let cs = cells(&lines);
     assert_eq!(cs.len(), ROWS.len(), "every row written");
-    let tx0 = str_of(cs[0], "tx");
-    assert!(is_instant(&tx0), "{tx0}");
+    let r0 = str_of(cs[0].get("source").unwrap(), "retrieved");
+    assert!(is_instant(&r0), "{r0}");
     for c in &cs {
-        let tx = str_of(c, "tx");
-        assert_eq!(tx, tx0, "one instant of the run");
+        assert!(c.get("tx").is_none() && c.get("asof").is_none(), "times left to the publish");
         let r = str_of(c.get("source").unwrap(), "retrieved");
-        assert_eq!(r, tx, "retrieved now = the cell's tx, the same string");
+        assert_eq!(r, r0, "retrieved now = the run's one instant, the same string in every cell");
     }
 
     // The signed receipts: retrieved = tx, and never later than issued.
