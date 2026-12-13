@@ -45,7 +45,7 @@ pub(crate) const IMPORT_USAGE: &str =
                       [--attribution <text>] [--description <text>] [--label <text>]
                       [--asof <column|instant>] [--bound <instant>]
                       [--out <file.jsonl> | --publish | --to-folder <dir> [--signing-key <file>]]
-                      [--where <filter>] [--limit <n>] [--skip-bad] [--dry-run]
+                      [--where <filter>] [--limit <n>] [--skip-bad] [--allow-chunks] [--dry-run]
   <source>: a .csv, .tsv or .jsonl file; sqlite:<path> or postgres://... with --query (a read-only SELECT).
   --key <arg>=<column>: with no :<type> the type is inferred (month, date, year, integer, else string) and said on stderr.
   --own: the data is the publisher's own. --relayed-from <name> <url>: it was taken from another body (its DNS name
@@ -56,6 +56,7 @@ pub(crate) const IMPORT_USAGE: &str =
   a date (2025-03-14, written as midnight UTC) or now (the time of this run). It is written on every cell's source.
   --attribution <text>: the credit the licence asks for; the summary becomes \"<summary> Attribution: <text>\" (or
   \"Attribution: <text>\" when there is no --summary).
+  --allow-chunks  Publish the table 1,000 rows at a time, so memory stays small. If the load fails part way, the rows already published stay; run the same command again to finish.
   --out writes publish lines; --publish writes to the local mesh; --to-folder writes a folder for the host of the function's namespace.
 ";
 
@@ -123,6 +124,7 @@ pub(crate) struct Args {
     where_: Option<String>,
     limit: Option<u64>,
     skip_bad: bool,
+    allow_chunks: bool,
     dry_run: bool,
 }
 
@@ -180,6 +182,10 @@ pub(crate) fn parse_args(rest: &[String]) -> Res<Args> {
             }
             "--skip-bad" => {
                 a.skip_bad = true;
+                i += 1;
+            }
+            "--allow-chunks" => {
+                a.allow_chunks = true;
                 i += 1;
             }
             "--dry-run" => {
@@ -244,6 +250,9 @@ pub(crate) fn parse_args(rest: &[String]) -> Res<Args> {
     }
     if a.signing_key.is_some() && a.to_folder.is_none() {
         return usage("--signing-key goes with --to-folder");
+    }
+    if a.allow_chunks && !(a.publish || a.to_folder.is_some()) {
+        return usage("--allow-chunks goes with --publish or --to-folder");
     }
     Ok(a)
 }
@@ -1703,12 +1712,12 @@ fn keep(
     }
 
     // A table that will not fit in memory while it is published is refused, not killed (local 0.6.1).
-    if matches!(target, Target::Publish | Target::Folder(_)) {
+    if matches!(target, Target::Publish | Target::Folder(_)) && !a.allow_chunks {
         // The lines that go to the one call: the accepted rows, less those the mesh already holds (not written).
         let rows = counts.accepted.saturating_sub(counts.unchanged);
         if let Some(text) = memory_refusal(rows, free_memory()) {
             cleanup(&body_path, &lines_path, &target);
-            return refused(text);
+            return Err(ImportError::Refused(text));
         }
     }
     // `--out` with no bound and no asof leaves the start to the publish: the function line has no bound.
@@ -1777,6 +1786,34 @@ fn keep(
             writeln!(out, "{}", jcs(&obj(report_refs(&report)))).map_err(io_refused)?;
             Ok(0)
         }
+        Target::Publish | Target::Folder(_) if a.allow_chunks => {
+            drop(body);
+            let rows = counts.accepted.saturating_sub(counts.unchanged);
+            let mut sent = Chunked { rows, written: 0, unchanged: 0 };
+            let done = publish_chunks(
+                config,
+                a,
+                plan,
+                &target,
+                resolver.as_ref(),
+                &header,
+                &body_path,
+                &lines_path,
+                &now_final,
+                err,
+                &mut sent,
+            );
+            cleanup(&body_path, &lines_path, &target);
+            done?;
+            report.push(("written".into(), s(sent.written.to_string())));
+            report.push(("unchanged".into(), s((counts.unchanged + sent.unchanged).to_string())));
+            match &target {
+                Target::Folder(folder) => report.push(("folder".into(), s(folder.display().to_string()))),
+                _ => report.push(("published".into(), s("local"))),
+            }
+            writeln!(out, "{}", jcs(&obj(report_refs(&report)))).map_err(io_refused)?;
+            Ok(0)
+        }
         Target::Publish => {
             drop(body);
             let resolver = resolver.expect("a resolver for --publish");
@@ -1830,6 +1867,154 @@ fn keep(
             writeln!(out, "{}", jcs(&obj(report_refs(&report)))).map_err(io_refused)?;
             Ok(0)
         }
+    }
+}
+
+/// The rows of a chunk (`--allow-chunks`).
+const CHUNK_ROWS: usize = 1_000;
+
+/// What a chunked load has published so far.
+struct Chunked {
+    /// The rows to publish in all (for the failure text).
+    rows: u64,
+    written: u64,
+    unchanged: u64,
+}
+
+/// A test switch, not a user option: `DATUMESH_TEST_FAIL_CHUNK=<n>` makes the n-th chunk (1-based) of a chunked load
+/// fail before it is published.
+fn test_fail_chunk() -> Option<usize> {
+    std::env::var("DATUMESH_TEST_FAIL_CHUNK").ok()?.trim().parse().ok()
+}
+
+/// Publishes the body file `CHUNK_ROWS` lines at a time (`--allow-chunks`): the function line (and the catalogue line)
+/// with the first chunk only. A failure part way leaves the chunks before it published; the rerun finishes the load,
+/// the rows already written being left out as unchanged.
+#[allow(clippy::too_many_arguments)]
+fn publish_chunks(
+    config: &Config,
+    a: &Args,
+    plan: &Plan,
+    target: &Target,
+    resolver: Option<&Resolver>,
+    header: &dyn Fn(bool) -> Vec<Value>,
+    body_path: &Path,
+    lines_path: &Path,
+    now: &str,
+    err: &mut dyn Write,
+    sent: &mut Chunked,
+) -> Res<()> {
+    // The function line only when `--publish`'s name is not bound to this signature already (T9.8).
+    let include_function = match (target, resolver) {
+        (Target::Publish, Some(r)) => {
+            let ours = plan.signature();
+            match r.bound_signature(&plan.function) {
+                None => true,
+                Some(theirs) if jcs(&theirs) == jcs(&ours) => false,
+                Some(theirs) => {
+                    return refused(format!(
+                        "{} is bound to another signature: the flags and the mapping give {}, the bound one is {}; a name is never rebound unasked",
+                        plan.function,
+                        jcs(&ours),
+                        jcs(&theirs)
+                    ));
+                }
+            }
+        }
+        _ => true,
+    };
+    let fail_at = test_fail_chunk();
+    let mut notes: Vec<u8> = Vec::new();
+    let mut first_notes: Vec<u8> = Vec::new();
+    let mut last_notes: Vec<u8> = Vec::new();
+    let mut src = std::io::BufReader::new(File::open(body_path).map_err(io_refused)?);
+    let mut done_rows = 0u64;
+    let mut chunk = 0usize;
+    loop {
+        chunk += 1;
+        let mut text: Vec<u8> = Vec::new();
+        let mut n = 0usize;
+        let mut line = Vec::new();
+        while n < CHUNK_ROWS {
+            line.clear();
+            if src.read_until(b'\n', &mut line).map_err(io_refused)? == 0 {
+                break;
+            }
+            text.extend_from_slice(&line);
+            n += 1;
+        }
+        if n == 0 && chunk > 1 {
+            break;
+        }
+        let stopped = |cause: String| {
+            ImportError::Refused(format!(
+                "import-table: stopped after {done_rows} of {} rows were published (chunks of 1,000); run the same command again to publish the rest. {cause}",
+                sent.rows
+            ))
+        };
+        if fail_at == Some(chunk) {
+            return Err(stopped("injected fault (DATUMESH_TEST_FAIL_CHUNK)".into()));
+        }
+        let mut file = BufWriter::new(File::create(lines_path).map_err(io_refused)?);
+        if chunk == 1 {
+            for v in header(include_function) {
+                let mut l = v.to_jcs();
+                l.push(b'\n');
+                write_finalized(&mut file, &l, now)?;
+            }
+        }
+        write_finalized(&mut file, &text, now)?;
+        file.flush().map_err(io_refused)?;
+        drop(file);
+        match target {
+            Target::Folder(folder) => {
+                let host = plan.function.split('/').next().unwrap_or_default().to_string();
+                let key = a.signing_key.as_ref().map(PathBuf::from);
+                let r = crate::files::publish_to_folder(
+                    config,
+                    folder,
+                    &host,
+                    key.as_deref(),
+                    std::slice::from_ref(&lines_path.to_path_buf()),
+                    true,
+                    true,
+                    &mut notes,
+                )
+                .map_err(|e| stopped_or_plain(chunk, done_rows, sent.rows, e.to_string()))?;
+                // The publisher's notes (a unit's description, the folder's check) are said for the first chunk and
+                // the last one, and not at all when the load stops.
+                if chunk == 1 {
+                    first_notes = std::mem::take(&mut notes);
+                } else {
+                    last_notes = std::mem::take(&mut notes);
+                }
+                sent.written += field_count(&r, "versions");
+                sent.unchanged += field_count(&r, "unchanged");
+            }
+            _ => {
+                let r = resolver.expect("a resolver for --publish");
+                let p = r
+                    .publish_cells(lines_path)
+                    .map_err(|e| stopped_or_plain(chunk, done_rows, sent.rows, e.to_string()))?;
+                sent.written += p.counts.versions as u64;
+            }
+        }
+        done_rows += n as u64;
+        if n < CHUNK_ROWS {
+            break;
+        }
+    }
+    err.write_all(&first_notes).and_then(|()| err.write_all(&last_notes)).map_err(io_refused)
+}
+
+/// A failure of the first chunk has published nothing: the plain refusal; later, the "stopped after" text.
+fn stopped_or_plain(chunk: usize, done: u64, of: u64, cause: String) -> ImportError {
+    if chunk == 1 {
+        ImportError::Refused(format!("import-table: {cause}"))
+    } else {
+        ImportError::Refused(format!(
+            "import-table: stopped after {done} of {of} rows were published (chunks of 1,000); run the same command again to publish the rest. {cause}"
+        ))
     }
 }
 
@@ -1899,7 +2084,7 @@ fn memory_refusal(rows: u64, free: Option<u64>) -> Option<String> {
     let need = rows.saturating_mul(BYTES_A_ROW);
     (need > free).then(|| {
         format!(
-            "import-table: {rows} rows need about {:.1} GB of memory, {:.1} GB is free; split the table",
+            "import-table: {rows} rows need about {:.1} GB of memory, {:.1} GB is free; split the table, or load it in chunks with --allow-chunks",
             need as f64 / 1e9,
             free as f64 / 1e9
         )
@@ -1921,8 +2106,16 @@ fn stat_value(text: &str, key: &str) -> Option<u64> {
 /// Bytes free to this process: the container's memory limit less its use (cgroup v2, else v1; the use leaves out
 /// `inactive_file`, page cache the kernel takes back before it kills anything), else `MemAvailable`. None where it
 /// cannot be read, and on other systems than Linux: the check is skipped.
-#[cfg(target_os = "linux")]
 fn free_memory() -> Option<u64> {
+    // A test switch, not a user option: the free memory the refusal sees.
+    if let Some(n) = std::env::var("DATUMESH_TEST_FREE_MEMORY").ok().and_then(|v| v.trim().parse().ok()) {
+        return Some(n);
+    }
+    system_free_memory()
+}
+
+#[cfg(target_os = "linux")]
+fn system_free_memory() -> Option<u64> {
     let stat = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     if let (Some(max), Some(cur)) =
         (first_number("/sys/fs/cgroup/memory.max"), first_number("/sys/fs/cgroup/memory.current"))
@@ -1948,7 +2141,7 @@ fn free_memory() -> Option<u64> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn free_memory() -> Option<u64> {
+fn system_free_memory() -> Option<u64> {
     None
 }
 

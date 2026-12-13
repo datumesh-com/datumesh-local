@@ -1780,6 +1780,10 @@ impl Resolver {
         let mesh = self.mesh();
         let open: Vec<String> =
             t.reference.args.iter().filter(|(_, a)| matches!(a, Arg::Slice)).map(|(k, _)| k.clone()).collect();
+        // A host of plain files has no mesh document and no `slice` endpoint: its members file is read, as `get` does.
+        if let Some(files) = s.files_host(host).map_err(|f| client_error(&crate::files_read::client_err(f)))? {
+            return self.pull_files_slice(host, slice_rest, t, &files, blobs, out);
+        }
         let doc = s.patient(host, || s.client.resolve(host)).map_err(|e| client_error(&e))?;
         let first = doc.url("slice", &[("cell", slice_rest)]).ok_or_else(|| Error::Client {
             code: "E_MESH_DOC".into(),
@@ -1846,6 +1850,72 @@ impl Resolver {
             }
         }
         out.members = seen;
+        Ok(())
+    }
+
+    /// A slice of a files host: its members file is read for the members that take the pattern, then each one's
+    /// versions and receipts are fetched (checked against the host's keys) and held.
+    fn pull_files_slice(
+        &self,
+        host: &str,
+        slice_rest: &str,
+        t: &datumesh_http::call::Target,
+        files: &crate::files_read::FilesHost,
+        blobs: bool,
+        out: &mut Prefetched,
+    ) -> Result<(), Error> {
+        let s = &self.shared;
+        let mesh = self.mesh();
+        let name = format!("{}/{}", t.reference.ns, t.reference.fn_name);
+        let fn_hash = s
+            .store
+            .resolve_binding(&name, "9999-12-31T23:59:59.999999Z")
+            .map_err(|e| Error::Request(format!("{name}: {e}")))?
+            .map(|b| b.fn_hash)
+            .ok_or_else(|| Error::Client { code: "E_NAME_UNBOUND".into(), detail: name.clone() })?;
+        let pattern: datumesh_engine::SlicePattern = t
+            .reference
+            .args
+            .iter()
+            .map(|(k, a)| {
+                (
+                    k.clone(),
+                    if let Arg::Value(v) = a {
+                        datumesh_engine::Pattern::Value(v.clone())
+                    } else {
+                        datumesh_engine::Pattern::Open
+                    },
+                )
+            })
+            .collect();
+        let keep = |args: &datumesh_core::json::Value| -> bool {
+            let cell = datumesh_core::json::Value::Object(vec![
+                ("args".into(), args.clone()),
+                ("fn".into(), datumesh_core::json::Value::String(t.reference.fn_name.clone())),
+                ("fn_hash".into(), datumesh_core::json::Value::String(fn_hash.clone())),
+                ("ns".into(), datumesh_core::json::Value::String(t.reference.ns.clone())),
+            ]);
+            datumesh_core::Cell::from_value(&cell).is_ok_and(|c| crate::fetch::matches_pattern(&pattern, &c.args))
+        };
+        let receipts =
+            s.files_members_where(files, &name, &keep).map_err(|f| client_error(&crate::files_read::client_err(f)))?;
+        out.pages += 1;
+        let mut cells: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let (r, _) = fetch::with_ctx(|| -> Result<(), ClientError> {
+            for r in &receipts {
+                cells.insert(r.cell().id());
+                if s.import_receipt(r, true, Some(slice_rest))? {
+                    out.versions += 1;
+                    mesh.stored_version_added(&r.cell().id());
+                }
+                if blobs && s.import_blob(host, r)? {
+                    out.blobs += 1;
+                }
+            }
+            Ok(())
+        });
+        r.map_err(|e| client_error(&e))?;
+        out.members = cells.len();
         Ok(())
     }
 

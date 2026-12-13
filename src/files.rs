@@ -127,6 +127,13 @@ pub(crate) fn publish_to_folder(
     err: &mut dyn Write,
 ) -> Result<Value, Error> {
     let (mut lines, places) = read_lines(inputs, host)?;
+    // A computed function is not written to a folder yet (route 2): refused, with nothing written and no key made.
+    for (l, at) in lines.iter().zip(&places) {
+        if let Some(f) = l.get("formula").and_then(Value::as_str) {
+            let name = l.get("function").and_then(Value::as_str).unwrap_or(f);
+            return Err(Error::Request(format!("{at}: {name}: computed functions in a folder are not supported yet")));
+        }
+    }
     // Without --own, every cell line says where its data came from (a relay's `source`); checked before a key is made.
     if !own {
         let cells: Vec<&String> =

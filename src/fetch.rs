@@ -896,7 +896,7 @@ fn unavailable(why: String) -> EvalError {
 }
 
 /// Whether the arguments of a cell take the pattern (every argument of it, by name).
-fn matches_pattern(pattern: &SlicePattern, args: &Args) -> bool {
+pub(crate) fn matches_pattern(pattern: &SlicePattern, args: &Args) -> bool {
     pattern.iter().all(|(k, p)| match (p, args.get(k)) {
         (Pattern::Open, Some(Arg::Value(_))) => true,
         (Pattern::Value(v), Some(Arg::Value(x))) => v == x,

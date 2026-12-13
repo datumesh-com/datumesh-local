@@ -445,12 +445,26 @@ impl Shared {
     /// The members of a function on the files host, each with every version of its cell: the receipts a slice read
     /// keeps, in the order of the members file and of each cell's versions.
     pub(crate) fn files_members(&self, files: &FilesHost, name: &str) -> Result<Vec<Receipt>, FilesErr> {
+        self.files_members_where(files, name, &|_| true)
+    }
+
+    /// As [`Self::files_members`], for the members whose arguments (as the members file gives them) `keep` takes: a
+    /// slice's members only, so the receipts of the others are not fetched.
+    pub(crate) fn files_members_where(
+        &self,
+        files: &FilesHost,
+        name: &str,
+        keep: &dyn Fn(&Value) -> bool,
+    ) -> Result<Vec<Receipt>, FilesErr> {
         let mut out = Vec::new();
         let mut url = files.url("members", &[("name", name)])?;
         while let Some(bytes) = self.file_at(&url)? {
             let (members, next) = parse_members(&bytes, name, &files.host)
                 .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?;
-            for (id, _args) in members {
+            for (id, args) in members {
+                if !keep(&args) {
+                    continue;
+                }
                 for (tx, _asof, hash) in self.files_versions(files, &id)? {
                     let (bytes, v) = self.files_receipt(files, &hash)?;
                     if v.cell.id() != id {
