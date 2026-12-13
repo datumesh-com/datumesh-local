@@ -1888,15 +1888,7 @@ impl Resolver {
                 )
             })
             .collect();
-        let keep = |args: &datumesh_core::json::Value| -> bool {
-            let cell = datumesh_core::json::Value::Object(vec![
-                ("args".into(), args.clone()),
-                ("fn".into(), datumesh_core::json::Value::String(t.reference.fn_name.clone())),
-                ("fn_hash".into(), datumesh_core::json::Value::String(fn_hash.clone())),
-                ("ns".into(), datumesh_core::json::Value::String(t.reference.ns.clone())),
-            ]);
-            datumesh_core::Cell::from_value(&cell).is_ok_and(|c| crate::fetch::matches_pattern(&pattern, &c.args))
-        };
+        let keep = crate::fetch::slice_keep(&name, &fn_hash, &pattern);
         let receipts =
             s.files_members_where(files, &name, &keep).map_err(|f| client_error(&crate::files_read::client_err(f)))?;
         out.pages += 1;

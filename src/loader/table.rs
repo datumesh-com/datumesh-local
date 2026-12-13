@@ -1883,8 +1883,14 @@ struct Chunked {
 
 /// A test switch, not a user option: `DATUMESH_TEST_FAIL_CHUNK=<n>` makes the n-th chunk (1-based) of a chunked load
 /// fail before it is published.
+#[cfg(feature = "test-switches")]
 fn test_fail_chunk() -> Option<usize> {
     std::env::var("DATUMESH_TEST_FAIL_CHUNK").ok()?.trim().parse().ok()
+}
+
+#[cfg(not(feature = "test-switches"))]
+fn test_fail_chunk() -> Option<usize> {
+    None
 }
 
 /// Publishes the body file `CHUNK_ROWS` lines at a time (`--allow-chunks`): the function line (and the catalogue line)
@@ -2108,6 +2114,7 @@ fn stat_value(text: &str, key: &str) -> Option<u64> {
 /// cannot be read, and on other systems than Linux: the check is skipped.
 fn free_memory() -> Option<u64> {
     // A test switch, not a user option: the free memory the refusal sees.
+    #[cfg(feature = "test-switches")]
     if let Some(n) = std::env::var("DATUMESH_TEST_FREE_MEMORY").ok().and_then(|v| v.trim().parse().ok()) {
         return Some(n);
     }

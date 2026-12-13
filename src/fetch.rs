@@ -907,6 +907,26 @@ pub(crate) fn matches_pattern(pattern: &SlicePattern, args: &Args) -> bool {
     })
 }
 
+/// The `keep` test of a files host's members file for a slice: whether a member's arguments (as the members file
+/// gives them) take the pattern, so only the slice's members are fetched.
+pub(crate) fn slice_keep<'a>(
+    name: &'a str,
+    fn_hash: &'a str,
+    pattern: &'a SlicePattern,
+) -> impl Fn(&datumesh_core::json::Value) -> bool + 'a {
+    use datumesh_core::json::Value as J;
+    let (ns, fn_name) = name.rsplit_once('/').unwrap_or(("", name));
+    move |args: &J| {
+        let cell = J::Object(vec![
+            ("args".into(), args.clone()),
+            ("fn".into(), J::String(fn_name.to_string())),
+            ("fn_hash".into(), J::String(fn_hash.to_string())),
+            ("ns".into(), J::String(ns.to_string())),
+        ]);
+        datumesh_core::Cell::from_value(&cell).is_ok_and(|c| matches_pattern(pattern, &c.args))
+    }
+}
+
 /// The order of two scalars of one type: numbers by value, the rest by their lexical form (dates
 /// and instants sort as they read).
 fn scalar_cmp(a: &Scalar, b: &Scalar) -> std::cmp::Ordering {
@@ -1066,8 +1086,16 @@ impl Shared {
             if need.interval {
                 return Err(Stop::Unavailable("a range read of a files host is not supported yet".into()));
             }
+            let fn_hash = self
+                .store
+                .resolve_binding(&need.fn_name, "9999-12-31T23:59:59.999999Z")
+                .ok()
+                .flatten()
+                .map(|b| b.fn_hash)
+                .unwrap_or_else(|| "0".repeat(64));
+            let keep = slice_keep(&need.fn_name, &fn_hash, &need.pattern);
             let members = self
-                .files_members(&files, &need.fn_name)
+                .files_members_where(&files, &need.fn_name, &keep)
                 .map_err(|f| Stop::Remote(crate::files_read::client_err(f)))?;
             acc.count += members.len() as u64;
             acc.pending.push(PendingSlice {

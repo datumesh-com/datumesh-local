@@ -442,14 +442,9 @@ impl Shared {
         answered(404, body, &files.keys, &req)
     }
 
-    /// The members of a function on the files host, each with every version of its cell: the receipts a slice read
-    /// keeps, in the order of the members file and of each cell's versions.
-    pub(crate) fn files_members(&self, files: &FilesHost, name: &str) -> Result<Vec<Receipt>, FilesErr> {
-        self.files_members_where(files, name, &|_| true)
-    }
-
-    /// As [`Self::files_members`], for the members whose arguments (as the members file gives them) `keep` takes: a
-    /// slice's members only, so the receipts of the others are not fetched.
+    /// The members of a function on the files host that `keep` takes (by the arguments the members file gives), each
+    /// with every version of its cell: the receipts a slice read keeps, in the order of the members file and of each
+    /// cell's versions. Only a slice's members are fetched, so the receipts of the others are not.
     pub(crate) fn files_members_where(
         &self,
         files: &FilesHost,
