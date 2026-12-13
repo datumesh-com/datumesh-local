@@ -288,8 +288,21 @@ fn import_file_stores_the_bytes_by_hash_and_one_signed_cell_whose_value_is_the_b
     let w = World::new("py-import-file", false);
     let path = w.file("ledger.csv", SALES_CSV);
     let out = w.ok(&[
-        "import-file", &path, "--function", "local/f", "--key", "name=sales", "--key", "part=q1", "--media", "text/csv",
-        "--own", "--licence", "CC0-1.0", "--summary", "A sales file.",
+        "import-file",
+        &path,
+        "--function",
+        "local/f",
+        "--key",
+        "name=sales",
+        "--key",
+        "part=q1",
+        "--media",
+        "text/csv",
+        "--own",
+        "--licence",
+        "CC0-1.0",
+        "--summary",
+        "A sales file.",
     ]);
     let _ = out;
     let g = w.get(r#"local/f(name: "sales", part: "q1")"#);
@@ -300,18 +313,16 @@ fn import_file_stores_the_bytes_by_hash_and_one_signed_cell_whose_value_is_the_b
     assert_eq!(s(&rc, "value"), want, "the value is the blob string");
     assert_eq!(s(&rc, "licence"), "CC0-1.0");
     assert!(s(&rc, "summary").contains("A sales file."), "{}", jcs(&rc));
-    assert_eq!(rc.get("inputs").map(|i| jcs(i)).unwrap_or_else(|| "[]".into()), "[]", "a stored cell has no inputs");
+    assert_eq!(rc.get("inputs").map(jcs).unwrap_or_else(|| "[]".into()), "[]", "a stored cell has no inputs");
     w.verifies(&rc);
     // The bytes are in the store, by their hash.
     let resolver = w.resolver();
     let held = resolver.store().blob(&sha_hex(SALES_CSV.as_bytes())).unwrap();
     assert_eq!(held.as_deref(), Some(SALES_CSV.as_bytes()));
     // One cell, one version: the file's bytes did not make a cell each.
-    let c = rusqlite::Connection::open_with_flags(
-        w.home.join("store.sqlite"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
+    let c =
+        rusqlite::Connection::open_with_flags(w.home.join("store.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
     let n: i64 = c.query_row("SELECT count(*) FROM versions", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1, "one stored cell");
 }
@@ -337,8 +348,15 @@ fn import_file_takes_the_same_whose_data_rule_as_import_table() {
     // Relayed: the source member says where the file came from.
     let mut relayed = base.to_vec();
     relayed.extend([
-        "--relayed-from", "example.org", "https://example.org/a.csv", "--retrieved", "2026-11-28T00:00:00.000000Z",
-        "--licence", "CC0-1.0", "--summary", "A relayed file.",
+        "--relayed-from",
+        "example.org",
+        "https://example.org/a.csv",
+        "--retrieved",
+        "2026-11-28T00:00:00.000000Z",
+        "--licence",
+        "CC0-1.0",
+        "--summary",
+        "A relayed file.",
     ]);
     w.ok(&relayed);
     let g = w.get("local/f()");
@@ -495,7 +513,14 @@ fn stop_two_a_pandas_script_reads_one_csv_and_returns_a_table_of_decimal_totals(
     let blob_hash = w.hash_of(r#"local/ledger(name: "ledger")"#);
     let sig = r#"{"args": {"customer": {"type": "string", "valid": false}}, "order": ["customer"], "returns": {"type": "number", "unit": "EUR"}}"#;
     let (code, out, err) = w.run(&[
-        "define", "local/owed", "--python", &script.to_string_lossy(), "--signature", sig, "--input", "local/ledger",
+        "define",
+        "local/owed",
+        "--python",
+        &script.to_string_lossy(),
+        "--signature",
+        sig,
+        "--input",
+        "local/ledger",
     ]);
     assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
     // Gross = net + VAT (20 %, to the cent, half to even); a Decimal's canonical form has no trailing zeros.
@@ -574,7 +599,11 @@ fn an_undeclared_read_is_a_memoised_fault() {
     assert_ne!(g.code, 0, "{}", g.all());
     assert_eq!(g.outcome(), "not_covered", "{}", g.all());
     assert_eq!(g.code(), "E_PY_INPUT_UNDECLARED");
-    assert!(g.all().contains("local.invalid/secret") || g.all().contains("local/secret"), "it names the read: {}", g.all());
+    assert!(
+        g.all().contains("local.invalid/secret") || g.all().contains("local/secret"),
+        "it names the read: {}",
+        g.all()
+    );
     // Memoised: answered again with the component gone.
     w.unlink_component();
     let again = w.total("C1");
@@ -609,11 +638,19 @@ fn a_table_that_does_not_fit_the_signature_is_e_py_output() {
         ("missing-value", "return [{\"customer\": \"C1\"}]"),
         ("extra-column", "return [{\"customer\": \"C1\", \"value\": Decimal(1), \"extra\": 1}]"),
         ("missing-key", "return [{\"value\": Decimal(1)}]"),
-        ("repeated-row", "return [{\"customer\": \"C1\", \"value\": Decimal(1)}, {\"customer\": \"C1\", \"value\": Decimal(2)}]"),
+        (
+            "repeated-row",
+            "return [{\"customer\": \"C1\", \"value\": Decimal(1)}, {\"customer\": \"C1\", \"value\": Decimal(2)}]",
+        ),
     ] {
         let w = job(&format!("py-output-{name}"), &format!("{ONE_ROW}\ndef f():\n    {body}\n"));
         let g = w.total("C1");
-        assert_eq!((g.outcome(), g.code()), ("not_covered".to_string(), "E_PY_OUTPUT".to_string()), "{name}: {}", g.all());
+        assert_eq!(
+            (g.outcome(), g.code()),
+            ("not_covered".to_string(), "E_PY_OUTPUT".to_string()),
+            "{name}: {}",
+            g.all()
+        );
     }
 }
 

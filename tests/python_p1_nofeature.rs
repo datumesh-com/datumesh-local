@@ -14,7 +14,8 @@ use datumesh_core::json::{self, Value};
 use files_host::{dm, envelope, jcs, publisher_home, q};
 
 const SIG: &str = r#"{"args": {"customer": {"type": "string", "valid": false}}, "order": ["customer"], "returns": {"type": "number", "unit": "1"}}"#;
-const BODY: &str = "from decimal import Decimal\n\n\ndef f():\n    return [{\"customer\": \"C1\", \"value\": Decimal(1)}]\n";
+const BODY: &str =
+    "from decimal import Decimal\n\n\ndef f():\n    return [{\"customer\": \"C1\", \"value\": Decimal(1)}]\n";
 const RUNTIME: &str = "sha256:b44568db430f0bc6769b24dd0188b0ee9822ce1898699306e943ddea5b3331a9";
 
 #[test]
