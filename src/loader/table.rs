@@ -1702,7 +1702,7 @@ fn keep(
         r.flush().map_err(io_refused)?;
     }
 
-    // `--out` with no bound and no asof leaves the start to the publish: the function line has no bound.
+    // A table that will not fit in memory while it is published is refused, not killed (local 0.6.1).
     if matches!(target, Target::Publish | Target::Folder(_)) {
         // The lines that go to the one call: the accepted rows, less those the mesh already holds (not written).
         let rows = counts.accepted.saturating_sub(counts.unchanged);
@@ -1711,6 +1711,7 @@ fn keep(
             return refused(text);
         }
     }
+    // `--out` with no bound and no asof leaves the start to the publish: the function line has no bound.
     let bound = match (&target, plan.bound.clone().or(min_tx)) {
         (Target::Out(_), None) => None,
         (Target::Out(_), Some(b)) if b == STAMP => None,
