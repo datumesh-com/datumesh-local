@@ -187,7 +187,7 @@ impl Index {
     }
 
     /// Records held stored cells as [`Index::hold_cell`] does, all in one transaction (one commit, at `at`).
-    pub fn hold_cells(&self, cells: &[HeldCell], at: &str) -> Result<(), Error> {
+    pub(crate) fn hold_cells(&self, cells: &[HeldCell], at: &str) -> Result<(), Error> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             {
