@@ -60,7 +60,7 @@ use datumesh_local::{Config, Resolver};
 use files_host::{envelope, jcs, q, receipt_of, write_fixed_key};
 
 const COMPONENT_SHA: &str = "b44568db430f0bc6769b24dd0188b0ee9822ce1898699306e943ddea5b3331a9";
-const T0: &str = "2026-12-01T00:00:00.000000Z";
+const T0: &str = "2026-10-01T00:00:00.000000Z";
 const T1: &str = "2026-11-01T10:00:00.000000Z";
 const T2: &str = "2026-11-02T10:00:00.000000Z";
 
@@ -265,7 +265,10 @@ impl World {
     /// Sets a member of the home's config.json.
     fn set_config(&self, key: &str, value: Value) {
         let p = self.home.join("config.json");
-        let Value::Object(mut m) = json::parse(&std::fs::read(&p).unwrap()).unwrap() else { panic!("an object") };
+        // The default config.json carries `//` comment lines: strip them before parsing.
+        let text = String::from_utf8(std::fs::read(&p).unwrap()).unwrap();
+        let text: String = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        let Value::Object(mut m) = json::parse(text.as_bytes()).unwrap() else { panic!("an object") };
         m.retain(|(k, _)| k != key);
         m.push((key.to_string(), value));
         std::fs::write(&p, jcs(&Value::Object(m))).unwrap();
@@ -352,7 +355,7 @@ fn import_file_takes_the_same_whose_data_rule_as_import_table() {
         "example.org",
         "https://example.org/a.csv",
         "--retrieved",
-        "2026-11-28T00:00:00.000000Z",
+        "2026-09-28T00:00:00.000000Z",
         "--licence",
         "CC0-1.0",
         "--summary",
@@ -364,7 +367,7 @@ fn import_file_takes_the_same_whose_data_rule_as_import_table() {
     let source = g.receipt().get("source").cloned().unwrap_or_else(|| panic!("a source: {}", g.all()));
     assert_eq!(s(&source, "name"), "example.org");
     assert_eq!(s(&source, "url"), "https://example.org/a.csv");
-    assert_eq!(s(&source, "retrieved"), "2026-11-28T00:00:00.000000Z");
+    assert_eq!(s(&source, "retrieved"), "2026-09-28T00:00:00.000000Z");
 }
 
 // =====================================================================================================================
@@ -469,7 +472,8 @@ fn get_evaluates_f_once_stores_every_row_and_lineage_is_the_blob_cells_receipt()
         assert_eq!(g.inputs(), vec![blob_hash.clone()], "{c}");
         w.verifies(&g.receipt());
     }
-    assert!(tx.starts_with("2026-11-01"), "tx is the first evaluation's clock: {tx}");
+    let issued = s(&first.receipt(), "issued");
+    assert!(issued.starts_with("2026-11-01"), "issued is the first evaluation's clock: {issued}");
     // A customer the table does not have has no cell.
     let none = w.total("C9");
     assert_ne!(none.code, 0, "{}", none.all());
