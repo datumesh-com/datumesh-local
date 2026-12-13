@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.2 (2026-12-14)
+
+Patch: loading a big table in chunks, no silent drop of computed functions in a folder, `prefetch` from a files-only peer, and a cold `get` over two slices of one peer table. Tests first: `tests/import_table_062_chunks.rs`, `tests/files_062_no_silent_drop.rs`, `tests/prefetch_062_files_peer.rs`, `tests/peer_cold_two_slices_062.rs`.
+
+- **`import-table --allow-chunks`** (with `--publish` or `--to-folder`). It publishes the table 1,000 rows at a time, so the memory a load needs stays small, and the memory refusal of 0.6.1 does not apply.
+  - The refusal now ends: `split the table, or load it in chunks with --allow-chunks`.
+  - A load that fails part way says `import-table: stopped after N of M rows were published (chunks of 1,000); run the same command again to publish the rest. <cause>`. The rows already published stay, and the same command run again publishes the rest, with no duplicates.
+  - Without the flag nothing changes.
+- **Computed functions in a folder are refused, not dropped.**
+  - **Before:** `publish --to-folder` silently left out a `formula` line, and wrote a function line that carried `formula` as a stored function with an empty body.
+  - **Now:** either is refused (exit 1). The message names `<file>:<line>` and the function, and says computed functions in a folder are not supported yet. Nothing is written to the folder.
+- **`prefetch` of a slice from a files-only peer works.** It failed with `E_MESH_DOC`, because it always asked the host's mesh document for a `slice` endpoint. It now reads the function's binding and `members/` from the folder, keeps the members that match the slice, and holds their versions and receipts. The probe order of SPEC 9.10 (the mesh document first) is unchanged. The same route serves `refresh` of a held slice.
+- **A cold `get` over two different slices of one peer table, through two local callees, works.** It gave `E_EVAL_UNAVAILABLE` with no detail, and worked only after a warm-up `get` of a callee.
+  - **The cause:** the files route fetched every member of the function, not only the slice's. A second slice then carried members of the first, which stopped the evaluation.
+  - **The fix:** the files route now keeps only the slice's members. The held slice's `members` count is now the slice's own (it counted the whole function).
+- **Test switches** are read only in a build with the cargo feature `test-switches`, which is not a default feature and not in release builds. Both are environment variables, for the tests: `DATUMESH_TEST_FREE_MEMORY` (the free memory the refusal sees) and `DATUMESH_TEST_FAIL_CHUNK` (makes chunk n fail).
+
 ## 0.6.1 (2026-12-13)
 
 Patch: a faster `import-table --publish` (piece 3, CONTRACT-piece3-final.md), one name rule for `import-table` (fault 1), the two-step route (fault 2), and a refusal of tables that will not fit in memory. Tests first: `tests/piece3_fast_import.rs`, `tests/import_table_061_routes.rs`, `tests/import_table_061_memory.rs`. Requires datumesh-store 0.8.1 (one transaction a `put_cells` call), from crates.io.
