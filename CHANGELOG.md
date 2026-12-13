@@ -1,8 +1,10 @@
 # Changelog
 
-## 0.6.1 (unreleased)
+## 0.6.1 (2026-12-13)
 
-Patch: a faster `import-table --publish` (piece 3, CONTRACT-piece3-final.md) and one name rule for `import-table` (fault 1). Tests first: `tests/piece3_fast_import.rs`, `tests/import_table_061_routes.rs`. Best with datumesh-store 0.8.1 (one transaction a `put_cells` call), which this release was built against; it still builds and works with 0.8.0.
+Patch: a faster `import-table --publish` (piece 3, CONTRACT-piece3-final.md), one name rule for `import-table` (fault 1), the two-step route (fault 2), and a refusal of tables that will not fit in memory. Tests first: `tests/piece3_fast_import.rs`, `tests/import_table_061_routes.rs`, `tests/import_table_061_memory.rs`. Requires datumesh-store 0.8.1 (one transaction a `put_cells` call), from crates.io.
+
+**Measured** (release build, 2 CPUs, `import-table --publish` into a fresh home): about **375 cells a second on a two-key table** (100,000 rows, median of 5 runs, 363–393), against 165 on 0.6.0 (3 runs, 161–166), so 2.3 times; and about **270 cells a second on a table with four integer keys** (244,000 rows, 2 runs, 270 and 272). Each key column costs load time: about 0.43 ms a cell for each one, measured as the difference between two and four keys.
 
 - **Faster `import-table --publish`.** `Resolver::publish_cells` writes its index rows (`hold_cell` and the like, in `index.sqlite`) in one transaction per 1,000 cells instead of one commit a cell, and no longer re-reads what the publish already answers: the name's binding at the cell's tx is read once for the cell (it was read twice), and whether a name is bound at all once a name (it was once a cell). The flags and the printed output of `import-table` are unchanged (the golden tests check it). The store's part is in datumesh-store 0.8.1.
   - A reader of the store in another process sees whole groups: http's calls of 1,000 cells (or the total). The function's binding commits before its cells, in its own transaction.
