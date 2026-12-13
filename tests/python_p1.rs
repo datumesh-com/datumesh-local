@@ -776,3 +776,165 @@ fn a_component_in_the_cache_that_does_not_hash_to_its_name_is_refused() {
     assert!(!g.all().contains("panicked"), "{}", g.all());
     assert_ne!(g.outcome(), "ok");
 }
+
+// =====================================================================================================================
+// 10. An extra column's message (D2)
+
+#[test]
+fn an_extra_column_is_e_py_output_and_the_message_says_how_to_return_more_than_one_measure() {
+    let _c = need_component!();
+    let w = job(
+        "py-extra-pnl",
+        &format!(
+            "{ONE_ROW}\ndef f():\n    return [{{\"customer\": \"C1\", \"value\": Decimal(1), \"pnl\": Decimal(2)}}]\n"
+        ),
+    );
+    let g = w.total("C1");
+    assert_eq!((g.outcome(), g.code()), ("not_covered".to_string(), "E_PY_OUTPUT".to_string()), "{}", g.all());
+    let all = g.all();
+    for part in ["pnl", "one value a row", "one function for each", "one long table with the measure as a key"] {
+        assert!(all.contains(part), "the detail has {part:?}: {all}");
+    }
+    // Two extra columns: both names, sorted (whatever order the script gave them in).
+    let w = job(
+        "py-extra-two",
+        &format!(
+            "{ONE_ROW}\ndef f():\n    return [{{\"customer\": \"C1\", \"zeta\": 1, \"value\": Decimal(1), \"alpha\": 2}}]\n"
+        ),
+    );
+    let all = w.total("C1").all();
+    let (a, z) = (all.find("alpha"), all.find("zeta"));
+    assert!(a.is_some() && z.is_some() && a < z, "both names, sorted: {all}");
+}
+
+// =====================================================================================================================
+// 11. The compiled component's cache (D3)
+//
+// The first evaluation in a home compiles the component (about a minute) and keeps the compiled form under
+// `<home>/components/`, next to `<sha>.wasm`. The file's name is not pinned: it is the new file there that is not the
+// `.wasm`.
+//
+// Assumed seam: the runtime keeps a compiled engine in the process (`COMPILED`, not public), and the tests of one
+// binary share the process. The tests defeat it with the environment variable `DATUMESH_PY_FRESH_ENGINE`, whose value
+// is a home directory: an evaluation of that home neither takes nor leaves an in-process engine, so it reads the file
+// cache or compiles, as a new process would. (The value is the home, so tests running side by side do not meet.)
+
+const WAITING: &str =
+    "python: preparing the sandbox for this machine, once only (about a minute); later runs start at once";
+
+impl World {
+    /// Makes the next evaluations in this home behave as in a new process.
+    fn new_process(&self) {
+        std::env::set_var("DATUMESH_PY_FRESH_ENGINE", &self.home);
+    }
+
+    /// The files in `components/` that are not the `.wasm`.
+    fn compiled_files(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(self.home.join("components"))
+            .map(|d| d.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default();
+        v.retain(|p| p != &self.cache_file());
+        v
+    }
+
+    /// A job that evaluates (a function not evaluated before), named by `n`; its answer for C3.
+    fn fresh_job(&self, n: u32) -> Got {
+        let name = format!("local/cache{n}");
+        self.define_py(&name, &format!("{TOTALS}\n# {n}\n"), SIG, &["local/f"]);
+        self.clock.set(T1);
+        self.get(&format!(r#"{name}(customer: "C3")"#))
+    }
+}
+
+fn waiting_lines(g: &Got) -> usize {
+    g.err.lines().filter(|l| *l == WAITING).count()
+}
+
+fn cache_world(name: &str) -> World {
+    let w = World::new(name, true);
+    w.sales();
+    w.new_process();
+    w
+}
+
+#[test]
+fn the_first_evaluation_in_a_fresh_home_says_it_is_preparing_the_sandbox_once() {
+    let _c = need_component!();
+    let w = cache_world("py-cache-line");
+    assert!(w.compiled_files().is_empty());
+    let g = w.fresh_job(1);
+    assert_eq!(g.code, 0, "{}", g.all());
+    assert_eq!(g.value(), "100.3");
+    assert_eq!(waiting_lines(&g), 1, "the waiting line, exactly once: {}", g.err);
+    assert_eq!(w.compiled_files().len(), 1, "the compiled form is kept: {:?}", w.compiled_files());
+}
+
+#[test]
+fn a_new_process_uses_the_cache_and_starts_at_once() {
+    let _c = need_component!();
+    let w = cache_world("py-cache-used");
+    let first = w.fresh_job(1);
+    assert_eq!(first.code, 0, "{}", first.all());
+    let kept = w.compiled_files();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let bytes = std::fs::read(&kept[0]).unwrap();
+    w.new_process();
+    let t = std::time::Instant::now();
+    let g = w.fresh_job(2);
+    let took = t.elapsed();
+    assert_eq!(g.code, 0, "{}", g.all());
+    assert_eq!(g.value(), "100.3");
+    assert_eq!(waiting_lines(&g), 0, "no waiting line: {}", g.err);
+    assert!(took < std::time::Duration::from_secs(15), "started at once, took {took:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), bytes, "the cache file is left as it was");
+}
+
+#[test]
+fn a_damaged_cache_file_is_recompiled_and_replaced() {
+    let _c = need_component!();
+    let w = cache_world("py-cache-damaged");
+    assert_eq!(w.fresh_job(1).code, 0);
+    let kept = w.compiled_files();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let good = std::fs::read(&kept[0]).unwrap();
+    let mut bad = good.clone();
+    let mid = bad.len() / 2;
+    bad[mid] ^= 0xff;
+    std::fs::write(&kept[0], &bad).unwrap();
+    w.new_process();
+    let g = w.fresh_job(2);
+    assert_eq!(g.code, 0, "{}", g.all());
+    assert_eq!(g.value(), "100.3", "the right answer still");
+    assert_eq!(waiting_lines(&g), 1, "it recompiled, so it says so again: {}", g.err);
+    let now = w.compiled_files();
+    assert_eq!(now.len(), 1, "{now:?}");
+    let after = std::fs::read(&now[0]).unwrap();
+    assert_ne!(after, bad, "the damaged file is replaced");
+}
+
+#[test]
+fn without_permission_to_write_components_nothing_is_kept_and_every_run_says_it_is_preparing() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // Root ignores directory permissions, so the directory could not be made unwritable: skip as root.
+    if std::fs::metadata("/proc/self").map(|m| m.uid() == 0).unwrap_or(false) {
+        eprintln!("note: running as root, which ignores permissions: this test is skipped");
+        return;
+    }
+    let _c = need_component!();
+    let w = cache_world("py-cache-readonly");
+    let dir = w.home.join("components");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let results: Vec<Got> = (1..=2)
+        .map(|n| {
+            w.new_process();
+            w.fresh_job(n)
+        })
+        .collect();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for g in &results {
+        assert_eq!(g.code, 0, "{}", g.all());
+        assert_eq!(g.value(), "100.3");
+        assert_eq!(waiting_lines(g), 1, "the line appears every time: {}", g.err);
+    }
+    assert!(w.compiled_files().is_empty(), "nothing could be kept: {:?}", w.compiled_files());
+}
