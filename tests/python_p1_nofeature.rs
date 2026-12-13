@@ -26,7 +26,7 @@ fn a_python_function_answers_e_eval_unavailable_without_the_feature() {
     assert_eq!(code, 0, "{out}{err}");
     let sig = json::parse(SIG.as_bytes()).unwrap();
     let descriptor = format!(
-        r#"{{"code": {{"body": {}, "lang": "python", "runtime": "{RUNTIME}"}}, "inputs": ["local.invalid/f"], "signature": {}}}"#,
+        r#"{{"code": {{"body": {}, "lang": "python", "sandbox_checksum": "{RUNTIME}"}}, "inputs": ["local.invalid/f"], "signature": {}}}"#,
         q(BODY),
         jcs(&sig)
     );

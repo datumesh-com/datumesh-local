@@ -1,9 +1,9 @@
 //! Python functions, stage P1, stop 2: the Python runtime in datumesh-local, behind the cargo feature `python`
-//! (DRAFT-spec-python-p1.md: SPEC 7 `lang: python` with `code.runtime`, section 17; CONTRACT-python-functions.md
+//! (DRAFT-spec-python-p1.md: SPEC 7 `lang: python` with `code.sandbox_checksum`, section 17; CONTRACT-python-functions.md
 //! 1-3 and 8; ADDENDUM-python-files-and-route2.md 1). Written before the implementation. Every name is provisional
 //! until the owner approves it. Without the feature this file is empty; `python_p1_nofeature.rs` is its counterpart.
 //!
-//! The component. The tests need the built sandbox component (sha256 b44568db...c3231 below, 80 MB). They find it by the
+//! The component. The tests need the built sandbox component (sha256 d53474859d28207c8d1fbb0c1ef9bd20151dd415538254ef31b63ab6dee8bf5c below, 80 MB). They find it by the
 //! test-only env var `DATUMESH_TEST_PY_COMPONENT` (a file path) and skip with a printed note when it is unset. A test
 //! home gets it by a symlink at `<home>/components/<sha256>.wasm` (never a copy). The mesh looks for a component there,
 //! checks its hash, and fails clearly when it is absent or wrong (fetching a published component comes later).
@@ -22,12 +22,12 @@
 //!   Usage errors exit 2, as import-table's do ("whose data", `--own`, `--relayed-from`, "exclude each other").
 //!   Exit 0 on success; stdout may carry a report line (the tests do not read it).
 //! * `datumesh define <name> --python <file.py> --signature <json> --input <name>...` (`--input` may repeat). The
-//!   descriptor stored is `{"code": {"body": <source>, "lang": "python", "runtime": "sha256:<component sha>"},
-//!   "inputs": ["local.invalid/<...>"], "signature": ...}`; its `runtime` is the one component hash the build knows.
+//!   descriptor stored is `{"code": {"body": <source>, "lang": "python", "sandbox_checksum": "sha256:<component sha>"},
+//!   "inputs": ["local.invalid/<...>"], "signature": ...}`; its `sandbox_checksum` is the one component hash the build knows.
 //!   Every `--input` must be a bound function (else refused, naming it). The command prints the same line as the other
 //!   defines (`fn_hash`, `name`, `bound`, `tests`). Defining does not need the component in the cache.
-//! * `define --descriptor` of a python descriptor without `code.runtime`, or with one not `sha256:<64 lowercase hex>`,
-//!   is refused `E_SCHEMA`; a `code.runtime` on a language other than python is refused.
+//! * `define --descriptor` of a python descriptor without `code.sandbox_checksum`, or with one not `sha256:<64 lowercase hex>`,
+//!   is refused `E_SCHEMA`; a `code.sandbox_checksum` on a language other than python is refused.
 //! * `Config::python_fuel: u64` and the config member `python_fuel` (a whole number in config.json): the Python fuel
 //!   budget of one evaluation, in WebAssembly instructions. The default is the implementer's (it must let an 80-line
 //!   pandas job finish). Past it: `E_PY_BUDGET`.
@@ -74,7 +74,7 @@ from decimal import Decimal
 
 
 def f():
-    text = datumesh.blob("local/f", name="sales").decode("utf-8")
+    text = datumesh.file("local/f", name="sales").decode("utf-8")
     totals = {}
     for line in text.splitlines()[1:]:
         customer, amount = line.split(",")
@@ -385,7 +385,7 @@ fn define_python_stores_a_descriptor_with_the_source_and_the_runtime_and_describ
     let code = d.get("code").unwrap_or_else(|| panic!("code: {}", jcs(&d)));
     assert_eq!(s(code, "lang"), "python");
     assert_eq!(s(code, "body"), TOTALS, "the body is the source text");
-    assert_eq!(s(code, "runtime"), format!("sha256:{COMPONENT_SHA}"));
+    assert_eq!(s(code, "sandbox_checksum"), format!("sha256:{COMPONENT_SHA}"));
     assert_eq!(jcs(d.get("inputs").unwrap()), r#"["local.invalid/f"]"#);
     let out = w.ok(&["describe", "local/totals"]);
     assert!(out.contains("python"), "{out}");
@@ -409,7 +409,7 @@ fn a_python_descriptor_needs_a_runtime_in_the_form_and_only_python_has_one() {
     w.sales();
     let sig = json::parse(SIG.as_bytes()).unwrap();
     let desc = |lang: &str, runtime: Option<&str>| {
-        let rt = runtime.map(|r| format!(r#", "runtime": {}"#, q(r))).unwrap_or_default();
+        let rt = runtime.map(|r| format!(r#", "sandbox_checksum": {}"#, q(r))).unwrap_or_default();
         format!(
             r#"{{"code": {{"body": {}, "lang": "{lang}"{rt}}}, "inputs": ["local.invalid/f"], "signature": {}}}"#,
             q(if lang == "python" { TOTALS } else { "upper(\"a\")" }),
@@ -437,7 +437,7 @@ fn a_python_descriptor_needs_a_runtime_in_the_form_and_only_python_has_one() {
     let (c1, o1, e1) = define("rt_a", desc("python", Some(&a)));
     let (c2, o2, e2) = define("rt_b", desc("python", Some(&b)));
     assert_eq!((c1, c2), (0, 0), "{o1}{e1}{o2}{e2}");
-    assert_ne!(s(&envelope(&o1), "fn_hash"), s(&envelope(&o2), "fn_hash"), "the runtime is in fn_hash");
+    assert_ne!(s(&envelope(&o1), "fn_hash"), s(&envelope(&o2), "fn_hash"), "the sandbox_checksum is in fn_hash");
 }
 
 // =====================================================================================================================
@@ -496,7 +496,7 @@ fn a_script_reads_a_local_input_by_its_full_name_too() {
     let _c = need_component!();
     let w = World::new("py-fullname", true);
     w.sales();
-    let script = TOTALS.replace(r#"datumesh.blob("local/f""#, r#"datumesh.blob("local.invalid/f""#);
+    let script = TOTALS.replace(r#"datumesh.file("local/f""#, r#"datumesh.file("local.invalid/f""#);
     assert_ne!(script, TOTALS);
     w.define_py("local/totals", &script, SIG, &["local/f"]);
     let g = w.total("C1");
@@ -597,7 +597,7 @@ fn an_undeclared_read_is_a_memoised_fault() {
     let _c = need_component!();
     let w = job(
         "py-undeclared",
-        &format!("{ONE_ROW}\ndef f():\n    datumesh.blob(\"local/secret\", k=\"a\")\n    return [{{\"customer\": \"C1\", \"value\": Decimal(1)}}]\n"),
+        &format!("{ONE_ROW}\ndef f():\n    datumesh.file(\"local/secret\", k=\"a\")\n    return [{{\"customer\": \"C1\", \"value\": Decimal(1)}}]\n"),
     );
     let g = w.total("C1");
     assert_ne!(g.code, 0, "{}", g.all());
