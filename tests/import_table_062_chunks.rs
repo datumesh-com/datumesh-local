@@ -17,6 +17,8 @@
 //! has no tail.
 
 #![cfg(unix)]
+// Without `test-switches` only the help-line test is compiled; the helpers of the gated tests stay unused.
+#![cfg_attr(not(feature = "test-switches"), allow(dead_code, unused_imports))]
 
 mod common;
 #[path = "support/files_host.rs"]
