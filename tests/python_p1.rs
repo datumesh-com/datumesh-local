@@ -52,7 +52,7 @@ mod files_host;
 mod table_import;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use common::{s, ManualClock, TempDir};
 use datumesh_core::json::{self, Value};
@@ -819,6 +819,9 @@ fn an_extra_column_is_e_py_output_and_the_message_says_how_to_return_more_than_o
 // is a home directory: an evaluation of that home neither takes nor leaves an in-process engine, so it reads the file
 // cache or compiles, as a new process would. (The value is the home, so tests running side by side do not meet.)
 
+/// `DATUMESH_PY_FRESH_ENGINE` is one variable for the whole process; the four tests that set it take this lock.
+static FRESH_ENGINE_LOCK: Mutex<()> = Mutex::new(());
+
 const WAITING: &str =
     "python: preparing the sandbox for this machine, once only (about a minute); later runs start at once";
 
@@ -859,6 +862,7 @@ fn cache_world(name: &str) -> World {
 
 #[test]
 fn the_first_evaluation_in_a_fresh_home_says_it_is_preparing_the_sandbox_once() {
+    let _lock = FRESH_ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _c = need_component!();
     let w = cache_world("py-cache-line");
     assert!(w.compiled_files().is_empty());
@@ -871,6 +875,7 @@ fn the_first_evaluation_in_a_fresh_home_says_it_is_preparing_the_sandbox_once() 
 
 #[test]
 fn a_new_process_uses_the_cache_and_starts_at_once() {
+    let _lock = FRESH_ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _c = need_component!();
     let w = cache_world("py-cache-used");
     let first = w.fresh_job(1);
@@ -891,6 +896,7 @@ fn a_new_process_uses_the_cache_and_starts_at_once() {
 
 #[test]
 fn a_damaged_cache_file_is_recompiled_and_replaced() {
+    let _lock = FRESH_ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _c = need_component!();
     let w = cache_world("py-cache-damaged");
     assert_eq!(w.fresh_job(1).code, 0);
@@ -914,6 +920,7 @@ fn a_damaged_cache_file_is_recompiled_and_replaced() {
 
 #[test]
 fn without_permission_to_write_components_nothing_is_kept_and_every_run_says_it_is_preparing() {
+    let _lock = FRESH_ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     // Root ignores directory permissions, so the directory could not be made unwritable: skip as root.
     if std::fs::metadata("/proc/self").map(|m| m.uid() == 0).unwrap_or(false) {
