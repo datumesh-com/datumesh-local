@@ -441,7 +441,22 @@ fn run_with_clock_info(
     err: &mut dyn Write,
     clock: Option<Arc<dyn datumesh_engine::Clock + Send + Sync>>,
 ) -> i32 {
-    match run_inner(info, args, out, err, clock) {
+    // Python: lines for the person waiting (the component's one compile) go to this run's error stream, unless this is the
+    // binary's own, on the process's stderr (they are then said at once).
+    #[cfg(feature = "python")]
+    let buffered = !REAL_STDERR.with(std::cell::Cell::get);
+    #[cfg(feature = "python")]
+    if buffered {
+        crate::python::buffer_notices();
+    }
+    let result = run_inner(info, args, out, err, clock);
+    #[cfg(feature = "python")]
+    if buffered {
+        for line in crate::python::unbuffer_notices() {
+            let _ = writeln!(err, "{line}");
+        }
+    }
+    match result {
         Ok(code) => code,
         Err(Failure::Usage(m)) => {
             let _ = writeln!(err, "{m}\nsee: datumesh {}--help", help_target(args));
@@ -511,7 +526,15 @@ pub fn main_with(info: CommandInfo) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
+    #[cfg(feature = "python")]
+    REAL_STDERR.with(|r| r.set(true));
     run_with(info, &args, &mut stdout.lock(), &mut stderr.lock())
+}
+
+#[cfg(feature = "python")]
+thread_local! {
+    /// Set by the binary's entry: this thread's error stream is the process's stderr.
+    static REAL_STDERR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 enum Failure {
@@ -783,6 +806,10 @@ fn run_inner(
                 let reason = reply.envelope().and_then(|v| v.get("reason").and_then(Value::as_str).map(str::to_string));
                 if let (Some(reason), Some("not_covered")) = (reason, reply.outcome().as_deref()) {
                     line.push_str(&format!("; not covered: {reason}"));
+                }
+                #[cfg(feature = "python")]
+                for waiting in crate::python::take_notices() {
+                    writeln!(err, "{waiting}").map_err(io)?;
                 }
                 writeln!(err, "{line}").map_err(io)?;
             }

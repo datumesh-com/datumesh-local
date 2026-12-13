@@ -11,7 +11,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
+use wasmtime::component::{HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{HostMonotonicClock, HostWallClock, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
@@ -166,12 +166,18 @@ pub(crate) struct Prepared {
     pre: AppPre<Host>,
 }
 
-/// Compiles the component's bytes (already checked against their hash).
-pub(crate) fn prepare(wasm: &[u8]) -> Result<Prepared, String> {
+/// Compiles the component's bytes (already checked against their hash), or loads the compiled form kept in `home`
+/// (`datumesh-pycache`); `compiling` is called once when it has to compile.
+pub(crate) fn prepare(
+    home: &std::path::Path,
+    sha: &str,
+    wasm: &[u8],
+    compiling: &mut dyn FnMut(),
+) -> Result<Prepared, String> {
     let mut cfg = Config::new();
     cfg.wasm_component_model(true).consume_fuel(true).cranelift_nan_canonicalization(true).wasm_relaxed_simd(false);
     let engine = Engine::new(&cfg).map_err(|e| format!("wasmtime: {e:#}"))?;
-    let component = Component::new(&engine, wasm).map_err(|e| format!("the component does not compile: {e:#}"))?;
+    let component = datumesh_pycache::load(&engine, home, sha, wasm, compiling)?;
     let mut linker: Linker<Host> = Linker::new(&engine);
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|e| format!("wasmtime-wasi: {e:#}"))?;
     App::add_to_linker::<Host, HasSelf<Host>>(&mut linker, |h| h).map_err(|e| format!("linker: {e:#}"))?;

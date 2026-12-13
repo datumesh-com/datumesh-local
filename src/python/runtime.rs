@@ -99,12 +99,25 @@ impl PythonRuntime {
                 path.display()
             ));
         }
+        // Test switch (cargo feature `test-switches`, never in a release): for the home named by DATUMESH_PY_FRESH_ENGINE no engine is taken from or left in the process,
+        // as in a new process (the compiled file in the home is still read).
+        let home = self.components.parent().unwrap_or(&self.components);
+        #[cfg(feature = "test-switches")]
+        let fresh = std::env::var_os("DATUMESH_PY_FRESH_ENGINE").is_some_and(|h| std::path::Path::new(&h) == home);
+        #[cfg(not(feature = "test-switches"))]
+        let fresh = false;
+        let prepare = || {
+            super::host::prepare(home, COMPONENT_SHA256, &bytes, &mut || super::notice(super::WAITING)).map(Arc::new)
+        };
+        if fresh {
+            return prepare();
+        }
         let mut cache = COMPILED.lock().unwrap_or_else(|p| p.into_inner());
         let map = cache.get_or_insert_with(HashMap::new);
         if let Some(p) = map.get(COMPONENT_SHA256) {
             return Ok(p.clone());
         }
-        let p = Arc::new(super::host::prepare(&bytes)?);
+        let p = prepare()?;
         map.insert(COMPONENT_SHA256.to_string(), p.clone());
         Ok(p)
     }
@@ -316,6 +329,18 @@ type Table = (Vec<(Args, Scalar)>, HashMap<Vec<String>, usize>);
 fn decode(text: &str, plan: &Plan) -> Result<Table, (Fault, String)> {
     let out = |m: String| (Fault::PyOutput, m);
     let v = json::parse(text.as_bytes()).map_err(|e| out(format!("the component's table is not JSON: {e}")))?;
+    // Columns beyond the signature's (the component passes them through): a function returns one value a row.
+    if let Some(Value::Array(columns)) = v.get("columns") {
+        let mut extra: Vec<&str> =
+            columns.iter().filter_map(Value::as_str).filter(|c| !plan.outputs.iter().any(|o| o == c)).collect();
+        if !extra.is_empty() {
+            extra.sort_unstable();
+            return Err(out(format!(
+                "the table has columns the signature does not declare: {}. A function returns one value a row; for more than one measure, define one function for each, or return one long table with the measure as a key column.",
+                extra.join(", ")
+            )));
+        }
+    }
     let Some(Value::Array(rows)) = v.get("rows") else { return Err(out("the component's table has no rows".into())) };
     let mut table = Vec::new();
     let mut index: HashMap<Vec<String>, usize> = HashMap::new();
