@@ -110,8 +110,8 @@ fn publish_args() -> Vec<String> {
 
 /// A read-only connection to a home's store, as another program opens it.
 fn reader(home: &Path) -> rusqlite::Connection {
-    let c = rusqlite::Connection::open_with_flags(store_path(home), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap();
+    let c =
+        rusqlite::Connection::open_with_flags(store_path(home), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     c.busy_timeout(Duration::from_secs(30)).unwrap();
     c
 }
