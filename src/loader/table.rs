@@ -609,8 +609,15 @@ impl Plan {
     }
 
     /// The function line `{bound, function, signature}` (T9.2).
-    fn function_line(&self, bound: &str) -> Value {
-        obj(vec![("bound", s(bound)), ("function", s(self.function.clone())), ("signature", self.signature())])
+    /// With no bound (`--out` with times left to the run) the line has none: the publish starts the binding.
+    fn function_line(&self, bound: Option<&str>) -> Value {
+        let mut members = Vec::new();
+        if let Some(b) = bound {
+            members.push(("bound", s(b)));
+        }
+        members.push(("function", s(self.function.clone())));
+        members.push(("signature", self.signature()));
+        obj(members)
     }
 
     /// The catalogue line, when the description has one (T9.2).
@@ -625,18 +632,22 @@ impl Plan {
     }
 
     /// The cell line of a lean cell at its `asof` (= `tx`, T2, T9.2).
-    fn cell_line(&self, c: &LeanCell, asof: &str) -> Value {
+    /// With `leave_times` (`--out`, no `--asof`) the line has no `asof` and no `tx`: the publish's clock gives both.
+    fn cell_line(&self, c: &LeanCell, asof: &str, leave_times: bool) -> Value {
         let args = Value::Object(
             self.args.iter().zip(&c.keys).map(|(a, k)| (a.name.clone(), Self::typed(&a.ty, k))).collect(),
         );
-        let mut members = vec![
-            ("asof", s(asof)),
-            ("cell", obj(vec![("args", args), ("fn", s(self.function.clone()))])),
-            ("licence", s(self.licence.clone())),
-            ("summary", s(self.summary.clone())),
-            ("tx", s(asof)),
-            ("value", Self::typed(&self.returns_ty, &c.value)),
-        ];
+        let mut members = Vec::new();
+        if !leave_times {
+            members.push(("asof", s(asof)));
+        }
+        members.push(("cell", obj(vec![("args", args), ("fn", s(self.function.clone()))])));
+        members.push(("licence", s(self.licence.clone())));
+        members.push(("summary", s(self.summary.clone())));
+        if !leave_times {
+            members.push(("tx", s(asof)));
+        }
+        members.push(("value", Self::typed(&self.returns_ty, &c.value)));
         if let Who::Relayed { name, url, retrieved } = &self.who {
             let retrieved = retrieved.clone().or_else(|| self.retrieved.clone()).unwrap_or_else(|| asof.to_string());
             members.push((
@@ -1099,7 +1110,8 @@ impl Keeper<'_> {
         if self.min_tx.as_ref().is_none_or(|m| stamp < *m) {
             self.min_tx = Some(stamp.clone());
         }
-        let line = self.plan.cell_line(&c, &stamp);
+        let leave_times = c.asof.is_none() && matches!(self.target, Target::Out(_));
+        let line = self.plan.cell_line(&c, &stamp, leave_times);
         if self.target == Target::Publish {
             if let Some(r) = self.resolver {
                 if let Some((value, _asof)) = r.latest_version_of(&line) {
@@ -1686,7 +1698,21 @@ fn keep(
         r.flush().map_err(io_refused)?;
     }
 
-    let bound = plan.bound.clone().or(min_tx).unwrap_or_else(|| STAMP.to_string());
+    // `--out` with no bound and no asof leaves the start to the publish: the function line has no bound.
+    // `--out` with no bound and no asof leaves the start to the publish: the function line has no bound.
+    if matches!(target, Target::Publish | Target::Folder(_)) {
+        // The lines that go to the one call: the accepted rows, less those the mesh already holds (not written).
+        let rows = counts.accepted.saturating_sub(counts.unchanged);
+        if let Some(text) = memory_refusal(rows, free_memory()) {
+            cleanup(&body_path, &lines_path, &target);
+            return refused(text);
+        }
+    }
+    let bound = match (&target, plan.bound.clone().or(min_tx)) {
+        (Target::Out(_), None) => None,
+        (Target::Out(_), Some(b)) if b == STAMP => None,
+        (_, b) => Some(b.unwrap_or_else(|| STAMP.to_string())),
+    };
     let now_final = datumesh_engine::SystemClock.now();
     if let Ok(mut at) = run_clock.0.lock() {
         *at = now_final.clone();
@@ -1694,7 +1720,7 @@ fn keep(
     let header = |with_function: bool| -> Vec<Value> {
         let mut v = Vec::new();
         if with_function {
-            v.push(plan.function_line(&bound));
+            v.push(plan.function_line(bound.as_deref()));
         }
         if let Some(c) = plan.catalog_line() {
             v.push(c);
