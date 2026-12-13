@@ -1,0 +1,4 @@
+exit 0
+--- stdout
+{"function":"local.invalid/fx/reference","normalised":"0","published":"local","read":"25000","rejected":"0","skipped":"0","unchanged":"0","written":"25000"}
+--- stderr
