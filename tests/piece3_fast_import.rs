@@ -1,7 +1,8 @@
-//! Piece 3: a fast `import-table --publish` into the local mesh (CONTRACT-piece3-store-batch.md; the planner's ruling
-//! of 13 Dec, section 1). Local opens the store's write batch around its own import, in groups of up to 10,000 cells,
-//! and keeps calling the http crate's publish code (`Resolver::publish_cells`, `publish_stored_with`) unchanged. No new
-//! flag, no new name; the command's flags and output are unchanged.
+//! Piece 3: a fast `import-table --publish` into the local mesh (CONTRACT-piece3-final.md; the planner's approval of the
+//! revised piece 3 in to/build 2026-12-13-04, section 1). The store's `put_cells` writes each of http's calls (up to
+//! 1,000 cells, http 0.7.0's `CHUNK`) in one transaction; local writes its index rows for a file in one transaction per
+//! 1,000 cells. Local keeps calling the http crate's publish code (`Resolver::publish_cells`, `publish_stored_with`)
+//! unchanged. No new flag, no new name; the command's flags and output are unchanged.
 //!
 //! * **The equality check.** One 10,000-row table (fx_reference-shaped: two keys and a unit), the same key: the new
 //!   path (`import-table --publish`) against the old one, run here with the crates that do not change: the same lines
@@ -10,15 +11,20 @@
 //!   file's order, the binding, the descriptor; every receipt verifies; every value reads back. The time-free part (the
 //!   cells and values in order, and the printed reports) is also pinned by golden files made from v0.6.0 (13b6daf)
 //!   before the change (`DATUMESH_FI_BLESS=1` rewrites them; only ever on v0.6.0).
-//! * **Whole groups.** A reader in another process during an import of 25,000 rows sees 0, 10,000, 20,000 or 25,000
-//!   cells (receipts and versions alike), never a count in between, and the binding only with the first group.
+//! * **Whole groups.** A group is one of http's `put_cells` calls: 1,000 cells. A reader in another process during an
+//!   import of 25,000 rows sees a multiple of 1,000 cells (receipts and versions alike), or the total, never a count in
+//!   between; the binding before or with the first group, never cells without it.
 //! * **Crash safety.** An import killed after its first group leaves whole groups only, every cell present verifies,
 //!   and a rerun of the same file writes the rest and reports the others as unchanged.
-//! * **The binding case.** A file that binds the function and then publishes its cells, in one group: all or nothing.
+//! * **The binding.** The function's binding commits before its cells, in its own transaction (as today): a reader
+//!   may see the binding alone, never cells without it.
 //! * **The measure** (`#[ignore]`): cells per second at `DATUMESH_FI_ROWS` rows (100,000 by default), in a release build.
 //!
 //! Before the change (v0.6.0): the equality check and the unchanged output pass (they pin today's behaviour); whole
 //! groups, crash safety and the binding case fail (each cell is its own transaction).
+//!
+//! Test changes approved by the planner (2026-12-13-04): groups of 1,000 (were 10,000, the dropped write batch's),
+//! and the binding before its cells (was: in the first group).
 
 #![cfg(unix)]
 
@@ -47,8 +53,10 @@ use table_import::{count, import, import_report, path_str, scalar, str_of};
 /// The function, as a user names it, and in full.
 const FN: &str = "local/fx/reference";
 const FN_FULL: &str = "local.invalid/fx/reference";
-/// The group size of the ruling (a constant of local, not a setting).
-const GROUP: usize = 10_000;
+/// The rows of the equality check (and of its golden files).
+const ROWS: usize = 10_000;
+/// A group: one of http 0.7.0's `put_cells` calls (its `CHUNK`), one transaction of the store (planner 2026-12-13-04).
+const GROUP: usize = 1_000;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Homes, flags and the store as another program reads it
@@ -311,7 +319,7 @@ fn first_difference(a: &[u8], b: &[u8]) -> String {
 #[test]
 fn ten_thousand_rows_by_the_new_path_equal_the_old_path_byte_for_byte() {
     let dir = TempDir::new("p3-equal");
-    let csv = write_fx_csv(dir.path(), "fx.csv", GROUP, &[]);
+    let csv = write_fx_csv(dir.path(), "fx.csv", ROWS, &[]);
 
     // The new path: the command as a user runs it.
     let new = home(dir.path(), "new");
@@ -319,9 +327,9 @@ fn ten_thousand_rows_by_the_new_path_equal_the_old_path_byte_for_byte() {
     assert_eq!(code, 0, "the import\nstdout: {out}\nstderr: {err}");
     golden("fx10000-first.txt", &printed(&new, code, &out, &err));
     let r = import_report(&out);
-    assert_eq!((count(&r, "written"), count(&r, "unchanged")), (GROUP, 0));
+    assert_eq!((count(&r, "written"), count(&r, "unchanged")), (ROWS, 0));
     let got = versions(&new);
-    assert_rows_in_order(&got, GROUP);
+    assert_rows_in_order(&got, ROWS);
     golden("fx10000-versions.txt", &listing_digest(&got));
     let at = got[0].tx.clone();
     assert!(got.iter().all(|s| s.tx == at), "one instant for the run's cells");
@@ -351,7 +359,7 @@ fn ten_thousand_rows_by_the_new_path_equal_the_old_path_byte_for_byte() {
     }
 
     // Every value reads back, through the command.
-    for i in [0, 1, 29, 30, 4_999, GROUP - 1] {
+    for i in [0, 1, 29, 30, 4_999, ROWS - 1] {
         let (c, d, v) = row(i, 0);
         let call = format!(r#"{FN}(currency: "{c}", date: {d})"#);
         let (code, out, err) = dm(&new, &["get", &call]);
@@ -362,13 +370,13 @@ fn ten_thousand_rows_by_the_new_path_equal_the_old_path_byte_for_byte() {
     }
 
     // A rerun with three values changed: three written, the rest unchanged, printed as before.
-    let changed = write_fx_csv(dir.path(), "fx-changed.csv", GROUP, &[7, 5_000, GROUP - 1]);
+    let changed = write_fx_csv(dir.path(), "fx-changed.csv", ROWS, &[7, 5_000, ROWS - 1]);
     let (code, out, err) = import(&new, &path_str(&changed), &publish_args());
     assert_eq!(code, 0, "the rerun\nstdout: {out}\nstderr: {err}");
     golden("fx10000-changed.txt", &printed(&new, code, &out, &err));
     let r = import_report(&out);
-    assert_eq!((count(&r, "written"), count(&r, "unchanged")), (3, GROUP - 3));
-    assert_eq!(versions(&new).len(), GROUP + 3);
+    assert_eq!((count(&r, "written"), count(&r, "unchanged")), (3, ROWS - 3));
+    assert_eq!(versions(&new).len(), ROWS + 3);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -439,26 +447,40 @@ fn import_watched(home: &Path, csv: &Path) -> (Vec<(i64, i64, i64)>, (i32, Strin
     (seen, result)
 }
 
+/// The states a reader saw that are not whole groups of `total` cells: receipts and versions apart, a count that is not
+/// a multiple of `GROUP` nor the total, or cells without the binding.
+fn not_whole(seen: &[(i64, i64, i64)], total: i64) -> Vec<(i64, i64, i64)> {
+    seen.iter()
+        .filter(|(r, v, b)| r != v || (v % GROUP as i64 != 0 && *v != total) || (*v > 0 && *b != 1) || *b > 1)
+        .copied()
+        .collect()
+}
+
 #[test]
 fn a_reader_in_another_process_sees_whole_groups_only() {
     let dir = TempDir::new("p3-groups");
-    let csv = write_fx_csv(dir.path(), "fx.csv", 25_000, &[]);
+    let n = 25_000;
+    let csv = write_fx_csv(dir.path(), "fx.csv", n, &[]);
     let h = home(dir.path(), "home");
     let (seen, (code, out, err)) = import_watched(&h, &csv);
     assert_eq!(code, 0, "the import\nstdout: {out}\nstderr: {err}");
     golden("fx25000-first.txt", &printed(&h, code, &out, &err));
-    let allowed = [(0, 0, 0), (10_000, 10_000, 1), (20_000, 20_000, 1), (25_000, 25_000, 1)];
-    for s in &seen {
-        assert!(allowed.contains(s), "the reader saw {s:?}: only whole groups, the binding with the first; all: {seen:?}");
-    }
-    assert!(seen.contains(&(25_000, 25_000, 1)), "the reader saw the end: {seen:?}");
+    let bad = not_whole(&seen, n as i64);
+    assert!(
+        bad.is_empty(),
+        "only whole groups of {GROUP} (or the total), the binding before or with the first: {} of {} states are not, the first {:?}",
+        bad.len(),
+        seen.len(),
+        &bad[..bad.len().min(5)]
+    );
+    assert!(seen.contains(&(n as i64, n as i64, 1)), "the reader saw the end ({} states)", seen.len());
     let stored = versions(&h);
-    assert_rows_in_order(&stored, 25_000);
+    assert_rows_in_order(&stored, n);
     assert_all_verify(&h, &stored);
 }
 
 #[test]
-fn a_file_that_binds_the_function_and_publishes_its_cells_is_one_group() {
+fn the_binding_commits_before_its_cells_in_its_own_transaction() {
     let dir = TempDir::new("p3-binding");
     let n = 2_500;
     let csv = write_fx_csv(dir.path(), "fx.csv", n, &[]);
@@ -467,11 +489,21 @@ fn a_file_that_binds_the_function_and_publishes_its_cells_is_one_group() {
     assert_eq!(code, 0, "the import\nstdout: {out}\nstderr: {err}");
     let r = import_report(&out);
     assert_eq!(count(&r, "written"), n);
-    let all = (n as i64, n as i64, 1);
-    for s in &seen {
-        assert!(*s == (0, 0, 0) || *s == all, "the binding and its cells together, or nothing: {s:?}; all: {seen:?}");
-    }
-    assert!(seen.contains(&all), "the reader saw the end: {seen:?}");
+    // Allowed: nothing; the binding alone; the binding with 1,000, 2,000 or all 2,500 cells. Never cells without it.
+    let allowed = [(0, 0, 0), (0, 0, 1), (1_000, 1_000, 1), (2_000, 2_000, 1), (n as i64, n as i64, 1)];
+    let bad: Vec<_> = seen.iter().filter(|s| !allowed.contains(s)).collect();
+    assert!(
+        bad.is_empty(),
+        "the binding first, then whole groups: {} of {} states are not, the first {:?}",
+        bad.len(),
+        seen.len(),
+        &bad[..bad.len().min(5)]
+    );
+    assert!(seen.contains(&(n as i64, n as i64, 1)), "the reader saw the end ({} states)", seen.len());
+    // The binding is stored with its own start, no later than its cells' tx.
+    let start = texts(&h, &format!("SELECT tx FROM name_bindings WHERE fn_name = '{FN_FULL}'"));
+    let first_tx = versions(&h)[0].tx.clone();
+    assert!(start.len() == 1 && start[0][0] <= first_tx, "one binding, from {start:?}, by {first_tx}");
     let (c, d, v) = row(n - 1, 0);
     let (code, out, err) = dm(&h, &["get", &format!(r#"{FN}(currency: "{c}", date: {d})"#)]);
     assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
