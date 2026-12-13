@@ -39,6 +39,8 @@ resolver = [
 # wasm32 bindings: the core's verification and call parsing (not the engine). Build with
 # `--no-default-features --features wasm --target wasm32-unknown-unknown`.
 wasm = ["dep:wasm-bindgen"]
+# The test switches (DATUMESH_TEST_FREE_MEMORY, DATUMESH_TEST_FAIL_CHUNK); release builds do not enable it.
+test-switches = []
 
 [dependencies]
 datumesh-core = "0.4.0"

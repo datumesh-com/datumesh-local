@@ -166,6 +166,7 @@ fn the_help_has_the_allow_chunks_line_as_the_owner_gave_it() {
 }
 
 #[test]
+#[cfg(feature = "test-switches")]
 fn the_memory_refusal_ends_with_the_allow_chunks_tail_on_publish_and_to_folder() {
     let _g = env_lock();
     let dir = TempDir::new("chunks-refusal");
@@ -190,6 +191,7 @@ fn the_memory_refusal_ends_with_the_allow_chunks_tail_on_publish_and_to_folder()
 }
 
 #[test]
+#[cfg(feature = "test-switches")]
 fn allow_chunks_skips_the_refusal_and_loads_a_table_that_crosses_chunk_boundaries() {
     let _g = env_lock();
     let dir = TempDir::new("chunks-cross");
@@ -242,6 +244,7 @@ fn allow_chunks_skips_the_refusal_and_loads_a_table_that_crosses_chunk_boundarie
 }
 
 #[test]
+#[cfg(feature = "test-switches")]
 fn a_failure_part_way_leaves_the_published_chunks_and_a_rerun_finishes_without_duplicates() {
     let _g = env_lock();
     let dir = TempDir::new("chunks-fail");
@@ -295,6 +298,7 @@ fn a_failure_part_way_leaves_the_published_chunks_and_a_rerun_finishes_without_d
 }
 
 #[test]
+#[cfg(feature = "test-switches")]
 fn a_failure_part_way_on_to_folder_leaves_the_chunks_and_a_rerun_finishes() {
     let _g = env_lock();
     let dir = TempDir::new("chunks-fail-folder");
