@@ -1,0 +1,62 @@
+//! Python functions, stage P1: a build without the cargo feature `python` (see python_p1.rs for the names). It runs only
+//! when the feature is off (the default build): the mesh has no Python runtime, so a function whose descriptor is
+//! `lang: python` (defined from a descriptor, as it would arrive from elsewhere) answers `E_EVAL_UNAVAILABLE`, and
+//! `define --python` is refused with a message that says the build has no Python runtime and names the feature.
+
+#![cfg(all(unix, not(feature = "python")))]
+
+mod common;
+#[path = "support/files_host.rs"]
+mod files_host;
+
+use common::TempDir;
+use datumesh_core::json::{self, Value};
+use files_host::{dm, envelope, jcs, publisher_home, q};
+
+const SIG: &str = r#"{"args": {"customer": {"type": "string", "valid": false}}, "order": ["customer"], "returns": {"type": "number", "unit": "1"}}"#;
+const BODY: &str = "from decimal import Decimal\n\n\ndef f():\n    return [{\"customer\": \"C1\", \"value\": Decimal(1)}]\n";
+const RUNTIME: &str = "sha256:b44568db430f0bc6769b24dd0188b0ee9822ce1898699306e943ddea5b3331a9";
+
+#[test]
+fn a_python_function_answers_e_eval_unavailable_without_the_feature() {
+    let dir = TempDir::new("py-nofeature-get");
+    let home = publisher_home(dir.path());
+    let (code, out, err) = dm(&home, &["define", "local/f", "--stored", "--signature", SIG]);
+    assert_eq!(code, 0, "{out}{err}");
+    let sig = json::parse(SIG.as_bytes()).unwrap();
+    let descriptor = format!(
+        r#"{{"code": {{"body": {}, "lang": "python", "runtime": "{RUNTIME}"}}, "inputs": ["local.invalid/f"], "signature": {}}}"#,
+        q(BODY),
+        jcs(&sig)
+    );
+    let file = dir.path().join("totals.json");
+    std::fs::write(&file, descriptor).unwrap();
+    let (code, out, err) = dm(&home, &["define", "local/totals", "--descriptor", &file.to_string_lossy()]);
+    assert_eq!(code, 0, "a descriptor of another language is stored as an opaque body: {out}{err}");
+    let (code, out, err) = dm(&home, &["get", r#"local/totals(customer: "C1")"#]);
+    assert_ne!(code, 0, "{out}{err}");
+    let env = envelope(&out);
+    assert_eq!(env.get("error"), Some(&Value::String("E_EVAL_UNAVAILABLE".into())), "{out}");
+    assert!(!out.contains("panicked") && !err.contains("panicked"));
+}
+
+#[test]
+fn define_python_is_refused_without_the_feature_with_a_clear_message() {
+    let dir = TempDir::new("py-nofeature-define");
+    let home = publisher_home(dir.path());
+    let (code, _, err) = dm(&home, &["define", "local/f", "--stored", "--signature", SIG]);
+    assert_eq!(code, 0, "{err}");
+    let script = dir.path().join("s.py");
+    std::fs::write(&script, BODY).unwrap();
+    let (code, out, err) = dm(
+        &home,
+        &["define", "local/totals", "--python", &script.to_string_lossy(), "--signature", SIG, "--input", "local/f"],
+    );
+    assert_ne!(code, 0, "{out}{err}");
+    let all = format!("{out}{err}").to_lowercase();
+    assert!(all.contains("python") && all.contains("feature"), "says this build has no Python runtime: {all}");
+    assert!(!all.contains("panicked"), "{all}");
+    // Nothing was bound.
+    let (code, _, _) = dm(&home, &["describe", "local/totals"]);
+    assert_ne!(code, 0, "nothing was defined");
+}
