@@ -16,7 +16,7 @@ use files_host::{dm, envelope, jcs, publisher_home, q};
 const SIG: &str = r#"{"args": {"customer": {"type": "string", "valid": false}}, "order": ["customer"], "returns": {"type": "number", "unit": "1"}}"#;
 const BODY: &str =
     "from decimal import Decimal\n\n\ndef f():\n    return [{\"customer\": \"C1\", \"value\": Decimal(1)}]\n";
-const RUNTIME: &str = "sha256:b44568db430f0bc6769b24dd0188b0ee9822ce1898699306e943ddea5b3331a9";
+const RUNTIME: &str = "sha256:d53474859d28207c8d1fbb0c1ef9bd20151dd415538254ef31b63ab6dee8bf5c";
 
 #[test]
 fn a_python_function_answers_e_eval_unavailable_without_the_feature() {

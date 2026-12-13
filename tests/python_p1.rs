@@ -59,7 +59,7 @@ use datumesh_core::json::{self, Value};
 use datumesh_local::{Config, Resolver};
 use files_host::{envelope, jcs, q, receipt_of, write_fixed_key};
 
-const COMPONENT_SHA: &str = "b44568db430f0bc6769b24dd0188b0ee9822ce1898699306e943ddea5b3331a9";
+const COMPONENT_SHA: &str = "d53474859d28207c8d1fbb0c1ef9bd20151dd415538254ef31b63ab6dee8bf5c";
 const T0: &str = "2026-10-01T00:00:00.000000Z";
 const T1: &str = "2026-11-01T10:00:00.000000Z";
 const T2: &str = "2026-11-02T10:00:00.000000Z";
