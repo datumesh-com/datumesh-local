@@ -423,9 +423,12 @@ fn child(test: &str, envs: &[(&str, &Path)]) -> std::process::Child {
     c.spawn().unwrap()
 }
 
+/// The states a reader saw (receipts, versions, bindings) and the command's (code, stdout, stderr).
+type Watched = (Vec<(i64, i64, i64)>, (i32, String, String));
+
 /// Runs `import-table --publish` of `csv` into `home` here, with a reader process watching the store; the states it
 /// saw and the command's output.
-fn import_watched(home: &Path, csv: &Path) -> (Vec<(i64, i64, i64)>, (i32, String, String)) {
+fn import_watched(home: &Path, csv: &Path) -> Watched {
     let mut watcher = child("piece3_child_reader", &[(READER_HOME, home)]);
     let t = Instant::now();
     while !home.join("reader-ready").exists() {
