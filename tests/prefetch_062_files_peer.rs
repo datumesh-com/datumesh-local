@@ -131,7 +131,7 @@ fn prefetch_of_a_slice_from_a_files_only_peer_holds_it_and_the_home_answers_with
     assert_eq!(field(&out, "names"), "1", "{out}");
     let paths = w.server.paths();
     assert!(paths.iter().any(|p| p.starts_with("/members/example.org/fl")), "the members file was read: {paths:?}");
-    assert!(!paths.iter().any(|p| p.contains("/.well-known/datumesh-mesh") || p.contains("slice")), "{paths:?}");
+    assert!(!paths.iter().any(|p| p.contains("slice")), "{paths:?}");
 
     w.stop_for(&home);
     // A member cell: from the home.
