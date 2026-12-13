@@ -3,7 +3,7 @@
 //!
 //! The file is one JSON object `{"entries": [{"short", "full", "tx"}, ...]}`. Each entry says
 //! that `short` stands for `full` from the instant `tx` on. A `short` ending in `/` is a prefix
-//! entry (`{"short": "ecb/", "full": "mesh-test.datumesh.com/ecb/", ...}`, `full` then ends in
+//! entry (`{"short": "ecb/", "full": "datumesh.com/relay/ecb.europa.eu/", ...}`, `full` then ends in
 //! `/` too); any other `short` is a bare name. A request that resolves a bare name to a class
 //! not under `datumesh.com/std/` is refused with a local error (see the resolver).
 //! In step 2.2 the file is produced from the cells `datumesh.com/std/default(name: "<short>")`:
@@ -14,8 +14,9 @@
 //!
 //! A request is resolved at its asof (`?asof=`, else now): for each short name, the entry with
 //! the greatest `tx` not after the asof ([`AliasMap::at`]). Entries with a later `tx` do not
-//! exist yet. The default map, installed at first run, is `local/` → `local.invalid/` and the test
-//! mesh's `scripture/` and `ecb/`.
+//! exist yet. The default map, installed at first run (`defaults/aliases.json`), is `local/` → `local.invalid/`,
+//! `scripture/` and `earth/` under `datumesh.com/`, and the relays `ecb/`, `boe/` and `treasury/` under
+//! `datumesh.com/relay/` (`ecb/` is `datumesh.com/relay/ecb.europa.eu/`).
 //!
 //! A request written with a short name is resolved to its full name before anything else, so
 //! the receipt answering it, and every envelope, records the full name (SPEC 5.8: short names

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1 (unreleased)
+
+Patch: a faster `import-table --publish` (piece 3, CONTRACT-piece3-final.md) and one name rule for `import-table` (fault 1). Tests first: `tests/piece3_fast_import.rs`, `tests/import_table_061_routes.rs`. Best with datumesh-store 0.8.1 (one transaction a `put_cells` call), which this release was built against; it still builds and works with 0.8.0.
+
+- **Faster `import-table --publish`.** `Resolver::publish_cells` writes its index rows (`hold_cell` and the like, in `index.sqlite`) in one transaction per 1,000 cells instead of one commit a cell, and no longer re-reads what the publish already answers: the name's binding at the cell's tx is read once for the cell (it was read twice), and whether a name is bound at all once a name (it was once a cell). The flags and the printed output of `import-table` are unchanged (the golden tests check it). The store's part is in datumesh-store 0.8.1.
+  - A reader of the store in another process sees whole groups: http's calls of 1,000 cells (or the total). The function's binding commits before its cells, in its own transaction.
+- **Fault 1: one name rule for `import-table`.** Before, `import-table --out --function local/f` was refused with `E_CANON_NAME` (it wanted `local.invalid/f`), and `--publish` refused `@local/f` and `local.invalid/f` with "not under local/". Now every route (`--out`, `--publish`, `--to-folder`, the dry run) takes `local/f`, `@local/f` and `local.invalid/f` (part D, D24) and writes `local.invalid/f`: `--out` gives one file for the three spellings, naming `local.invalid/f` in the function, catalogue and cell lines and in the report.
+- **Fault 2 (`--out`, then `datumesh publish <file>`, refused by rule A): not fixed yet.** PLACEHOLDER: waits for the planner's approval of three test changes (CONTRACT-piece3-final.md); the entry is written with the fix.
+- **Test helpers.** The closed-port helpers of `tests/files_trial2.rs` and `tests/p6_fixes.rs` hold a bound, never-listening socket, so no other test can take the port (owner-approved; no assertion changed).
+- **Text.** The comment of `src/alias.rs` said the default `ecb/` goes to the test mesh; the default map sends `ecb/` to `datumesh.com/relay/ecb.europa.eu/`, and the comment says so.
+
 ## 0.6.0 (2026-12-12)
 
 Units, integer, year and month (CONTRACT-units-year-integer.md; spec-0.7.3, D136 to D141). Tests first: `tests/units_round.rs`.
