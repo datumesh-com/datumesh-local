@@ -945,3 +945,250 @@ fn without_permission_to_write_components_nothing_is_kept_and_every_run_says_it_
     }
     assert!(w.compiled_files().is_empty(), "nothing could be kept: {:?}", w.compiled_files());
 }
+
+// =====================================================================================================================
+// 12. `datumesh run <name>` (owner: "run, and get still runs it")
+//
+// `run` runs a Python function's job on purpose and shows its result:
+//   written:  stdout `run <name>: <n> rows written in <secs> s, fuel used <n>, as of <asof>` (secs: two decimals), exit 0;
+//   current:  stdout `run <name>: <n> rows are current as of <asof>; nothing to run`, exit 0, nothing evaluated or stored;
+//   a fault:  stderr `run <name>: <code>: <detail> (no rows written; the fault is kept until an input changes)`, exit 1;
+//             the fault is memoised, so a second `run` prints the same line without evaluating;
+//   a failure (E_PY_TRAP, E_PY_BUDGET): exit 1 with the code and the detail; a second `run` evaluates again;
+//   a name that is not a Python function: exit 2, `run: <name> is not a Python function`.
+// "Without evaluating" is seen as the other tests see it: the component is taken away, or the clock's stamps stay.
+
+/// `run <name>: <n> rows written in <secs> s, fuel used <n>, as of <asof>` taken apart: (n, fuel, asof).
+fn parse_written(line: &str, name: &str) -> (u64, u64, String) {
+    let rest = line
+        .strip_prefix(&format!("run {name}: "))
+        .unwrap_or_else(|| panic!("a `run {name}: ` line: {line:?}"));
+    let (n, rest) = rest.split_once(" rows written in ").unwrap_or_else(|| panic!("rows written: {line:?}"));
+    let (secs, rest) = rest.split_once(" s, fuel used ").unwrap_or_else(|| panic!("secs and fuel: {line:?}"));
+    let (fuel, asof) = rest.split_once(", as of ").unwrap_or_else(|| panic!("fuel and asof: {line:?}"));
+    let (whole_part, frac) = secs.split_once('.').unwrap_or_else(|| panic!("secs has a point: {line:?}"));
+    assert!(
+        !whole_part.is_empty() && whole_part.bytes().all(|b| b.is_ascii_digit()),
+        "secs is a number: {line:?}"
+    );
+    assert!(frac.len() == 2 && frac.bytes().all(|b| b.is_ascii_digit()), "secs has two decimals: {line:?}");
+    assert!(!asof.is_empty() && asof.starts_with("20") && !asof.contains(' '), "an asof: {line:?}");
+    (n.parse().unwrap(), fuel.parse().unwrap(), asof.to_string())
+}
+
+/// `run <name>: <n> rows are current as of <asof>; nothing to run` taken apart: (n, asof).
+fn parse_current(line: &str, name: &str) -> (u64, String) {
+    let rest = line
+        .strip_prefix(&format!("run {name}: "))
+        .unwrap_or_else(|| panic!("a `run {name}: ` line: {line:?}"));
+    let (n, rest) = rest.split_once(" rows are current as of ").unwrap_or_else(|| panic!("rows are current: {line:?}"));
+    let asof = rest.strip_suffix("; nothing to run").unwrap_or_else(|| panic!("nothing to run: {line:?}"));
+    assert!(!asof.is_empty() && asof.starts_with("20") && !asof.contains(' '), "an asof: {line:?}");
+    (n.parse().unwrap(), asof.to_string())
+}
+
+const OWED_SIG: &str = r#"{"args": {"customer": {"type": "string", "valid": false}}, "order": ["customer"], "returns": {"type": "number", "unit": "EUR"}}"#;
+const OWED_CUSTOMERS: [&str; 4] = ["Acme", "Birch", "Cedar", "Delta"];
+
+fn ledger_csv() -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/python-p1/ledger.csv")).unwrap()
+}
+
+/// A home with the ledger and `local/owed` defined (the stop-2 job: four rows), clock at T0, nothing computed.
+fn owed_world(name: &str) -> World {
+    let w = World::new(name, true);
+    w.import_file("local/ledger", &["name=ledger"], &ledger_csv());
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/python-p1/stop2.py");
+    let (code, out, err) = w.run(&[
+        "define",
+        "local/owed",
+        "--python",
+        &script.to_string_lossy(),
+        "--signature",
+        OWED_SIG,
+        "--input",
+        "local/ledger",
+    ]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    w
+}
+
+fn owed(w: &World, c: &str) -> Got {
+    w.get(&format!(r#"local/owed(customer: "{c}")"#))
+}
+
+fn one_line(out: &str) -> &str {
+    assert_eq!(out.lines().count(), 1, "exactly one line on stdout: {out:?}");
+    out.lines().next().unwrap()
+}
+
+#[test]
+fn run_of_a_table_not_yet_computed_stores_every_row_and_get_then_answers_from_the_store() {
+    let _c = need_component!();
+    let w = owed_world("py-run-fresh");
+    w.clock.set(T1);
+    let (code, out, err) = w.run(&["run", "local/owed"]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    let (rows, _fuel, asof) = parse_written(one_line(&out), "local/owed");
+    assert_eq!(rows, 4, "{out}");
+    assert!(!asof.is_empty());
+    // Every row is stored: get answers with the component gone and the clock moved on, with the run's stamps.
+    w.unlink_component();
+    w.clock.set(T2);
+    let mut by_run = Vec::new();
+    for c in OWED_CUSTOMERS {
+        let g = owed(&w, c);
+        assert_eq!(g.code, 0, "{c}: {}", g.all());
+        assert_eq!(g.outcome(), "ok", "{c}");
+        assert!(s(&g.receipt(), "issued").starts_with("2026-11-01"), "{c}: stored by the run at T1");
+        by_run.push(receipt_of(&g.env).0);
+        w.verifies(&g.receipt());
+    }
+    // The receipts are the ones a get-triggered evaluation stores in a second fresh home (same key, same clock).
+    let w2 = owed_world("py-run-fresh-get");
+    w2.clock.set(T1);
+    let mut by_get = Vec::new();
+    for c in OWED_CUSTOMERS {
+        let g = owed(&w2, c);
+        assert_eq!(g.code, 0, "{c}: {}", g.all());
+        by_get.push(receipt_of(&g.env).0);
+    }
+    assert_eq!(by_run, by_get, "run and get store the same bits");
+}
+
+#[test]
+fn run_of_a_table_that_is_current_evaluates_nothing_and_stores_nothing() {
+    let _c = need_component!();
+    let w = owed_world("py-run-current");
+    w.clock.set(T1);
+    let (code, out, err) = w.run(&["run", "local/owed"]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    let (_, _, asof) = parse_written(one_line(&out), "local/owed");
+    let before: Vec<Vec<u8>> = OWED_CUSTOMERS.iter().map(|c| receipt_of(&owed(&w, c).env).0).collect();
+    // Nothing to run, at the same clock and later; with the component gone nothing could be evaluated.
+    w.unlink_component();
+    for now in [T1, T2] {
+        w.clock.set(now);
+        let (code, out, err) = w.run(&["run", "local/owed"]);
+        assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+        let (rows, current_asof) = parse_current(one_line(&out), "local/owed");
+        assert_eq!(rows, 4, "{out}");
+        if now == T1 {
+            assert_eq!(current_asof, asof, "current as of the run's own asof");
+        }
+    }
+    let after: Vec<Vec<u8>> = OWED_CUSTOMERS.iter().map(|c| receipt_of(&owed(&w, c).env).0).collect();
+    assert_eq!(before, after, "nothing was stored");
+    // A get that computed the table makes it current too.
+    let w2 = owed_world("py-run-current-by-get");
+    w2.clock.set(T1);
+    assert_eq!(owed(&w2, "Acme").code, 0);
+    let (code, out, err) = w2.run(&["run", "local/owed"]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    assert_eq!(parse_current(one_line(&out), "local/owed").0, 4, "{out}");
+}
+
+#[test]
+fn run_after_an_input_has_changed_evaluates_again() {
+    let _c = need_component!();
+    let w = owed_world("py-run-changed");
+    w.clock.set(T1);
+    let (code, out, err) = w.run(&["run", "local/owed"]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    parse_written(one_line(&out), "local/owed");
+    let before = receipt_of(&owed(&w, "Delta").env).0;
+    // The ledger changes (Delta's last line: 3 units become 4), a new cell of the input.
+    w.clock.set(T2);
+    w.import_file("local/ledger", &["name=ledger"], &ledger_csv().replace("Delta,2026-03-21,3,", "Delta,2026-03-21,4,"));
+    let (code, out, err) = w.run(&["run", "local/owed"]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    let (rows, _, _) = parse_written(one_line(&out), "local/owed");
+    assert_eq!(rows, 4, "{out}");
+    let g = owed(&w, "Delta");
+    assert_eq!(g.code, 0, "{}", g.all());
+    assert!(s(&g.receipt(), "issued").starts_with("2026-11-02"), "evaluated again at T2: {}", g.all());
+    assert_ne!(receipt_of(&g.env).0, before, "the row was written again");
+}
+
+#[test]
+fn run_of_a_fault_exits_1_names_it_and_a_second_run_does_not_evaluate() {
+    let _c = need_component!();
+    let w = job("py-run-fault", "def f():\n    raise ValueError(\"boom\")\n");
+    w.clock.set(T1);
+    let (code, out, err) = w.run(&["run", "local/totals"]);
+    assert_eq!(code, 1, "stdout: {out}\nstderr: {err}");
+    assert!(out.is_empty(), "nothing on stdout: {out:?}");
+    let line = err.lines().find(|l| l.starts_with("run local/totals: ")).unwrap_or_else(|| panic!("the run line: {err}"));
+    assert!(line.starts_with("run local/totals: E_PY_RAISED: "), "{line}");
+    assert!(line.contains("ValueError: boom"), "{line}");
+    assert!(line.ends_with(" (no rows written; the fault is kept until an input changes)"), "{line}");
+    // The fault is kept: with the component gone, and the clock moved, the same line, so nothing was evaluated.
+    w.unlink_component();
+    w.clock.set(T2);
+    let (code2, out2, err2) = w.run(&["run", "local/totals"]);
+    assert_eq!(code2, 1, "stdout: {out2}\nstderr: {err2}");
+    assert!(err2.lines().any(|l| l == line), "the same line again: {err2:?} vs {line:?}");
+}
+
+/// A failure is the evaluator's: `run` exits 1 with the code and the detail, and a second `run` evaluates again
+/// (here the script is fine at the second clock, so the evaluation shows in the "rows written" line).
+fn run_of_a_failure(name: &str, script: &str, code_word: &str, fuel: Option<u64>) {
+    let w = job(name, script);
+    if let Some(f) = fuel {
+        w.set_config("python_fuel", whole(f));
+    }
+    w.clock.set(T1);
+    let (code, out, err) = w.run(&["run", "local/totals"]);
+    assert_eq!(code, 1, "stdout: {out}\nstderr: {err}");
+    let line = err.lines().find(|l| l.starts_with("run local/totals: ")).unwrap_or_else(|| panic!("the run line: {err}"));
+    assert!(line.contains(code_word), "{line}");
+    assert!(line.len() > "run local/totals: ".len() + code_word.len() + 2, "a detail follows the code: {line}");
+    assert!(!line.contains("the fault is kept"), "a failure is not kept: {line}");
+    w.clock.set(T2);
+    let (code, out, err) = w.run(&["run", "local/totals"]);
+    assert_eq!(code, 0, "evaluated again, and now fine: stdout: {out}\nstderr: {err}");
+    let (rows, _, _) = parse_written(one_line(&out), "local/totals");
+    assert_eq!(rows, 1, "{out}");
+}
+
+#[test]
+fn run_of_a_trap_exits_1_and_a_second_run_evaluates_again() {
+    let _c = need_component!();
+    let script = format!(
+        "{ONE_ROW}import numpy as np\n\n\ndef f():\n    if datumesh.asof().startswith(\"2026-11-01\"):\n        np.fft.fft(np.ones(16777213))\n    return [{{\"customer\": \"C1\", \"value\": Decimal(7)}}]\n"
+    );
+    run_of_a_failure("py-run-trap", &script, "E_PY_TRAP", None);
+}
+
+#[test]
+fn run_of_an_exhausted_budget_exits_1_and_a_second_run_evaluates_again() {
+    let _c = need_component!();
+    let script = format!(
+        "{ONE_ROW}\ndef f():\n    if datumesh.asof().startswith(\"2026-11-01\"):\n        while True:\n            pass\n    return [{{\"customer\": \"C1\", \"value\": Decimal(5)}}]\n"
+    );
+    run_of_a_failure("py-run-budget", &script, "E_PY_BUDGET", Some(300_000_000));
+}
+
+#[test]
+fn run_of_a_name_that_is_not_a_python_function_exits_2() {
+    let w = World::new("py-run-notpy", false);
+    w.sales();
+    let (code, out, err) = w.run(&["run", "local/f"]);
+    assert_eq!(code, 2, "stdout: {out}\nstderr: {err}");
+    assert!(
+        format!("{out}{err}").lines().any(|l| l == "run: local/f is not a Python function"),
+        "{out}{err}"
+    );
+}
+
+#[test]
+fn the_help_lists_run() {
+    let w = World::new("py-run-help", false);
+    let (code, out, err) = w.run(&["--help"]);
+    let all = format!("{out}{err}");
+    assert!(code == 0 || code == 2, "{all}");
+    assert!(
+        all.lines().any(|l| l.trim() == "run <name>   run a Python function's job now and store its rows"),
+        "the help has the run line: {all}"
+    );
+}
