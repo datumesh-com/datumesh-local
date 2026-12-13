@@ -1449,32 +1449,54 @@ impl Resolver {
         }
         let mesh = self.mesh();
         let mut published_cells = Vec::new();
+        // The index rows of the cells (`hold_cell`) go in one transaction per `INDEX_GROUP` cells, and the lookups
+        // the publish already answers are made once: the name's binding at the cell's tx (as the last cell's), and
+        // whether the name is bound at all (once a name).
+        let mut held_group: Vec<crate::index::HeldCell> = Vec::with_capacity(INDEX_GROUP.min(cells.len()));
+        let mut bound_names: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+        let mut last_binding: Option<(String, String, Option<String>)> = None;
         for c in cells {
-            if let Some(pc) = self.published_cell(&c) {
-                published_cells.push(pc);
-            }
-            if let Some(id) = self.cell_id_of_line(&c) {
-                let rest =
-                    c.get("cell").and_then(|x| x.get("fn")).and_then(Value::as_str).and_then(|n| {
-                        self.shared.store.resolve_name(n, END).ok().flatten().map(|h| (n.to_string(), h))
-                    });
-                if let Some((n, h)) = rest {
-                    let cell = datumesh_core::Cell {
-                        ns: n.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string(),
-                        fn_name: n.rsplit_once('/').map(|x| x.1).unwrap_or("").to_string(),
-                        fn_hash: h,
-                        args: args_of(&c),
-                    };
-                    let held = crate::index::HeldCell {
-                        cell_id: id.clone(),
-                        host: host.clone(),
-                        rest: fetch::cell_rest(&cell),
-                        slice: None,
-                    };
-                    s.index.hold_cell(&held, &s.now())?;
+            let Some(name) = c.get("cell").and_then(|x| x.get("fn")).and_then(Value::as_str) else { continue };
+            let Some(tx) = c.get("tx").and_then(Value::as_str) else { continue };
+            let fn_hash = match &last_binding {
+                Some((n, t, h)) if n == name && t == tx => h.clone(),
+                _ => {
+                    let h = self.shared.store.resolve_name(name, tx).ok().flatten();
+                    last_binding = Some((name.to_string(), tx.to_string(), h.clone()));
+                    h
                 }
-                mesh.stored_version_added(&id);
+            };
+            let Some(fn_hash) = fn_hash else { continue };
+            let Some((ns, fn_name)) = name.rsplit_once('/') else { continue };
+            let cell =
+                datumesh_core::Cell { ns: ns.to_string(), fn_name: fn_name.to_string(), fn_hash, args: args_of(&c) };
+            let id = cell.id();
+            if let Some(version) = self.shared.store.version_asof(&id, tx).ok().flatten() {
+                published_cells.push(PublishedCell {
+                    call: call_form(&cell),
+                    uri: cell_uri(&cell),
+                    receipt_hash: version.receipt_hash,
+                });
             }
+            let bound = *bound_names
+                .entry(name.to_string())
+                .or_insert_with(|| self.shared.store.resolve_name(name, END).ok().flatten().is_some());
+            if bound {
+                held_group.push(crate::index::HeldCell {
+                    cell_id: id.clone(),
+                    host: host.clone(),
+                    rest: fetch::cell_rest(&cell),
+                    slice: None,
+                });
+                if held_group.len() >= INDEX_GROUP {
+                    s.index.hold_cells(&held_group, &s.now())?;
+                    held_group.clear();
+                }
+            }
+            mesh.stored_version_added(&id);
+        }
+        if !held_group.is_empty() {
+            s.index.hold_cells(&held_group, &s.now())?;
         }
         mesh.clear_memo();
         Ok(PublishedCells { counts: published, cells: published_cells })
@@ -1502,27 +1524,6 @@ impl Resolver {
         let fn_hash = self.shared.store.resolve_name(name, END).ok().flatten()?;
         let descriptor = self.shared.store.descriptor(&fn_hash)?;
         json::parse(&descriptor).ok()?.get("signature").cloned()
-    }
-
-    /// The call form, URI and receipt hash of a published cell line (its version is stored).
-    fn published_cell(&self, line: &Value) -> Option<PublishedCell> {
-        let name = line.get("cell")?.get("fn")?.as_str()?;
-        let tx = line.get("tx")?.as_str()?;
-        let fn_hash = self.shared.store.resolve_name(name, tx).ok().flatten()?;
-        let (ns, fn_name) = name.rsplit_once('/')?;
-        let cell =
-            datumesh_core::Cell { ns: ns.to_string(), fn_name: fn_name.to_string(), fn_hash, args: args_of(line) };
-        let receipt_hash = self.shared.store.version_asof(&cell.id(), tx).ok().flatten()?.receipt_hash;
-        Some(PublishedCell { call: call_form(&cell), uri: cell_uri(&cell), receipt_hash })
-    }
-
-    fn cell_id_of_line(&self, line: &Value) -> Option<String> {
-        let c = line.get("cell")?;
-        let name = c.get("fn")?.as_str()?;
-        let tx = line.get("tx")?.as_str()?;
-        let h = self.shared.store.resolve_name(name, tx).ok().flatten()?;
-        let (ns, f) = name.rsplit_once('/')?;
-        Some(datumesh_core::Cell { ns: ns.to_string(), fn_name: f.to_string(), fn_hash: h, args: args_of(line) }.id())
     }
 
     /// The lineage of a cell as nested envelopes (`/explain`, depth-bounded), from the store.
@@ -2151,6 +2152,9 @@ fn args_of(line: &Value) -> datumesh_core::Args {
     }
     args
 }
+
+/// Index rows written in one transaction (see `Resolver::publish_cells`).
+const INDEX_GROUP: usize = 1_000;
 
 /// Publishes the lines of `path` under `local/` as this machine (its clock, rule A; the
 /// library's errors: a start earlier than now is [`Error::StartBeforeNow`]).

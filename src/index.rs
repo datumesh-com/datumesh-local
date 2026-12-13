@@ -186,6 +186,23 @@ impl Index {
         })
     }
 
+    /// Records held stored cells as [`Index::hold_cell`] does, all in one transaction (one commit, at `at`).
+    pub fn hold_cells(&self, cells: &[HeldCell], at: &str) -> Result<(), Error> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            {
+                let mut st = tx.prepare_cached(
+                    "INSERT INTO cells (cell_id, host, rest, slice, at) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT (cell_id) DO UPDATE SET slice = COALESCE(cells.slice, excluded.slice)",
+                )?;
+                for cell in cells {
+                    st.execute(params![cell.cell_id, cell.host, cell.rest, cell.slice, at])?;
+                }
+            }
+            tx.commit()
+        })
+    }
+
     /// Marks a cell whose stored latest version came from a read as of an instant: that version may not be the cell's
     /// latest (a later one is not held), so a read of the latest fetches it again. Cleared by a read of the latest.
     pub fn mark_as_of(&self, cell_id: &str, at: &str) -> Result<(), Error> {
