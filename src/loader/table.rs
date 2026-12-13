@@ -1256,14 +1256,16 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
         None => return usage("no function: give --function <name> or --map <file>"),
     };
     let publish = a.publish;
-    let full = if publish {
-        match function.strip_prefix("local/") {
-            Some(rest) => format!("{}/{rest}", config.host),
-            None => return refused(format!("--publish: {function} is not under local/ (publish's namespace)")),
-        }
-    } else {
-        function.clone()
+    // One name rule for every route (part D, D24): `local/f`, `@local/f` and `local.invalid/f` name the same
+    // function of this machine, written `local.invalid/f`.
+    let bare = function.strip_prefix('@').filter(|r| r.starts_with("local/")).unwrap_or(&function);
+    let full = match bare.strip_prefix("local/") {
+        Some(rest) => format!("{}/{rest}", config.host),
+        None => bare.to_string(),
     };
+    if publish && !full.starts_with(&format!("{}/", config.host)) {
+        return refused(format!("--publish: {function} is not under local/ (publish's namespace)"));
+    }
     if lexical::check_function_name(&full, "function").is_err() {
         return refused(format!("--function {function}: {}", crate::interval::not_a_function_name(&full)));
     }
