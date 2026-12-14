@@ -291,6 +291,24 @@ impl datumesh_formula::definition::Callees for Recorder {
     }
 }
 
+/// Whether the function or formula line `l` describes the function whose descriptor is `fn_hash` in the folder: the
+/// same kind of code, body and signature.
+fn describes(state: &FolderState, fn_hash: &str, l: &Value) -> bool {
+    let Some(d) = state.descriptors.get(fn_hash).and_then(|b| json::parse(b).ok()) else { return false };
+    let (Some(code), Some(signature)) = (d.get("code"), d.get("signature")) else { return false };
+    if l.get("signature").map(Value::to_jcs) != Some(signature.to_jcs()) {
+        return false;
+    }
+    match l.get("formula") {
+        Some(_) => {
+            code.get("lang").and_then(Value::as_str) == Some("formula")
+                && l.get("source").and_then(Value::as_str).map(str::trim_end)
+                    == code.get("body").and_then(Value::as_str).map(str::trim_end)
+        }
+        None => code.get("lang").and_then(Value::as_str) == Some("stored"),
+    }
+}
+
 /// Every formula line reads only functions that this file or the folder has: checked before anything is written.
 /// A rebind carries a `bound` later than the folder's last binding of the name; one that is not is refused before
 /// anything is written.
@@ -302,6 +320,10 @@ fn check_rebinds(lines: &[Value], places: &[String], state: &FolderState) -> Res
             continue;
         };
         if let Some(last) = state.bindings.get(name).and_then(|list| list.last()) {
+            // The same function again (its descriptor is the last binding's) at that binding's start is no rebind.
+            if bound == last.since.as_str() && describes(state, &last.fn_hash, l) {
+                continue;
+            }
             if bound <= last.since.as_str() {
                 return Err(Error::Request(format!(
                     "publish --to-folder: {at}: {name} is bound from {}; a rebind must start later (bound {bound}). Nothing was written.",
