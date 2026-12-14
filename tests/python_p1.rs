@@ -1081,6 +1081,57 @@ fn run_of_a_table_that_is_current_evaluates_nothing_and_stores_nothing() {
     assert_eq!(parse_current(one_line(&out), "local/owed").0, 4, "{out}");
 }
 
+/// A job whose first key is the zero of its type (0, or the empty string) is a table that really holds that row:
+/// `run` runs it, a second `run` says "current", and the row holds what the script returned.
+fn run_of_a_job_whose_first_key_is_zero(name: &str, key_type: &str, key_cell: &str, other_cell: &str, call: &str) {
+    let w = World::new(name, true);
+    w.import_file("local/ledger", &["name=ledger"], &ledger_csv());
+    let sig = format!(
+        r#"{{"args": {{"k": {{"type": "{key_type}", "valid": false}}}}, "order": ["k"], "returns": {{"type": "number", "unit": "1"}}}}"#
+    );
+    let other_cell =
+        if other_cell.is_empty() { String::new() } else { format!(", {{\"k\": {other_cell}, \"value\": Decimal(7)}}") };
+    let n_rows = if other_cell.is_empty() { 1 } else { 2 };
+    let script = format!(
+        "from decimal import Decimal\nimport datumesh\n\n\ndef f():\n    datumesh.file(\"local/ledger\", name=\"ledger\")\n    return [{{\"k\": {key_cell}, \"value\": Decimal(42)}}{other_cell}]\n"
+    );
+    w.define_py("local/zero", &script, &sig, &["local/ledger"]);
+    w.clock.set(T1);
+    let (code, out, err) = w.run(&["run", "local/zero"]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    let (rows, _, _) = parse_written(one_line(&out), "local/zero");
+    assert_eq!(rows, n_rows, "{out}");
+    w.clock.set(T2);
+    let (code, out, err) = w.run(&["run", "local/zero"]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    assert_eq!(parse_current(one_line(&out), "local/zero").0, n_rows, "{out}");
+    // The row with the zero key is stored, with the value the script returned; the component is gone, so it is read.
+    w.unlink_component();
+    let g = w.get(call);
+    assert_eq!(g.code, 0, "{}", g.all());
+    assert_eq!(g.outcome(), "ok", "{}", g.all());
+    assert_eq!(g.value(), "42", "{}", g.all());
+    assert!(s(&g.receipt(), "issued").starts_with("2026-11-01"), "stored by the first run: {}", g.all());
+}
+
+#[test]
+fn run_of_a_job_whose_first_key_is_the_integer_0_runs_and_the_second_run_is_current() {
+    let _c = need_component!();
+    run_of_a_job_whose_first_key_is_zero("py-run-key-int0", "integer", "0", "1", "local/zero(k: 0)");
+}
+
+#[test]
+fn run_of_a_job_whose_only_row_has_the_integer_key_0_runs_and_the_second_run_is_current() {
+    let _c = need_component!();
+    run_of_a_job_whose_first_key_is_zero("py-run-key-only0", "integer", "0", "", "local/zero(k: 0)");
+}
+
+#[test]
+fn run_of_a_job_whose_first_key_is_the_empty_string_runs_and_the_second_run_is_current() {
+    let _c = need_component!();
+    run_of_a_job_whose_first_key_is_zero("py-run-key-empty", "string", "\"\"", "\"x\"", r#"local/zero(k: "")"#);
+}
+
 #[test]
 fn run_after_an_input_has_changed_evaluates_again() {
     let _c = need_component!();
