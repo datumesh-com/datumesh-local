@@ -1112,10 +1112,23 @@ impl Resolver {
             };
             return Ok(self.mesh_reply(mesh.cell(&rest, None), source));
         }
+        self.evaluate_here(&mesh, &target, &rest, fetched)
+    }
+
+    /// Evaluates the cell `target` (rest `rest`) here, or answers the local stored cell: the evaluation and the keeping of
+    /// what it computes that every read of a computed name goes through, whether `get` asks or `datumesh run` does.
+    pub(crate) fn evaluate_here(
+        &self,
+        mesh: &Mesh,
+        target: &datumesh_http::call::Target,
+        rest: &str,
+        fetched: &Cell<bool>,
+    ) -> Result<Reply, Error> {
+        let s = &self.shared;
         // Evaluated here (or a local stored cell): foreign inputs fetched, inputs gated, and the slices a
         // read needs fetched first and kept when the evaluation answers (item 12).
         let (reply, ctx) = match crate::fetch::with_eval_at(target.asof().map(str::to_string), || {
-            s.evaluating(|| mesh.cell(&rest, None))
+            s.evaluating(|| mesh.cell(rest, None))
         }) {
             Ok(answered) => answered,
             Err(stop) => return Ok(stop.into_reply()),
@@ -1164,7 +1177,7 @@ impl Resolver {
                 r.detail = Some(why);
                 return Ok(r);
             }
-            return self.forward(&target, why);
+            return self.forward(target, why);
         }
         if let Some(why) = ctx.unavailable {
             return Ok(Reply::unavailable(why));
@@ -1187,7 +1200,7 @@ impl Resolver {
             reply.detail = Some(d);
         }
         if !ctx.py_rows.is_empty() {
-            self.store_python_rows(&mesh, &target, &ctx.py_rows);
+            self.store_python_rows(mesh, target, &ctx.py_rows);
         }
         Ok(reply)
     }
@@ -1424,7 +1437,9 @@ impl Resolver {
         let held = |me: &Resolver| -> Result<Vec<datumesh_core::Cell>, Error> {
             me.shared.store.computed_cells(&slice, END, 1_000_000).map_err(|e| Error::Store(e.to_string()))
         };
-        // The cell to ask for: a row stored, else one of the types' own that the table does not hold.
+        // The cell the evaluation is asked through: a row the table holds (its recorded reads decide whether the table is
+        // current, as for any get), else, with no row held, one of the types' own: the evaluation computes and keeps the
+        // whole table whichever cell it is asked through, and the answer for this cell is not used.
         let args = match held(self)?.into_iter().next() {
             Some(c) => c.args,
             None => {
@@ -1447,9 +1462,11 @@ impl Resolver {
             }
         };
         let call = call_form_of(ns, fn_name, &args, None, None);
+        let mesh = self.mesh();
+        let target = mesh.resolve(&call, false).map_err(|e| Error::Request(format!("run: {name}: {e:?}")))?;
         let _ = crate::python::take_report();
         let began = std::time::Instant::now();
-        let reply = self.get(&call)?;
+        let reply = self.evaluate_here(&mesh, &target, &call, &Cell::new(false))?;
         let secs = began.elapsed().as_secs_f64();
         let report = crate::python::take_report();
         let asof = |me: &Resolver| -> String {

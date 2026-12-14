@@ -21,7 +21,7 @@ pub(crate) mod runtime;
 /// The SHA-256 of the one component this build runs (datumesh-python-sandbox, branch `runtime-world`, built
 /// reproducibly: two independent builds gave these bytes).
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
-pub const COMPONENT_SHA256: &str = "d63695b522f171f03e336d7dc7e2dbe215bf5716a99afc613294136b178aee0a";
+pub const COMPONENT_SHA256: &str = "8ef324df54fce56ccc53f49e99481917a2634f579856b4004f24c49dc6ceb79c";
 
 /// The Python fuel of one evaluation when the configuration gives none: WebAssembly instructions (wasmtime's default
 /// costing). An ~80-line pandas job takes a small part of it.
