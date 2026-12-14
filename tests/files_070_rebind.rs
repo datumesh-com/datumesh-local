@@ -297,3 +297,67 @@ fn a_warm_get_of_a_computed_output_makes_at_most_one_request_and_reports_how_man
     eprintln!("WARM GET REQUESTS: {} {asked:?}", asked.len());
     assert!(asked.len() <= 1, "a warm get makes at most 1 request (actual {}): {asked:?}", asked.len());
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 5. Reads as of before a rebind, and the refusal's first line
+
+/// Between the first run's cells (1 Oct, 16:00) and the rebind (`REBOUND`, 1 Nov).
+const BEFORE_REBIND: &str = "2026-10-15T00:00:00.000000Z";
+
+/// A world whose function `fl` was rebound (new body, new cells), served on loopback, and a fresh reader's home on it.
+fn rebound_world(what: &str) -> (World, StaticServer, PathBuf) {
+    let w = World::new(what, &first_lines());
+    w.publish(&rebind_lines(REBOUND));
+    let server = StaticServer::start(&w.folder);
+    let home = reader_home(w.dir.path(), "reader", &server.origin());
+    (w, server, home)
+}
+
+#[test]
+fn a_single_old_cell_read_as_of_before_a_rebind_answers_its_old_value_from_its_own_receipt() {
+    let (w, _server, home) = rebound_world("rebind-asof-cell");
+    let request = format!(r#"{FL}(p: "1", k: "2")?asof={BEFORE_REBIND}"#);
+    let (code, out, err) = dm(&home, &["get", &request]);
+    eprintln!("OLD CELL: code {code}\nstdout: {out}\nstderr: {err}");
+    assert_eq!(code, 0, "{request}\nstdout: {out}\nstderr: {err}");
+    let env = envelope(&out);
+    assert_eq!(st(&env, "outcome"), "ok", "{out}");
+    let receipt = env.get("receipt").unwrap();
+    assert_eq!(st(receipt, "value"), "102", "the old value (100 p + k): {out}");
+    assert_eq!(st(receipt, "tx"), first_tx(&day(0)), "the old cell's own receipt");
+    // The receipt is the one the folder holds for that cell.
+    let (_, hash) = receipt_of(&env);
+    assert!(w.folder.join(format!("receipts/{hash}.json")).is_file(), "{hash} is a receipt of the folder");
+}
+
+#[test]
+fn a_slice_of_the_old_function_as_of_before_a_rebind_gives_the_old_sum_or_refuses_never_the_new_members() {
+    let (_w, _server, home) = rebound_world("rebind-asof-slice");
+    // As they stood then: p in 1..=2, k in 1..=3: 101+102+103+201+202+203 = 912. The new function's members (p = 3) sum to 1803.
+    let formula = format!("sum({FL}(p: *, k: *))");
+    let (code, out, err) = dm(&home, &["calc", &formula, "--asof", BEFORE_REBIND]);
+    eprintln!("OLD SLICE: code {code}\nstdout: {out}\nstderr: {err}");
+    let all = format!("{out}\n{err}");
+    assert!(!all.contains("1803"), "the new function's members are never given under the old time: {all}");
+    if code == 0 {
+        let v = json::parse(out.lines().next().unwrap_or("").as_bytes()).unwrap_or_else(|e| panic!("{e}: {out}"));
+        assert_eq!(st(&v, "value"), "912", "an answer is the old members' sum: {out}");
+    } else {
+        let lower = all.to_lowercase();
+        assert!(
+            lower.contains("as of") && lower.contains("rebound"),
+            "a refusal says the slice as of that time cannot be read because the function was rebound: {all}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_rebind_prints_its_refusal_as_the_first_line_of_stderr() {
+    let w = World::new("rebind-refused-first-line", &first_lines());
+    // The rebind changes the unit (SIG2), so a unit note exists; the refusal still comes first.
+    let (code, out, err) = w.try_publish(&rebind_lines(BOUND));
+    assert_eq!(code, 1, "stdout: {out}\nstderr: {err}");
+    let first = err.lines().next().unwrap_or("");
+    assert!(first.contains(FL) && first.contains("rebind must start later"), "the refusal is the first line: {err}");
+    assert!(!first.starts_with("unit "), "not the unit note first: {err}");
+}
