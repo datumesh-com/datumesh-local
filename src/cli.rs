@@ -913,13 +913,22 @@ fn run_inner(
                 match answer {
                     RunAnswer::NotPython(text) => Err(Failure::Usage(text)),
                     RunAnswer::Written { rows, secs, fuel, asof } => {
-                        writeln!(out, "run {name}: {rows} rows written in {secs:.2} s, fuel used {fuel}, as of {asof}")
+                        let when = if asof.starts_with("0001-01-01T00:00:00") {
+                            "; they do not depend on the time (the job reads nothing)".to_string()
+                        } else {
+                            format!(", as of {asof}")
+                        };
+                        writeln!(out, "run {name}: {rows} rows written in {secs:.2} s, fuel used {fuel}{when}")
                             .map_err(io)?;
                         Ok(0)
                     }
                     RunAnswer::Current { rows, asof } => {
-                        writeln!(out, "run {name}: {rows} rows are current as of {asof}; nothing to run")
-                            .map_err(io)?;
+                        let when = if asof.starts_with("0001-01-01T00:00:00") {
+                            "; they do not depend on the time (the job reads nothing)".to_string()
+                        } else {
+                            format!(" as of {asof}")
+                        };
+                        writeln!(out, "run {name}: {rows} rows are current{when}; nothing to run").map_err(io)?;
                         Ok(0)
                     }
                     RunAnswer::Failed(text) => {
