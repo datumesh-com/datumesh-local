@@ -726,74 +726,89 @@ impl Shared {
     ) -> Result<Vec<String>, FilesErr> {
         let current =
             self.files_bindings(files, name)?.and_then(|list| binding_at(&list, END).map(|b| b.fn_hash.clone()));
-        let mut ids = Vec::new();
-        let mut url = files.url("members", &[("name", name)])?;
-        let mut page = 1usize;
-        // When the pattern fixes the first argument, the first-argument values it takes (found once, by the index).
-        let mut firsts: Option<Option<Vec<String>>> = None;
-        loop {
-            // A full page indexed in the home is read from the index: its kept file is not read, nor fetched again.
-            let indexed = match &current {
-                Some(h) => self.index.files_page_next(&files.host, name, h, page).ok().flatten(),
-                None => None,
-            };
-            if let (Some(h), Some(next)) = (&current, indexed) {
-                let narrowed = match (pattern, &mut firsts) {
-                    (Some(p), f) => f
-                        .get_or_insert_with(|| self.first_arg_values(&files.host, name, h, p))
-                        .as_ref()
-                        .map(|v| self.index.files_page_members_first(&files.host, name, h, page, v)),
-                    _ => None,
-                };
-                let rows = narrowed.unwrap_or_else(|| self.index.files_page_members(&files.host, name, h, page));
-                if let Ok(rows) = rows {
-                    for (id, args) in rows {
-                        if json::parse(args.as_bytes()).map(|a| keep(&a)).unwrap_or(false) {
+        // The kept files are written by a second thread, while this one goes on with the next page.
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, String, Vec<u8>)>();
+        std::thread::scope(|sc| {
+            sc.spawn(move || {
+                for (page, h, bytes) in rx {
+                    self.keep_page(files, name, page, &h, &bytes);
+                }
+            });
+            let read = || -> Result<Vec<String>, FilesErr> {
+                let mut ids = Vec::new();
+                let mut url = files.url("members", &[("name", name)])?;
+                let mut page = 1usize;
+                // When the pattern fixes the first argument, the first-argument values it takes (found once, by the index).
+                let mut firsts: Option<Option<Vec<String>>> = None;
+                loop {
+                    // A full page indexed in the home is read from the index: its kept file is not read, nor fetched again.
+                    let indexed = match &current {
+                        Some(h) => self.index.files_page_next(&files.host, name, h, page).ok().flatten(),
+                        None => None,
+                    };
+                    if let (Some(h), Some(next)) = (&current, indexed) {
+                        let narrowed = match (pattern, &mut firsts) {
+                            (Some(p), f) => f
+                                .get_or_insert_with(|| self.first_arg_values(&files.host, name, h, p))
+                                .as_ref()
+                                .map(|v| self.index.files_page_members_first(&files.host, name, h, page, v)),
+                            _ => None,
+                        };
+                        let rows =
+                            narrowed.unwrap_or_else(|| self.index.files_page_members(&files.host, name, h, page));
+                        if let Ok(rows) = rows {
+                            for (id, args) in rows {
+                                if json::parse(args.as_bytes()).map(|a| keep(&a)).unwrap_or(false) {
+                                    ids.push(id);
+                                }
+                            }
+                            if !next.starts_with(&files.origin()) {
+                                return files_err("E_FILES_DOC", format!("{url}: next is not on the host"));
+                            }
+                            url = next;
+                            page += 1;
+                            continue;
+                        }
+                    }
+                    let Some(bytes) = self.file_at(&url)? else { break };
+                    let (members, next) = parse_members(&bytes, name, &files.host)
+                        .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?;
+                    if let (Some(h), Some(n)) = (&current, &next) {
+                        let _ = tx.send((page, h.clone(), bytes));
+                        let rows: Vec<(String, String, String)> = members
+                            .iter()
+                            .map(|(id, args)| {
+                                let first = match args {
+                                    Value::Object(m) => m.first().map(|(_, v)| jcs_text(v)).unwrap_or_default(),
+                                    _ => String::new(),
+                                };
+                                (id.clone(), first, jcs_text(args))
+                            })
+                            .collect();
+                        let _ = self.index.put_files_page(&files.host, name, h, page, n, &rows);
+                    }
+                    for (id, args) in members {
+                        if keep(&args) {
                             ids.push(id);
                         }
                     }
-                    if !next.starts_with(&files.origin()) {
-                        return files_err("E_FILES_DOC", format!("{url}: next is not on the host"));
+                    match next {
+                        None => break,
+                        Some(n) => {
+                            if !n.starts_with(&files.origin()) {
+                                return files_err("E_FILES_DOC", format!("{url}: next is not on the host"));
+                            }
+                            url = n;
+                            page += 1;
+                        }
                     }
-                    url = next;
-                    page += 1;
-                    continue;
                 }
-            }
-            let Some(bytes) = self.file_at(&url)? else { break };
-            let (members, next) = parse_members(&bytes, name, &files.host)
-                .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?;
-            if let (Some(h), Some(n)) = (&current, &next) {
-                self.keep_page(files, name, page, h, &bytes);
-                let rows: Vec<(String, String, String)> = members
-                    .iter()
-                    .map(|(id, args)| {
-                        let first = match args {
-                            Value::Object(m) => m.first().map(|(_, v)| jcs_text(v)).unwrap_or_default(),
-                            _ => String::new(),
-                        };
-                        (id.clone(), first, jcs_text(args))
-                    })
-                    .collect();
-                let _ = self.index.put_files_page(&files.host, name, h, page, n, &rows);
-            }
-            for (id, args) in members {
-                if keep(&args) {
-                    ids.push(id);
-                }
-            }
-            match next {
-                None => break,
-                Some(n) => {
-                    if !n.starts_with(&files.origin()) {
-                        return files_err("E_FILES_DOC", format!("{url}: next is not on the host"));
-                    }
-                    url = n;
-                    page += 1;
-                }
-            }
-        }
-        Ok(ids)
+                Ok(ids)
+            };
+            let r = read();
+            drop(tx);
+            r
+        })
     }
 
     /// The first-argument values (as indexed) the pattern takes, when it fixes the function's first argument (a value, not

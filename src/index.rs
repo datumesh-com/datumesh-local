@@ -35,9 +35,10 @@ CREATE TABLE IF NOT EXISTS objects (object_id TEXT PRIMARY KEY, encoding TEXT NO
 CREATE TABLE IF NOT EXISTS finds (mesh TEXT NOT NULL, query TEXT NOT NULL, url TEXT NOT NULL, body BLOB NOT NULL, at TEXT NOT NULL, PRIMARY KEY (mesh, query));
 CREATE TABLE IF NOT EXISTS function_tests (fn_hash TEXT NOT NULL, seq INTEGER NOT NULL, test BLOB NOT NULL, at TEXT NOT NULL, PRIMARY KEY (fn_hash, seq));
 CREATE TABLE IF NOT EXISTS catalogue (name TEXT PRIMARY KEY, label TEXT NOT NULL, description TEXT NOT NULL, at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS files_pages (host TEXT NOT NULL, name TEXT NOT NULL, fn_hash TEXT NOT NULL, page INTEGER NOT NULL, next TEXT NOT NULL, PRIMARY KEY (host, name, fn_hash, page));
-CREATE TABLE IF NOT EXISTS files_members (host TEXT NOT NULL, name TEXT NOT NULL, fn_hash TEXT NOT NULL, page INTEGER NOT NULL, seq INTEGER NOT NULL, first_arg TEXT NOT NULL, cell_id TEXT NOT NULL, args TEXT NOT NULL, PRIMARY KEY (host, name, fn_hash, page, seq));
-CREATE INDEX IF NOT EXISTS files_members_first ON files_members (host, name, fn_hash, first_arg);
+CREATE TABLE IF NOT EXISTS files_member_pages (pid INTEGER PRIMARY KEY, host TEXT NOT NULL, name TEXT NOT NULL, fn_hash TEXT NOT NULL, page INTEGER NOT NULL, next TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS files_member_pages_at ON files_member_pages (host, name, fn_hash, page);
+CREATE TABLE IF NOT EXISTS files_member_rows (n INTEGER PRIMARY KEY, pid INTEGER NOT NULL, first_arg TEXT NOT NULL, cell_id TEXT NOT NULL, args TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS files_member_rows_first ON files_member_rows (pid, first_arg);
 CREATE TABLE IF NOT EXISTS as_of_only (cell_id TEXT PRIMARY KEY, at TEXT NOT NULL);
 ";
 
@@ -415,7 +416,7 @@ impl Index {
     ) -> Result<Option<String>, Error> {
         self.with(|c| {
             c.query_row(
-                "SELECT next FROM files_pages WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4",
+                "SELECT next FROM files_member_pages WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4",
                 params![host, name, fn_hash, page as i64],
                 |r| r.get(0),
             )
@@ -433,7 +434,7 @@ impl Index {
     ) -> Result<Vec<(String, String)>, Error> {
         self.with(|c| {
             let mut s = c.prepare(
-                "SELECT cell_id, args FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4 ORDER BY seq",
+                "SELECT r.cell_id, r.args FROM files_member_pages p JOIN files_member_rows r ON r.pid = p.pid WHERE p.host = ?1 AND p.name = ?2 AND p.fn_hash = ?3 AND p.page = ?4 ORDER BY r.n",
             )?;
             let rows = s.query_map(params![host, name, fn_hash, page as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect()
@@ -453,26 +454,50 @@ impl Index {
     ) -> Result<(), Error> {
         self.with(|c| {
             let t = c.unchecked_transaction()?;
-            for table in ["files_members", "files_pages"] {
+            // Entries under another `fn_hash` exist only after a rebind: dropped when the small pages table shows any.
+            let rebound = t
+                .query_row(
+                    "SELECT 1 FROM files_member_pages WHERE host = ?1 AND name = ?2 AND fn_hash <> ?3 LIMIT 1",
+                    params![host, name, fn_hash],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if rebound {
                 t.execute(
-                    &format!("DELETE FROM {table} WHERE host = ?1 AND name = ?2 AND fn_hash <> ?3"),
+                    "DELETE FROM files_member_rows WHERE pid IN (SELECT pid FROM files_member_pages WHERE host = ?1 AND name = ?2 AND fn_hash <> ?3)",
+                    params![host, name, fn_hash],
+                )?;
+                t.execute(
+                    "DELETE FROM files_member_pages WHERE host = ?1 AND name = ?2 AND fn_hash <> ?3",
                     params![host, name, fn_hash],
                 )?;
             }
             t.execute(
-                "DELETE FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4",
+                "DELETE FROM files_member_rows WHERE pid IN (SELECT pid FROM files_member_pages WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4)",
                 params![host, name, fn_hash, page as i64],
             )?;
-            for (seq, (cell_id, first, args)) in members.iter().enumerate() {
-                t.execute(
-                    "INSERT INTO files_members (host, name, fn_hash, page, seq, first_arg, cell_id, args) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![host, name, fn_hash, page as i64, seq as i64, first, cell_id, args],
-                )?;
-            }
             t.execute(
-                "INSERT OR REPLACE INTO files_pages (host, name, fn_hash, page, next) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "DELETE FROM files_member_pages WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4",
+                params![host, name, fn_hash, page as i64],
+            )?;
+            t.execute(
+                "INSERT INTO files_member_pages (host, name, fn_hash, page, next) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![host, name, fn_hash, page as i64, next],
             )?;
+            let pid: i64 = t.query_row(
+                "SELECT pid FROM files_member_pages WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4",
+                params![host, name, fn_hash, page as i64],
+                |r| r.get(0),
+            )?;
+            {
+                let mut ins = t.prepare_cached(
+                    "INSERT INTO files_member_rows (pid, first_arg, cell_id, args) VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                for (cell_id, first, args) in members {
+                    ins.execute(params![pid, first, cell_id, args])?;
+                }
+            }
             t.commit()
         })
     }
@@ -488,13 +513,13 @@ impl Index {
         self.with(|c| {
             let sample = c
                 .query_row(
-                    "SELECT args FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 LIMIT 1",
+                    "SELECT r.args FROM files_member_pages p JOIN files_member_rows r ON r.pid = p.pid WHERE p.host = ?1 AND p.name = ?2 AND p.fn_hash = ?3 LIMIT 1",
                     params![host, name, fn_hash],
                     |r| r.get(0),
                 )
                 .optional()?;
             let mut s = c.prepare(
-                "SELECT DISTINCT first_arg FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3",
+                "SELECT DISTINCT r.first_arg FROM files_member_pages p JOIN files_member_rows r ON r.pid = p.pid WHERE p.host = ?1 AND p.name = ?2 AND p.fn_hash = ?3",
             )?;
             let rows = s.query_map(params![host, name, fn_hash], |r| r.get::<_, String>(0))?;
             Ok((sample, rows.collect::<rusqlite::Result<Vec<_>>>()?))
@@ -513,7 +538,7 @@ impl Index {
     ) -> Result<Vec<(String, String)>, Error> {
         self.with(|c| {
             let mut s = c.prepare(
-                "SELECT seq, cell_id, args FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND first_arg = ?4 AND page = ?5",
+                "SELECT r.n, r.cell_id, r.args FROM files_member_pages p JOIN files_member_rows r ON r.pid = p.pid WHERE p.host = ?1 AND p.name = ?2 AND p.fn_hash = ?3 AND r.first_arg = ?4 AND p.page = ?5",
             )?;
             let mut all: Vec<(i64, String, String)> = Vec::new();
             for f in firsts {
