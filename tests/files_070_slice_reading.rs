@@ -1,11 +1,11 @@
 //! Two folder-reading fixes (datumesh-local 0.7.0; REPORT-folder-244k-timing.md, "Making it lazy all the way", fixes (a)
 //! and (b)). Written before the code.
 //!
-//! * (a) The member pages of a files peer are kept in the home. After a cold read of one position's slice, a read of a
-//!   second position fetches no `/members/` page. Freshness, as the home decides it today: what a read fetched is held
-//!   until `datumesh refresh` reads it again (a held slice answers with no request, 0.6.2's "the same get again: 0
-//!   requests"), and a name's binding is read at each read. The rule that fits: a kept member page is used until the
-//!   binding of the function changes (a page names its `fn_hash`) or `refresh` runs; then it is fetched again.
+//! * (a) The member pages of a files peer are kept in the home by the rule settled on 2 Dec: member pages are
+//!   append-only and a full page (1,000 members) never changes. Full pages are kept; a cold read fetches the function's
+//!   last page again (the partial one) and fetches a full page only when it is not yet kept. So a second position costs
+//!   exactly one `/members/` request, and rows appended to the folder are found with no `refresh`. A rebind (the page
+//!   names another `fn_hash`) fetches the pages again.
 //! * (b) A slice's versions and receipts are fetched several at a time, at most `MAX_CONNECTIONS` to one host.
 
 #![cfg(unix)]
@@ -40,10 +40,14 @@ fn cell(p: &str, k: &str, v: usize, tx: &str) -> String {
     cell_line(FL, &fl_args(p, k), &number(&v.to_string()), tx, tx)
 }
 
-/// Positions 1, 2 and 3, each with k = 1..=3: the value of (p, k) is 100 p + k.
+/// A filler position "0" of 2,000 members (so members pages 1 and 2 are full, 1,000 each), then positions 1, 2 and 3,
+/// each with k = 1..=3 (page 3, partial): the value of (p, k) is 100 p + k.
 fn first_run() -> Vec<String> {
     let tx = first_tx(&day(0));
     let mut lines = vec![function_line(FL, SIG)];
+    for k in 1..=2000 {
+        lines.push(cell("0", &k.to_string(), 1, &tx));
+    }
     for p in 1..=3 {
         for k in 1..=3 {
             lines.push(cell(&p.to_string(), &k.to_string(), 100 * p + k, &tx));
@@ -90,27 +94,47 @@ fn calc(home: &Path, p: &str) -> String {
     out
 }
 
-fn member_pages(paths: &[String]) -> usize {
-    paths.iter().filter(|p| p.starts_with("/members/")).count()
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // (a) Member pages are kept in the home
 
+fn members_requests(server: &StaticServer) -> Vec<String> {
+    server.paths().into_iter().filter(|p| p.starts_with("/members/")).collect()
+}
+
 #[test]
-fn a_second_position_fetches_no_member_pages() {
+fn a_second_position_fetches_only_the_last_member_page() {
     let w = World::new("kept-pages", &first_run());
     let server = StaticServer::start(&w.folder);
     let home = reader_home(w.dir.path(), "reader", &server.origin());
     let out = calc(&home, "1");
     assert!(out.contains("306"), "the sum of position 1 is 101 + 102 + 103 = 306: {out}");
-    assert!(member_pages(&server.paths()) >= 1, "the cold read fetched the member page: {:?}", server.paths());
+    assert_eq!(members_requests(&server).len(), 3, "the cold read fetched the 3 pages: {:?}", server.paths());
     server.clear_log();
     let out = calc(&home, "2");
     assert!(out.contains("606"), "the sum of position 2 is 606: {out}");
-    let paths = server.paths();
-    assert_eq!(member_pages(&paths), 0, "no member page for the second position: {paths:?}");
-    assert!(paths.iter().any(|p| p.starts_with("/receipts/")), "its own receipts were fetched: {paths:?}");
+    let pages = members_requests(&server);
+    assert_eq!(pages, vec!["/members/example.org/fl@3.json".to_string()], "only the last (partial) page: {pages:?}");
+}
+
+#[test]
+fn rows_appended_to_the_folder_are_found_with_no_refresh() {
+    let w = World::new("kept-pages-grow", &first_run());
+    let server = StaticServer::start(&w.folder);
+    let home = reader_home(w.dir.path(), "reader", &server.origin());
+    calc(&home, "1");
+    // Appended: position 3 gains k = 4 (1000), and position 4 exists only in the new rows.
+    let tx = second_tx(0);
+    let mut more = vec![cell("3", "4", 1000, &tx)];
+    for k in 1..=3 {
+        more.push(cell("4", &k.to_string(), 400 + k, &tx));
+    }
+    w.publish(&more);
+    server.clear_log();
+    let out = calc(&home, "4");
+    assert!(out.contains("1206"), "position 4, only in the new rows: 401 + 402 + 403 = 1206: {out}");
+    assert_eq!(members_requests(&server).len(), 1, "one members request: {:?}", server.paths());
+    let out = calc(&home, "3");
+    assert!(out.contains("1906"), "position 3 with its new member: 301 + 302 + 303 + 1000 = 1906: {out}");
 }
 
 #[test]
@@ -121,7 +145,7 @@ fn a_kept_member_page_is_fetched_again_when_the_binding_changes() {
     calc(&home, "1");
     server.clear_log();
     calc(&home, "2");
-    assert_eq!(member_pages(&server.paths()), 0, "the page is kept (the premise of this test): {:?}", server.paths());
+    assert_eq!(members_requests(&server).len(), 1, "the full pages are kept (the premise): {:?}", server.paths());
     // The function is rebound to another descriptor, and position 3 has new cells under it (900 + k).
     let bound = "2026-11-01T00:00:00.000000Z";
     let tx = second_tx(0);
@@ -132,28 +156,12 @@ fn a_kept_member_page_is_fetched_again_when_the_binding_changes() {
     w.publish(&lines);
     server.clear_log();
     let out = calc(&home, "3");
-    let paths = server.paths();
-    assert!(member_pages(&paths) >= 1, "the binding changed: the member page is fetched again: {paths:?}");
     assert!(out.contains("2706"), "position 3 under the new binding: 901 + 902 + 903 = 2706: {out}");
-}
-
-#[test]
-fn a_kept_member_page_is_fetched_again_when_the_members_change_and_refresh_runs() {
-    let w = World::new("kept-pages-grow", &first_run());
-    let server = StaticServer::start(&w.folder);
-    let home = reader_home(w.dir.path(), "reader", &server.origin());
-    calc(&home, "1");
-    server.clear_log();
-    calc(&home, "2");
-    assert_eq!(member_pages(&server.paths()), 0, "the page is kept (the premise of this test): {:?}", server.paths());
-    // The same binding; position 3 gains a member (k = 4, value 1000).
-    w.publish(&[cell("3", "4", 1000, &second_tx(0))]);
-    server.clear_log();
-    let (code, out, err) = dm(&home, &["refresh"]);
-    assert_eq!(code, 0, "refresh\nstdout: {out}\nstderr: {err}");
-    assert!(member_pages(&server.paths()) >= 1, "refresh reads the member pages again: {:?}", server.paths());
-    let out = calc(&home, "3");
-    assert!(out.contains("1906"), "position 3 with its new member: 301 + 302 + 303 + 1000 = 1906: {out}");
+    assert!(
+        !members_requests(&server).is_empty(),
+        "the binding changed: member pages are fetched: {:?}",
+        server.paths()
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
