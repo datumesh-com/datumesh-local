@@ -1,15 +1,13 @@
-//! `publish --to-folder` refuses computed functions instead of dropping them (datumesh-local 0.6.2, first part;
-//! build's REPORT-fault-peer-chain-061.md, "What fails", and the suspected cause). Written before the code.
+//! `publish --to-folder` and computed functions: no line is dropped (datumesh-local 0.6.2, first part; build's
+//! REPORT-fault-peer-chain-061.md). Written before the code; changed for 0.7.0 (route 2).
 //!
-//! On 0.6.1, a `formula` line is dropped without a word, and a function line that carries `formula` is written as a
-//! stored function with an empty body. Computed functions in a folder are route 2 (later). Until then each is REFUSED
-//! (exit 1) with an error that names the line (`<file>:<line>`) and says
-//! `computed functions in a folder are not supported yet`; nothing is written to the folder (the lines before it in
-//! the same file included), and no key is made.
+//! On 0.6.1 a `formula` line is dropped without a word, and a function line that carries `formula` is written as a
+//! stored function with an empty body. 0.6.2 refused both. With route 2 (0.7.0) the same lines are published: the
+//! formula's descriptor and binding and its computed receipts go to the folder, and `check-folder` passes. What stays
+//! a refusal is a formula whose callee is in neither the publish file nor the folder (exit 1, nothing written).
 //!
-//! The only command of 0.6.1 that takes function lines for a folder is `publish --to-folder`: `import-table
-//! --to-folder` writes its own function line (a stored one) and takes no function lines from the user, so it has
-//! nothing to refuse (its `--map` file describes a table, not a function body).
+//! The only command that takes function lines for a folder is `publish --to-folder`: `import-table --to-folder`
+//! writes its own function line (a stored one) and takes no function lines from the user.
 
 #![cfg(unix)]
 
@@ -18,9 +16,10 @@ mod common;
 mod files_host;
 
 use common::TempDir;
+use datumesh_core::json::{self, Value};
 use files_host::*;
 
-const SAID: &str = "computed functions in a folder are not supported yet";
+const MISSING: &str = "example.org/weather/missing";
 const CALC: &str = "example.org/weather/temp_f";
 
 fn formula_line() -> String {
@@ -48,7 +47,9 @@ fn good_lines() -> Vec<String> {
     ]
 }
 
-fn refused_with(what: &str, lines: Vec<String>, bad_line_number: usize) {
+/// Publishes `lines` (exit 0), then checks that nothing is dropped: every formula line has its binding and its
+/// descriptor in the folder, `outputs` computed receipts of `CALC` are there, and `check-folder` passes.
+fn published_with(what: &str, lines: Vec<String>, outputs: usize) {
     let dir = TempDir::new(what);
     let home = publisher_home(dir.path());
     let key = dir.path().join("example.org.key");
@@ -56,33 +57,65 @@ fn refused_with(what: &str, lines: Vec<String>, bad_line_number: usize) {
     let file = write_lines(dir.path(), "lines.jsonl", &lines);
     let folder = dir.path().join("site");
     let (code, out, err) = publish_to_folder(&home, &folder, Some(&key), &[&file]);
-    assert_eq!(code, 1, "{what}: refused, not dropped\nstdout: {out}\nstderr: {err}");
-    assert!(err.contains(SAID), "{what}: says computed functions in a folder are not supported yet: {err}");
-    let at = format!("{}:{bad_line_number}", file.display());
-    assert!(err.contains(&at), "{what}: names the line {at}: {err}");
-    assert!(err.contains(CALC), "{what}: names the function: {err}");
-    assert!(out.trim().is_empty(), "{what}: no report: {out}");
-    assert!(!folder.exists() || snapshot(&folder).is_empty(), "{what}: nothing written to the folder");
+    assert_eq!(code, 0, "{what}: published, not refused\nstdout: {out}\nstderr: {err}");
+    let files = snapshot(&folder);
+    // Every formula line of the input has its binding and descriptor.
+    let formulas: Vec<String> = lines
+        .iter()
+        .map(|l| json::parse(l.as_bytes()).unwrap())
+        .filter_map(|v| v.get("formula").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    assert!(!formulas.is_empty());
+    for name in &formulas {
+        let text =
+            files.get(&format!("bindings/{name}.json")).unwrap_or_else(|| panic!("{what}: a binding for {name}"));
+        let doc = json::parse(text).unwrap();
+        let Some(Value::Array(b)) = doc.get("bindings") else { panic!("{what}: bindings of {name}") };
+        assert_eq!(b.len(), 1, "{what}: one binding for {name}");
+        let hash = st(&b[0], "fn_hash");
+        let d =
+            files.get(&format!("descriptors/{hash}.json")).unwrap_or_else(|| panic!("{what}: descriptor of {name}"));
+        assert!(!d.is_empty(), "{what}: the descriptor of {name} is not empty");
+    }
+    // The computed receipts of the formula: one per held output, under the host's key.
+    let (ns, f) = CALC.rsplit_once('/').unwrap();
+    let computed: Vec<Value> = files
+        .iter()
+        .filter(|(p, _)| p.starts_with("receipts/"))
+        .map(|(_, b)| json::parse(b).unwrap())
+        .filter(|r| {
+            let c = r.get("cell").unwrap();
+            c.get("ns").and_then(Value::as_str) == Some(ns) && c.get("fn").and_then(Value::as_str) == Some(f)
+        })
+        .collect();
+    assert_eq!(computed.len(), outputs, "{what}: computed receipts of {CALC}");
+    for r in &computed {
+        assert!(st(r, "computed_by").starts_with("example.org#"), "{what}: computed under the host's key");
+    }
+    let checker = dir.path().join("checker-home");
+    datumesh_local::Config::in_dir(&checker).unwrap();
+    let (code, out, err) = dm(&checker, &["check-folder", &folder.to_string_lossy()]);
+    assert_eq!(code, 0, "{what}: check-folder\nstdout: {out}\nstderr: {err}");
 }
 
 #[test]
-fn a_formula_line_is_refused_not_dropped() {
-    // The bad line is the third: after a good function line and a good cell.
+fn a_formula_line_is_published_with_its_descriptor_binding_and_computed_receipts() {
     let mut lines = good_lines();
     lines.push(formula_line());
-    refused_with("formula-line", lines, 3);
+    published_with("formula-line", lines, 1);
 }
 
 #[test]
-fn a_formula_line_right_after_its_callee_is_refused() {
-    refused_with("formula-second", vec![function_line(TEMP, TEMP_SIG), formula_line()], 2);
+fn a_formula_line_right_after_its_callee_is_published_with_its_descriptor_and_binding() {
+    // The callee has no cell: nothing to compute, but the formula is not dropped.
+    published_with("formula-second", vec![function_line(TEMP, TEMP_SIG), formula_line()], 0);
 }
 
 #[test]
-fn a_function_line_carrying_formula_is_refused_not_stored_empty() {
+fn a_function_line_carrying_formula_is_published_as_a_formula_not_stored_empty() {
     let mut lines = good_lines();
     lines.insert(1, function_with_formula_line());
-    refused_with("function-with-formula", lines, 2);
+    published_with("function-with-formula", lines, 1);
 }
 
 #[test]
@@ -96,16 +129,25 @@ fn the_refusal_also_holds_in_a_second_run_and_leaves_the_folder_as_it_was() {
     let (code, out, err) = publish_to_folder(&home, &folder, Some(&key), &[&first]);
     assert_eq!(code, 0, "{out}{err}");
     let before = snapshot(&folder);
+    // The formula reads a function that is neither in this file nor in the folder.
     let more = write_lines(
         dir.path(),
         "more.jsonl",
         &[
             cell_line(TEMP, &temp_args("paris", &day(1)), &number("12"), &first_tx(&day(1)), &first_tx(&day(1))),
-            formula_line(),
+            format!(
+                r#"{{"bound": "{BOUND}", "formula": {}, "signature": {TEMP_SIG}, "source": {}}}"#,
+                q(CALC),
+                q(&format!("{MISSING}(city: city, date: date) * 2"))
+            ),
         ],
     );
-    let (code, _, err) = publish_to_folder(&home, &folder, Some(&key), &[&more]);
-    assert_eq!(code, 1, "{err}");
-    assert!(err.contains(SAID) && err.contains(&format!("{}:2", more.display())), "{err}");
+    let (code, out, err) = publish_to_folder(&home, &folder, Some(&key), &[&more]);
+    assert_eq!(code, 1, "stdout: {out}\nstderr: {err}");
+    let want = format!(
+        "publish --to-folder: {}:2: {CALC} reads {MISSING}, which is neither in this file nor in the folder; publish {MISSING} first. Nothing was written.",
+        more.display()
+    );
+    assert!(err.contains(&want), "the message, exactly: {want}\ngot: {err}");
     assert_eq!(snapshot(&folder), before, "the folder is as it was: the good cell before the formula was not written");
 }
