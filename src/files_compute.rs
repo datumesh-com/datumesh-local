@@ -31,6 +31,8 @@ pub(crate) struct FormulaLine<'a> {
     pub(crate) source: &'a str,
     pub(crate) signature: &'a Value,
     pub(crate) bound: &'a str,
+    /// The folder already binds it (it is not a line of this run): one that cannot be defined again is left out.
+    pub(crate) in_folder: bool,
 }
 
 /// What computing the outputs found: the hashes of every receipt of the outputs' lineage (the outputs included), and
@@ -115,7 +117,7 @@ fn arg_text(v: &Value) -> Option<&str> {
 /// Computes every held output of the formulas of the run under `host`'s key, in the temporary store `store` (which
 /// holds the run's lines, published). `members(name)` gives the argument objects of the cells a function already has in
 /// the folder or the run (stored ones, and computed ones of an earlier run); `held(cell id)` says that the folder
-/// already holds a version of a cell, which is then left as it is.
+/// already holds a version of a cell that this run does not change, which is then left as it is.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_outputs(
     store: &Arc<dyn Store + Send + Sync>,
@@ -146,9 +148,26 @@ pub(crate) fn compute_outputs(
     }
     let mut defined: BTreeMap<&str, Defined> = BTreeMap::new();
     for f in formulas {
-        let def =
-            define_function(f.name, f.source, f.signature, &Default::default(), &StoreCallees(store.clone()), f.bound)
-                .map_err(|e| Error::Request(format!("define {}: {e}", f.name)))?;
+        let def = match define_function(
+            f.name,
+            f.source,
+            f.signature,
+            &Default::default(),
+            &StoreCallees(store.clone()),
+            f.bound,
+        ) {
+            Ok(d) => d,
+            Err(e) if f.in_folder => {
+                writeln!(err, "warning: {} in the folder is not computed again: {e}", f.name)
+                    .map_err(|e| Error::Request(e.to_string()))?;
+                continue;
+            }
+            Err(e) => return Err(Error::Request(format!("define {}: {e}", f.name))),
+        };
+        if f.in_folder && store.resolve_name(f.name, now).map_err(|e| se(&e))?.as_deref() != Some(def.fn_hash.as_str())
+        {
+            continue;
+        }
         let params: BTreeSet<String> = match f.signature.get("args") {
             Some(Value::Object(m)) => m.iter().map(|(k, _)| k.clone()).collect(),
             _ => BTreeSet::new(),
@@ -159,7 +178,7 @@ pub(crate) fn compute_outputs(
 
     // Formulas in the order of what they read: a formula after the formulas of this run that it reads.
     let mut order: Vec<&str> = Vec::new();
-    let mut left: Vec<&str> = formulas.iter().map(|f| f.name).collect();
+    let mut left: Vec<&str> = formulas.iter().map(|f| f.name).filter(|n| defined.contains_key(n)).collect();
     while !left.is_empty() {
         let before = left.len();
         let mut rest = Vec::new();

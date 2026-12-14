@@ -127,14 +127,13 @@ pub(crate) fn publish_to_folder(
     err: &mut dyn Write,
 ) -> Result<Value, Error> {
     let (mut lines, places) = read_lines(inputs, host)?;
-    // A line is a function or a formula, not both: a function line that carries a formula would be stored with an empty
-    // body (0.6.1), so it is refused, with nothing written and no key made.
-    for (l, at) in lines.iter().zip(&places) {
-        if let (Some(f), Some(_)) = (l.get("formula").and_then(Value::as_str), l.get("function")) {
-            let name = l.get("function").and_then(Value::as_str).unwrap_or(f);
-            return Err(Error::Request(format!(
-                "{at}: {name}: computed functions in a folder are not supported yet as a function line that carries a formula: write a formula line"
-            )));
+    // A line is a function or a formula, not both: a function line that carries a formula is a formula line (route 2;
+    // 0.6.1 stored it with an empty body), so its `function` key is dropped.
+    for l in lines.iter_mut() {
+        if let Value::Object(members) = l {
+            if members.iter().any(|(k, _)| k == "formula") {
+                members.retain(|(k, _)| k != "function");
+            }
         }
     }
     // Without --own, every cell line says where its data came from (a relay's `source`); checked before a key is made.
@@ -203,6 +202,7 @@ pub(crate) fn publish_to_folder(
 
     // The folder as it is, verified first.
     let state = FolderState::read(folder, host, &key)?;
+    check_callees(&lines, &places, &state)?;
     let mut unchanged = 0usize;
     if skip_unchanged {
         let keep: Vec<bool> = lines.iter().map(|l| !is_unchanged(&state, host, l)).collect();
@@ -275,6 +275,50 @@ pub(crate) fn publish_to_folder(
         )));
     }
     Ok(Value::Object(report))
+}
+
+/// Records the names a formula reads, and finds none.
+struct Recorder(std::sync::Mutex<Vec<String>>);
+
+impl datumesh_formula::definition::Callees for Recorder {
+    fn callee(&self, name: &str, _at: &str) -> Result<Option<datumesh_formula::definition::Callee>, String> {
+        if let Ok(mut v) = self.0.lock() {
+            v.push(name.to_string());
+        }
+        Ok(None)
+    }
+}
+
+/// Every formula line reads only functions that this file or the folder has: checked before anything is written.
+fn check_callees(lines: &[Value], places: &[String], state: &FolderState) -> Result<(), Error> {
+    let known: BTreeSet<&str> = lines
+        .iter()
+        .filter_map(|l| l.get("function").or(l.get("formula")).and_then(Value::as_str))
+        .chain(state.bindings.keys().map(String::as_str))
+        .collect();
+    for (l, at) in lines.iter().zip(places) {
+        let (Some(name), Some(source), Some(signature)) =
+            (l.get("formula").and_then(Value::as_str), l.get("source").and_then(Value::as_str), l.get("signature"))
+        else {
+            continue;
+        };
+        let rec = Recorder(Default::default());
+        let _ = datumesh_formula::definition::define_function(
+            name,
+            source,
+            signature,
+            &Default::default(),
+            &rec,
+            "9999-12-31T23:59:59.999999Z",
+        );
+        let asked = rec.0.into_inner().unwrap_or_default();
+        if let Some(missing) = asked.iter().find(|c| c.as_str() != name && !known.contains(c.as_str())) {
+            return Err(Error::Request(format!(
+                "publish --to-folder: {at}: {name} reads {missing}, which is neither in this file nor in the folder; publish {missing} first. Nothing was written."
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// What checking a folder found: receipts verified of all, descriptors, and one line per failure.
@@ -905,7 +949,7 @@ fn publish_in(
     // Computed outputs (route 2): every held output of the run's formulas, computed under this host's key, with the
     // lineage the folder must carry (every input receipt, every slice's manifest).
     let mut manifests: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let formula_lines: Vec<crate::files_compute::FormulaLine<'_>> = lines
+    let mut formula_lines: Vec<crate::files_compute::FormulaLine<'_>> = lines
         .iter()
         .filter_map(|l| {
             Some(crate::files_compute::FormulaLine {
@@ -913,9 +957,29 @@ fn publish_in(
                 source: l.get("source")?.as_str()?,
                 signature: l.get("signature")?,
                 bound: l.get("bound").and_then(Value::as_str).unwrap_or(now),
+                in_folder: false,
             })
         })
         .collect();
+    // The formulas the folder already binds (open, and not in this run's lines) are computed too, for what this run
+    // changes: their body and signature are in their descriptors.
+    let run_names: BTreeSet<&str> = formula_lines.iter().map(|f| f.name).collect();
+    let held_formulas: Vec<(String, String, Value)> = bindings
+        .iter()
+        .filter(|(name, _)| !run_names.contains(name.as_str()))
+        .filter_map(|(name, list)| {
+            let open = list.last().filter(|b| b.until.is_none())?;
+            let d = json::parse(state.descriptors.get(&open.fn_hash)?).ok()?;
+            let code = d.get("code")?;
+            if code.get("lang").and_then(Value::as_str) != Some("formula") {
+                return None;
+            }
+            Some((name.clone(), code.get("body")?.as_str()?.to_string(), d.get("signature")?.clone()))
+        })
+        .collect();
+    for (name, source, signature) in &held_formulas {
+        formula_lines.push(crate::files_compute::FormulaLine { name, source, signature, bound: now, in_folder: true });
+    }
     if !formula_lines.is_empty() {
         // The stored cells the folder already holds are inputs the engine may read: seeded, oldest first.
         let is_stored =
@@ -936,6 +1000,74 @@ fn publish_in(
             store.put_version(&id, &v.tx, &h).map_err(|e| se(&e))?;
         }
         let held_ids: BTreeSet<String> = state.receipts.values().map(|v| v.cell.id()).collect();
+        // What this run changed: the cells that gained a version. An output the folder holds is computed again when its
+        // lineage reads one of them (a new version of a cell it read, or a new cell of a slice it read).
+        let changed: Vec<&Version> = new_hashes.iter().filter_map(|h| receipts.get(h)).collect();
+        let changed_ids: BTreeSet<String> = changed.iter().map(|v| v.cell.id()).collect();
+        let mut latest_of: BTreeMap<String, &Version> = BTreeMap::new();
+        for v in state.receipts.values() {
+            let id = v.cell.id();
+            if latest_of.get(&id).is_none_or(|o| (o.tx.as_str(), o.hash.as_str()) < (v.tx.as_str(), v.hash.as_str())) {
+                latest_of.insert(id, v);
+            }
+        }
+        let receipt_inputs = |hash: &str| -> Vec<String> {
+            let Some(bytes) = state.files.get(&format!("receipts/{hash}.json")) else { return Vec::new() };
+            match json::parse(bytes).ok().and_then(|r| r.get("inputs").cloned()) {
+                Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let slice_changed = |entry: &str| -> bool {
+            let Some(rest) = entry.strip_prefix("slice:") else { return false };
+            let Some((slice_id, members_hash)) = rest.split_once(':') else { return true };
+            let manifest = state
+                .files
+                .get(&format!("manifest/{slice_id}/{members_hash}"))
+                .and_then(|b| datumesh_core::Manifest::from_json(b).ok());
+            let held: Vec<&Version> = manifest
+                .iter()
+                .flat_map(|m| m.members().iter())
+                .filter_map(|h| state.receipts.get(h.as_str()))
+                .collect();
+            if held.is_empty() {
+                return !changed.is_empty();
+            }
+            // A changed cell is in the slice when it is of a function the slice reads and has the arguments that
+            // every member of the slice shares.
+            changed.iter().any(|c| {
+                held.iter().any(|m| m.name() == c.name())
+                    && match held[0].cell_json.get("args") {
+                        Some(Value::Object(first)) => first.iter().all(|(k, v)| {
+                            let shared = held.iter().all(|m| m.cell_json.get("args").and_then(|a| a.get(k)) == Some(v));
+                            !shared || c.cell_json.get("args").and_then(|a| a.get(k)) == Some(v)
+                        }),
+                        _ => true,
+                    }
+            })
+        };
+        let is_dirty = |id: &str| -> bool {
+            let Some(top) = latest_of.get(id) else { return false };
+            let mut seen: BTreeSet<String> = BTreeSet::new();
+            let mut todo = vec![top.hash.clone()];
+            while let Some(h) = todo.pop() {
+                if !seen.insert(h.clone()) {
+                    continue;
+                }
+                for i in receipt_inputs(&h) {
+                    if slice_changed(&i) {
+                        return true;
+                    }
+                    if let Some(v) = state.receipts.get(&i) {
+                        if changed_ids.contains(&v.cell.id()) {
+                            return true;
+                        }
+                        todo.push(i);
+                    }
+                }
+            }
+            false
+        };
         let members_of = |name: &str| -> Vec<Value> {
             let list = bindings.get(name).map(Vec::as_slice).unwrap_or(&[]);
             let Some(b) = binding_at(list, now) else { return Vec::new() };
@@ -953,7 +1085,7 @@ fn publish_in(
             now,
             &formula_lines,
             &members_of,
-            &|id| held_ids.contains(id),
+            &|id| held_ids.contains(id) && !is_dirty(id),
             err,
         )?;
         for h in &outputs.receipts {
