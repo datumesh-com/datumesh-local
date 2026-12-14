@@ -361,3 +361,111 @@ fn a_refused_rebind_prints_its_refusal_as_the_first_line_of_stderr() {
     assert!(first.contains(FL) && first.contains("rebind must start later"), "the refusal is the first line: {err}");
     assert!(!first.starts_with("unit "), "not the unit note first: {err}");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 6. A stale home: it read `fl` before the rebind, then after it, then refreshed
+
+/// After the rebind (`REBOUND`, 1 Nov), after the new cells' tx (1 Nov 10:00).
+const AFTER_REBIND: &str = "2026-11-15T00:00:00.000000Z";
+
+/// Home H, set up as a reader really would: it reads a cell and a slice of `fl` before the rebind; the folder is then
+/// rebound through the publish path; H reads `fl` again (a new cell), and runs `refresh`.
+fn stale_home(what: &str) -> (World, StaticServer, PathBuf) {
+    let w = World::new(what, &first_lines());
+    let server = StaticServer::start(&w.folder);
+    let home = reader_home(w.dir.path(), "reader", &server.origin());
+    let (code, out, err) = dm(&home, &["get", &format!(r#"{FL}(p: "1", k: "1")"#)]);
+    assert_eq!(code, 0, "step 1, the cell\nstdout: {out}\nstderr: {err}");
+    let out = calc_ok(&home, &[], &format!("sum({FL}(p: *, k: *))"));
+    assert!(out.contains("912"), "step 1, the slice: {out}");
+    w.publish(&rebind_lines(REBOUND));
+    let b = doc(&w.folder, &format!("bindings/{FL}.json"));
+    let hashes: Vec<String> = array(&b, "bindings").iter().map(|x| st(x, "fn_hash")).collect();
+    eprintln!("FOLDER BINDINGS (old, new): {hashes:?}");
+    let (code, out, err) = dm(&home, &["get", &format!(r#"{FL}(p: "3", k: "1")"#)]);
+    // Today a read with no instant here is answered from the old binding H holds (not_covered), until `refresh`.
+    eprintln!("STEP 3 (a new cell, no asof): code {code}\nstdout: {out}\nstderr: {err}");
+    let (code, out, err) = dm(&home, &["refresh"]);
+    assert_eq!(code, 0, "step 4, refresh\nstdout: {out}\nstderr: {err}");
+    (w, server, home)
+}
+
+#[test]
+fn a_stale_home_reads_a_single_old_cell_as_of_before_the_rebind_as_the_old_value_or_refuses_never_the_new() {
+    let (w, _server, home) = stale_home("stale-asof-cell");
+    for (p, k, want) in [("1", "2", "102"), ("2", "3", "203")] {
+        let request = format!(r#"{FL}(p: "{p}", k: "{k}")?asof={BEFORE_REBIND}"#);
+        let (code, out, err) = dm(&home, &["get", &request]);
+        eprintln!("STALE OLD CELL {p},{k}: code {code}\nstdout: {out}\nstderr: {err}");
+        let all = format!("{out}\n{err}");
+        for new in ["901", "902"] {
+            assert!(!all.contains(new), "the new function's value {new} is never given as of before the rebind: {all}");
+        }
+        if code == 0 {
+            let env = envelope(&out);
+            assert_eq!(st(&env, "outcome"), "ok", "{out}");
+            let receipt = env.get("receipt").unwrap();
+            assert_eq!(st(receipt, "value"), want, "the old value: {out}");
+            assert_eq!(st(receipt, "tx"), first_tx(&day(0)), "the old cell's own receipt");
+            let (_, hash) = receipt_of(&env);
+            assert!(w.folder.join(format!("receipts/{hash}.json")).is_file(), "{hash} is a receipt of the folder");
+        } else {
+            assert!(code != 0);
+            assert!(all.contains(FL), "a refusal names the function: {all}");
+            assert!(all.to_lowercase().contains("as of"), "a refusal says what was asked as of: {all}");
+        }
+    }
+}
+
+#[test]
+fn a_stale_home_reads_a_slice_of_the_old_function_as_of_before_the_rebind_as_the_old_sum_or_refuses() {
+    let (_w, _server, home) = stale_home("stale-asof-slice");
+    let formula = format!("sum({FL}(p: *, k: *))");
+    let (code, out, err) = dm(&home, &["calc", &formula, "--asof", BEFORE_REBIND]);
+    eprintln!("STALE OLD SLICE: code {code}\nstdout: {out}\nstderr: {err}");
+    let all = format!("{out}\n{err}");
+    assert!(!all.contains("1803"), "the new members' sum is never given as of before the rebind: {all}");
+    if code == 0 {
+        let v = json::parse(out.lines().next().unwrap_or("").as_bytes()).unwrap_or_else(|e| panic!("{e}: {out}"));
+        assert_eq!(st(&v, "value"), "912", "an answer is the old members' sum: {out}");
+    } else {
+        assert!(all.to_lowercase().contains("as of"), "a refusal says what was asked as of: {all}");
+    }
+}
+
+#[test]
+fn a_stale_home_reads_the_new_function_as_of_after_the_rebind() {
+    let (_w, _server, home) = stale_home("stale-asof-after");
+    let request = format!(r#"{FL}(p: "3", k: "2")?asof={AFTER_REBIND}"#);
+    let (code, out, err) = dm(&home, &["get", &request]);
+    assert_eq!(code, 0, "{request}\nstdout: {out}\nstderr: {err}");
+    assert_eq!(st(envelope(&out).get("receipt").unwrap(), "value"), "902", "the new function's cell: {out}");
+    let out = calc_ok(&home, &["--offline"], &format!("sum({FL}(p: *, k: *))"));
+    assert!(out.contains("1803"), "the slice now: the new members' sum: {out}");
+    let (code, out, err) = dm(&home, &["calc", &format!("sum({FL}(p: *, k: *))"), "--asof", AFTER_REBIND]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    let v = json::parse(out.lines().next().unwrap_or("").as_bytes()).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(st(&v, "value"), "1803", "as of after the rebind: {out}");
+}
+
+#[test]
+fn a_stale_homes_store_after_the_reread_and_refresh_answers_old_cells_offline_as_of_before_the_rebind() {
+    let (_w, _server, home) = stale_home("stale-store");
+    // What H holds, shown by what it answers: offline (no network) the old function's cell as of before the rebind, and
+    // online, after step 4, the new function's cell as of after it and with no instant.
+    let (code, out, err) = dm(&home, &["--offline", "get", &format!(r#"{FL}(p: "1", k: "1")?asof={BEFORE_REBIND}"#)]);
+    eprintln!("OFFLINE OLD CELL: code {code}\nstdout: {out}\nstderr: {err}");
+    assert_eq!(
+        code, 0,
+        "H holds the old binding (step 1 bound it): an offline read as of before the rebind\n{out}\n{err}"
+    );
+    assert_eq!(st(envelope(&out).get("receipt").unwrap(), "value"), "101", "{out}");
+    let (code, out, err) = dm(&home, &["get", &format!(r#"{FL}(p: "3", k: "1")"#)]);
+    eprintln!("AFTER STEP 4, NEW CELL, NO ASOF: code {code}\nstdout: {out}\nstderr: {err}");
+    assert_eq!(code, 0, "after refresh H holds the new binding\n{out}\n{err}");
+    assert_eq!(st(envelope(&out).get("receipt").unwrap(), "value"), "901", "{out}");
+    let (code, out, err) = dm(&home, &["--offline", "get", &format!(r#"{FL}(p: "3", k: "1")?asof={AFTER_REBIND}"#)]);
+    eprintln!("OFFLINE NEW CELL AS OF AFTER: code {code}\nstdout: {out}\nstderr: {err}");
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert_eq!(st(envelope(&out).get("receipt").unwrap(), "value"), "901", "{out}");
+}
