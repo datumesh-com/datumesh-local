@@ -368,3 +368,147 @@ fn a_third_party_gets_a_slice_sum_from_the_folder_and_verifies_it_with_the_serve
     let p = publish("route2-third-party-slice", &slice_lines());
     get_then_verify_offline(&p, r#"example.org/s(p: "b")"#, "60");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 5. A second run into the same folder
+
+/// The second run's tx: after every version of the first run.
+const LATER: &str = "2026-11-01T10:00:00.000000Z";
+
+/// Runs `publish --to-folder` again into the folder of `p` (same home, same key), with `lines`.
+fn publish_again(p: &Published, name: &str, lines: &[String]) {
+    let home = p.dir.path().join("publisher-home");
+    let key = p.dir.path().join("example.org.key");
+    let file = write_lines(p.dir.path(), name, lines);
+    let (code, out, err) = publish_to_folder(&home, &p.folder, Some(&key), &[&file]);
+    assert_eq!(code, 0, "second publish --to-folder\nstdout: {out}\nstderr: {err}");
+}
+
+/// Every receipt of function `name` in the folder, by the cell's first argument value: (hash, receipt), in no order.
+fn all_of_function(folder: &Path, name: &str) -> BTreeMap<String, Vec<(String, Value)>> {
+    let (ns, f) = name.rsplit_once('/').unwrap();
+    let mut out: BTreeMap<String, Vec<(String, Value)>> = BTreeMap::new();
+    for (path, r) in receipts(folder) {
+        let cell = r.get("cell").unwrap();
+        if cell.get("ns").and_then(Value::as_str) == Some(ns) && cell.get("fn").and_then(Value::as_str) == Some(f) {
+            let hash = path.strip_prefix("receipts/").unwrap().strip_suffix(".json").unwrap().to_string();
+            let key = cell
+                .get("args")
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(_, v)| st(v, "value"))
+                .collect::<Vec<_>>()
+                .join(",");
+            out.entry(key).or_default().push((hash, r));
+        }
+    }
+    out
+}
+
+/// The versions listed for a cell in its versions file.
+fn listed_versions(folder: &Path, id: &str) -> usize {
+    let text =
+        snapshot(folder).remove(&format!("versions/{id}.json")).unwrap_or_else(|| panic!("a versions file for {id}"));
+    match json::parse(&text).unwrap().get("versions") {
+        Some(Value::Array(a)) => a.len(),
+        other => panic!("versions: an array, not {other:?}"),
+    }
+}
+
+fn value_is(set: &BTreeMap<String, Vec<(String, Value)>>, x: &str, value: &str) -> (String, Value) {
+    let hits: Vec<&(String, Value)> = set[x].iter().filter(|(_, r)| st(r, "value") == value).collect();
+    assert_eq!(hits.len(), 1, "exactly one receipt of {x} with value {value}");
+    hits[0].clone()
+}
+
+#[test]
+fn a_new_version_of_a_stored_input_gets_new_computed_versions_down_the_chain() {
+    let p = publish("route2-new-input-version", &chain_lines());
+    let before = snapshot(&p.folder);
+    // Run 2: the same lines, and a later version of n(u) (10 -> 11).
+    let mut lines = chain_lines();
+    lines.push(cell_line(N, &x_args("u"), &number("11"), LATER, LATER));
+    publish_again(&p, "again.jsonl", &lines);
+    let after = snapshot(&p.folder);
+
+    let (n, dbl, inc) =
+        (all_of_function(&p.folder, N), all_of_function(&p.folder, DBL), all_of_function(&p.folder, INC));
+    // u: two versions at every level; v: one.
+    for (name, set) in [(N, &n), (DBL, &dbl), (INC, &inc)] {
+        assert_eq!(set["u"].len(), 2, "{name}(u) has two receipts");
+        assert_eq!(set["v"].len(), 1, "{name}(v) is unchanged: no new version");
+    }
+    // The new computed versions read the new input receipt.
+    let (n_new, _) = value_is(&n, "u", "11");
+    let (dbl_new, dbl_r) = value_is(&dbl, "u", "22");
+    let (inc_new, inc_r) = value_is(&inc, "u", "23");
+    assert_eq!(inputs(&dbl_r), vec![n_new.clone()], "dbl(u) v2 reads the new n(u) receipt");
+    assert_eq!(inputs(&inc_r), vec![dbl_new.clone()], "inc(u) v2 reads the new dbl(u) receipt");
+    for h in [&n_new, &dbl_new, &inc_new] {
+        assert!(after.contains_key(&format!("receipts/{h}.json")), "receipt {h} is in the folder");
+    }
+    // The old ones are still there, byte for byte, and the old outputs say what they said.
+    for (rel, bytes) in &before {
+        if rel.starts_with("receipts/") || rel.starts_with("descriptors/") {
+            assert_eq!(after.get(rel), Some(bytes), "{rel}: kept as it was");
+        }
+    }
+    value_is(&dbl, "u", "20");
+    value_is(&inc, "u", "21");
+    // The versions files list both versions of u; the files of v are byte-identical.
+    for (name, set) in [(N, &n), (DBL, &dbl), (INC, &inc)] {
+        let id = cell_id(&set["u"][0].1);
+        assert_eq!(listed_versions(&p.folder, &id), 2, "{name}(u): the versions file lists both");
+        let id_v = cell_id(&set["v"][0].1);
+        let rel = format!("versions/{id_v}.json");
+        assert_eq!(after.get(&rel), before.get(&rel), "{name}(v): its versions file is unchanged");
+    }
+    // The folder checks, and a fresh third-party home gets the new value.
+    let (code, _, err) = check(p.dir.path(), &p.folder);
+    assert_eq!(code, 0, "check-folder\n{err}");
+    get_then_verify_offline(&p, r#"example.org/inc(x: "u")"#, "23");
+}
+
+#[test]
+fn outputs_of_a_formula_already_in_the_folder_are_computed_for_new_stored_cells_without_its_line() {
+    // Chosen way: the folder holds the formula (its descriptor and binding); a run with new cells for the callee and
+    // no formula line computes the outputs of the held formulas over the new keys. The formula line is not needed
+    // again.
+    let p = publish("route2-formula-in-folder", &chain_lines());
+    let before = snapshot(&p.folder);
+    let lines = vec![
+        cell_line(N, &x_args("w"), &number("30"), LATER, LATER),
+        cell_line(N, &x_args("z"), &number("40"), LATER, LATER),
+    ];
+    publish_again(&p, "more-cells.jsonl", &lines);
+    let after = snapshot(&p.folder);
+
+    let (dbl, inc) = (of_function(&p.folder, DBL), of_function(&p.folder, INC));
+    assert_eq!((dbl.len(), inc.len()), (4, 4), "dbl and inc have the new keys as well");
+    let n = of_function(&p.folder, N);
+    for (x, d, i) in [("w", "60", "61"), ("z", "80", "81")] {
+        assert_eq!(st(&dbl[x].1, "value"), d, "dbl({x})");
+        assert_eq!(st(&inc[x].1, "value"), i, "inc({x})");
+        assert!(st(&inc[x].1, "computed_by").starts_with("example.org#"));
+        assert_eq!(inputs(&dbl[x].1), vec![n[x].0.clone()]);
+        assert_eq!(inputs(&inc[x].1), vec![dbl[x].0.clone()]);
+        for h in [&n[x].0, &dbl[x].0, &inc[x].0] {
+            assert!(after.contains_key(&format!("receipts/{h}.json")), "receipt {h} is in the folder");
+        }
+        assert!(after.contains_key(&format!("versions/{}.json", cell_id(&inc[x].1))), "a versions file for inc({x})");
+    }
+    // The first run's outputs are untouched.
+    for x in ["u", "v"] {
+        assert_eq!(listed_versions(&p.folder, &cell_id(&inc[x].1)), 1, "inc({x}): still one version");
+    }
+    for (rel, bytes) in &before {
+        if rel.starts_with("receipts/") || rel.starts_with("descriptors/") {
+            assert_eq!(after.get(rel), Some(bytes), "{rel}: kept as it was");
+        }
+    }
+    let (code, _, err) = check(p.dir.path(), &p.folder);
+    assert_eq!(code, 0, "check-folder\n{err}");
+    get_then_verify_offline(&p, r#"example.org/inc(x: "w")"#, "61");
+}
