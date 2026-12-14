@@ -171,9 +171,8 @@ pub(crate) fn publish_to_folder(
             }
         }
     }
-    for note in crate::units::publish_notes(&lines) {
-        writeln!(err, "{note}").map_err(|e| Error::Request(e.to_string()))?;
-    }
+    // The notes (units, a key made) are said once the run's refusals have been judged: a refused run says its refusal first.
+    let mut notes: Vec<String> = crate::units::publish_notes(&lines);
 
     // The key: the one given, or this host's key in the configuration (made when absent, and said so on stderr).
     let key_path = match key_arg {
@@ -196,14 +195,16 @@ pub(crate) fn publish_to_folder(
     let fresh = key_arg.is_none() && !key_path.exists();
     let key = MachineKey::load_or_create(&key_path)?;
     if fresh {
-        writeln!(err, "made a key for {host}: {}; keep it secret, it is never printed", key_path.display())
-            .map_err(|e| Error::Request(e.to_string()))?;
+        notes.push(format!("made a key for {host}: {}; keep it secret, it is never printed", key_path.display()));
     }
 
     // The folder as it is, verified first.
     let state = FolderState::read(folder, host, &key)?;
     check_callees(&lines, &places, &state)?;
     check_rebinds(&lines, &places, &state)?;
+    for note in &notes {
+        writeln!(err, "{note}").map_err(|e| Error::Request(e.to_string()))?;
+    }
     let mut unchanged = 0usize;
     if skip_unchanged {
         let keep: Vec<bool> = lines.iter().map(|l| !is_unchanged(&state, host, l)).collect();

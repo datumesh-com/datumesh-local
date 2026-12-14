@@ -485,6 +485,7 @@ impl Resolver {
             acceptance,
             offline,
             files: std::sync::RwLock::new(std::collections::BTreeMap::new()),
+            refreshed: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         });
         publish_key_document(&shared)?;
         let r = Resolver {
@@ -997,6 +998,11 @@ impl Resolver {
                 }
                 let mut reference = target.pinned_reference();
                 reference.asof = None;
+                // Read as of an instant, the cell is the one of the function bound then (a files host may have rebound it
+                // since): the reference is pinned to it.
+                if files_source.is_some() && requested.is_some() {
+                    reference.fn_hash = Some(target.cell.fn_hash.clone());
+                }
                 let f = match s.fetch_cell(&host, &reference) {
                     Ok(f) => f,
                     Err(e) => {
@@ -1048,7 +1054,11 @@ impl Resolver {
                     if let Err(why) = s.may_fetch(&host) {
                         return Ok(Reply::unavailable(why));
                     }
-                    let f = match s.fetch_cell(&host, &target.pinned_reference()) {
+                    let mut reference = target.pinned_reference();
+                    if files_source.is_some() {
+                        reference.fn_hash = Some(target.cell.fn_hash.clone());
+                    }
+                    let f = match s.fetch_cell(&host, &reference) {
                         Ok(f) => f,
                         Err(e) => {
                             return Ok(match network_failure(&e) {
@@ -1069,8 +1079,10 @@ impl Resolver {
                     return Ok(Reply::new(f.status, f.body, files_source.clone().unwrap_or(Source::Fetched)));
                 }
             }
+            // A cell held in the home is the home's answer, even of a files host (its documents are kept there too).
             let source = match &files_source {
-                Some(s) => s.clone(),
+                Some(s) if fetched.get() => s.clone(),
+                Some(_) => Source::Local,
                 None if fetched.get() => Source::Fetched,
                 None => Source::Local,
             };
@@ -1080,6 +1092,15 @@ impl Resolver {
         // part (a); it carries the lineage, and is the host's answer, checked against its key document). A cell the
         // folder holds no version of is evaluated here, as a foreign computed cell is.
         if foreign && !stored && files_source.is_some() {
+            // The host's receipt of it held in the home answers with no request, as a held stored cell does (`refresh`
+            // or a cold read renews it).
+            if target.asof().is_none() {
+                if let Some(files) = &files {
+                    if let Some(body) = s.held_computed(files, target.cell_id(), &target.cell.fn_hash) {
+                        return Ok(Reply::new(200, body, files_source.clone().unwrap_or(Source::Fetched)));
+                    }
+                }
+            }
             if let Err(why) = s.may_fetch(&host) {
                 return Ok(Reply::unavailable(why));
             }
@@ -1092,6 +1113,11 @@ impl Resolver {
                             if let Ok(Some(files)) = s.files_host(&host) {
                                 if let Err(f) = s.files_import_lineage(&files, r) {
                                     return Ok(crate::files_read::files_reply(f.code, f.detail));
+                                }
+                            }
+                            if target.asof().is_none() {
+                                if let Ok(hash) = s.store.put_receipt(&datumesh_http::publish::receipt_json(r)) {
+                                    s.keep_computed(&host, target.cell_id(), target.rest(), &hash);
                                 }
                             }
                             return Ok(Reply::new(f.status, f.body, files_source.clone().unwrap_or(Source::Fetched)));
@@ -1945,6 +1971,15 @@ impl Resolver {
             return Err(Error::ForeignUnavailable("offline: the resolver is offline".into()));
         }
         let mesh = self.mesh();
+        // The discovery documents of a files host are fetched at once, and its names' bindings read again.
+        let mut hosts: Vec<String> = s.index.names()?.into_iter().map(|(_, h)| h).collect();
+        hosts.extend(s.index.cells()?.into_iter().map(|c| c.host));
+        hosts.sort();
+        hosts.dedup();
+        for host in hosts.iter().filter(|h| !is_unrooted(h) && s.may_fetch(h).is_ok()) {
+            let _ = s.files_host_fetched_now(host);
+        }
+        s.refreshed.lock().unwrap_or_else(|p| p.into_inner()).clear();
         for (name, host) in s.index.names()? {
             if is_unrooted(&host) || s.may_fetch(&host).is_err() {
                 continue;
@@ -1983,6 +2018,19 @@ impl Resolver {
                 Err(e) => out.failed.push((c.rest.clone(), e.to_string())),
             }
         }
+        // Computed outputs held from files hosts: read again.
+        for (host, rest) in s.held_computed_calls() {
+            if is_unrooted(&host) || s.may_fetch(&host).is_err() {
+                continue;
+            }
+            let Ok(t) = mesh.resolve(&rest, false) else { continue };
+            s.drop_computed(&host, t.cell_id());
+            match self.answer(&rest, &Cell::new(false), 0) {
+                Ok(r) if r.status == 200 => {}
+                Ok(r) => out.failed.push((rest.clone(), String::from_utf8_lossy(&r.body).into_owned())),
+                Err(e) => out.failed.push((rest.clone(), e.to_string())),
+            }
+        }
         for f in s.index.all_forwarded()? {
             let Ok(t) = mesh.resolve(&f.rest, false) else { continue };
             let why = "refreshed".to_string();
@@ -2000,10 +2048,15 @@ impl Resolver {
     fn refresh_cell(&self, c: &crate::index::HeldCell) -> Result<usize, Error> {
         let s = &self.shared;
         let mesh = self.mesh();
-        let doc = s.patient(&c.host, || s.client.resolve(&c.host)).map_err(|e| client_error(&e))?;
+        // A host of plain files has no mesh document: its cell is read through its files, as `get` reads it.
+        let files = s.files_host(&c.host).map_err(|f| client_error(&crate::files_read::client_err(f)))?;
+        let doc = match files {
+            Some(_) => None,
+            None => Some(s.patient(&c.host, || s.client.resolve(&c.host)).map_err(|e| client_error(&e))?),
+        };
         let local = s.store.latest(&c.cell_id).map_err(|e| Error::Store(e.to_string()))?;
         let mut added = 0;
-        if doc.url("versions", &[("cell", &c.rest)]).is_some() {
+        if doc.as_ref().is_some_and(|d| d.url("versions", &[("cell", &c.rest)]).is_some()) {
             let mut page = s.patient(&c.host, || s.client.versions(&c.host, &c.rest)).map_err(|e| client_error(&e))?;
             loop {
                 for v in &page.versions {

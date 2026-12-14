@@ -45,6 +45,9 @@ pub(crate) struct Shared {
     pub(crate) offline: AtomicBool,
     /// The files hosts read so far (9.10), by host.
     pub(crate) files: RwLock<BTreeMap<String, Arc<crate::files_read::FilesHost>>>,
+    /// The files-host names whose binding this process has read (the answer of `import_name`: whether the host binds the
+    /// name): a name's bindings file is read at most once per process, until `refresh` reads it again.
+    pub(crate) refreshed: std::sync::Mutex<BTreeMap<String, bool>>,
 }
 
 /// The host of a function name or a URI rest.
@@ -655,7 +658,14 @@ impl Shared {
     pub(crate) fn import_name(&self, name: &str) -> Result<bool, ClientError> {
         let host = host_of(name).to_string();
         if let Some(files) = self.files_host(&host).map_err(crate::files_read::client_err)? {
-            return self.files_import_name(&files, name);
+            // The binding of a files-host name is read at most once per process (`refresh` reads it again).
+            let seen = self.refreshed.lock().unwrap_or_else(|p| p.into_inner()).get(name).copied();
+            if let Some(bound) = seen {
+                return Ok(bound);
+            }
+            let bound = self.files_import_name(&files, name)?;
+            self.refreshed.lock().unwrap_or_else(|p| p.into_inner()).insert(name.to_string(), bound);
+            return Ok(bound);
         }
         let Some(b) = self.patient(&host, || self.client.binding(&host, name, None))? else {
             return Ok(false);
@@ -1085,6 +1095,11 @@ impl Shared {
         if let Some(files) = self.files_host(&host).map_err(|f| Stop::Remote(crate::files_read::client_err(f)))? {
             if need.interval {
                 return Err(Stop::Unavailable("a range read of a files host is not supported yet".into()));
+            }
+            if let Some(at) = eval_at() {
+                if let Some(why) = self.files_slice_as_of_refusal(&files, &need.fn_name, &at) {
+                    return Err(Stop::Unavailable(why));
+                }
             }
             let fn_hash = self
                 .store

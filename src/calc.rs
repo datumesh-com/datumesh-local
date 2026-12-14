@@ -159,6 +159,40 @@ fn answer_failure(reply: &Reply) -> Error {
 /// The names a formula reads (its cells and slices), by a walk of the canonical AST from its root. A
 /// class's dispatch is not a calculation here (its class is not in the environment this compiles
 /// in), and is refused.
+/// The functions a formula reads a slice of (an open or a range argument).
+fn slice_read_names(ast: &Ast) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut stack = vec![ast.root()];
+    while let Some(id) = stack.pop() {
+        match ast.node(id) {
+            Node::Read { fn_name, args, .. } => {
+                for (_, arg) in args {
+                    match arg {
+                        ReadArg::Expr(n) => stack.push(*n),
+                        ReadArg::Range(lo, hi) => {
+                            names.insert(fn_name.clone());
+                            stack.extend([*lo, *hi]);
+                        }
+                        ReadArg::Open => {
+                            names.insert(fn_name.clone());
+                        }
+                    }
+                }
+            }
+            Node::Op { args, .. } => stack.extend(args.iter().copied()),
+            Node::If { cond, then, els } => stack.extend([*cond, *then, *els]),
+            Node::Let { value, body, .. } => stack.extend([*value, *body]),
+            Node::Call { args, named, .. } => {
+                stack.extend(args.iter().copied());
+                stack.extend(named.iter().map(|(_, n)| *n));
+            }
+            Node::Lambda { body, .. } => stack.push(*body),
+            _ => {}
+        }
+    }
+    names
+}
+
 fn read_names(ast: &Ast) -> Result<BTreeSet<String>, Error> {
     let mut names = BTreeSet::new();
     let mut stack = vec![ast.root()];
@@ -321,6 +355,16 @@ impl Resolver {
         let h = datumesh_core::sha256_hex(canonical.as_bytes())[..16].to_string();
         let name = format!("local.invalid/calc_{h}");
         let now = s.now();
+        // A slice read as of before a files host rebound its function cannot be read from the folder (9.10).
+        if let Some(a) = asof {
+            if let Ok(ast) = datumesh_formula::canonical_ast(&canonical, None) {
+                for fn_name in slice_read_names(&ast) {
+                    if let Some(why) = s.files_rebound_refusal(&fn_name, a) {
+                        return Err(Error::Request(why));
+                    }
+                }
+            }
+        }
         let def = self.calc_definition(&name, &canonical, &now).map_err(|e| match e {
             // The same text as a define's for an alias that resolves to nothing (15.7).
             Error::Client { detail, .. }
@@ -589,6 +633,11 @@ impl Resolver {
         let mut fetched = false;
         if !is_unrooted(&host) && !s.index.slice_held(t.rest())? {
             s.may_fetch(&host).map_err(Error::ForeignUnavailable)?;
+            if let Some(at) = t.asof() {
+                if let Some(why) = s.files_rebound_refusal(&format!("{}/{}", cell.ns, cell.fn_name), at) {
+                    return Err(Error::Request(why));
+                }
+            }
             // Bound by slice_fetch_max as calc's fetch is (datumesh-local 0.5.3): a slice over it is refused.
             s.fetch_slice_read(&format!("{}/{}", cell.ns, cell.fn_name), &cell.args, t.rest())
                 .map_err(|e| e.into_error())?;

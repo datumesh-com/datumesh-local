@@ -26,6 +26,33 @@ const MESH_DOC: &str = "/.well-known/datumesh-mesh.json";
 const FILES_DOC: &str = "/.well-known/datumesh-files.json";
 /// The largest file read.
 const MAX: u64 = 16 << 20;
+/// How long the discovery documents of a files host are kept in the home before they are fetched again: one hour. A
+/// constant, not a setting.
+const DISCOVERY_KEPT_SECONDS: i64 = 3600;
+
+/// The discovery documents of a files host as the home keeps them.
+struct KeptDiscovery {
+    fetched: Option<String>,
+    keydoc: Vec<u8>,
+    filesdoc: Vec<u8>,
+}
+
+/// A name safe as one path segment.
+fn safe_segment(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
+}
+
+/// The seconds since 1970-01-01 of an instant `YYYY-MM-DDThh:mm:ss[.ffffff]Z`.
+fn instant_seconds(at: &str) -> Option<i64> {
+    let days = crate::resolver::day_number(at.get(..10)?)?;
+    let t = at.get(11..19)?;
+    let b = t.as_bytes();
+    if b[2] != b':' || b[5] != b':' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    Some(days * 86_400 + n(0..2)? * 3600 + n(3..5)? * 60 + n(6..8)?)
+}
 
 /// The most connections the reader opens to one host at a time when it fetches a slice's versions and receipts (the
 /// report's "say 8"). One place for the number: the same client reads public hosts, so a public host is never asked
@@ -197,6 +224,22 @@ impl Shared {
         if let Some(f) = self.files.read().unwrap_or_else(|p| p.into_inner()).get(host) {
             return Ok(Some(f.clone()));
         }
+        // The discovery documents kept in the home: used while they are younger than an hour (or with no limit when
+        // offline), and verified again as a fetched pair is. One that no longer verifies is dropped and fetched anew.
+        if let Some(kept) = self.kept_discovery(host) {
+            let usable = self.offline.load(std::sync::atomic::Ordering::Acquire)
+                || kept.fetched.as_deref().is_some_and(|at| self.discovery_fresh(at));
+            if usable {
+                match self.build_files(host, kept.keydoc, &kept.filesdoc) {
+                    Ok(f) => {
+                        let f = Arc::new(f);
+                        self.files.write().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), f.clone());
+                        return Ok(Some(f));
+                    }
+                    Err(_) => self.drop_discovery(host),
+                }
+            }
+        }
         match self.patient(host, || self.client.resolve(host)) {
             Ok(_) => return Ok(None),
             Err(e) if e.code == ErrorCode::MeshDoc => {
@@ -216,14 +259,80 @@ impl Shared {
             }
             Err(_) => return Ok(None),
         }
-        let f = Arc::new(self.load_files(host)?);
+        let (f, filesdoc) = self.load_files(host)?;
+        self.keep_discovery(host, &f.keydoc, &filesdoc);
+        let f = Arc::new(f);
         self.files.write().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), f.clone());
         Ok(Some(f))
     }
 
+    /// The files host of `host` with its discovery documents fetched now (`refresh`): what this process and the home
+    /// kept of them is dropped first.
+    pub(crate) fn files_host_fetched_now(&self, host: &str) -> Result<Option<Arc<FilesHost>>, FilesErr> {
+        self.files.write().unwrap_or_else(|p| p.into_inner()).remove(host);
+        self.drop_discovery(host);
+        self.files_host(host)
+    }
+
+    /// Whether discovery documents fetched at `at` are still within [`DISCOVERY_KEPT_SECONDS`] of now.
+    fn discovery_fresh(&self, at: &str) -> bool {
+        match (instant_seconds(at), instant_seconds(&self.now())) {
+            (Some(then), Some(now)) => now >= then && now - then < DISCOVERY_KEPT_SECONDS,
+            _ => false,
+        }
+    }
+
+    /// Where the discovery documents of `host` are kept in the home: `files-discovery/<host>.json`.
+    fn discovery_path(&self, host: &str) -> std::path::PathBuf {
+        self.config.data_dir.join("files-discovery").join(format!("{}.json", safe_segment(host)))
+    }
+
+    /// The kept discovery documents of `host`, when the file is there and well formed.
+    fn kept_discovery(&self, host: &str) -> Option<KeptDiscovery> {
+        let bytes = std::fs::read(self.discovery_path(host)).ok()?;
+        let v = json::parse(&bytes).ok()?;
+        if v.get("host").and_then(Value::as_str) != Some(host)
+            || v.get("mesh_status").and_then(Value::as_str) != Some("404")
+        {
+            return None;
+        }
+        Some(KeptDiscovery {
+            fetched: v.get("fetched").and_then(Value::as_str).map(str::to_string),
+            keydoc: v.get("key_document").and_then(Value::as_str)?.as_bytes().to_vec(),
+            filesdoc: v.get("files_document").and_then(Value::as_str)?.as_bytes().to_vec(),
+        })
+    }
+
+    /// Keeps the discovery documents of `host` (best effort: a failure to write only costs a fetch next time). They
+    /// are text (JSON), kept as strings of one object with the instant they were fetched at and the mesh document's
+    /// verdict (404). Written whole, then renamed.
+    fn keep_discovery(&self, host: &str, keydoc: &[u8], filesdoc: &[u8]) {
+        let (Ok(key), Ok(files)) = (std::str::from_utf8(keydoc), std::str::from_utf8(filesdoc)) else { return };
+        let doc = Value::Object(vec![
+            ("fetched".into(), Value::String(self.now())),
+            ("files_document".into(), Value::String(files.to_string())),
+            ("host".into(), Value::String(host.to_string())),
+            ("key_document".into(), Value::String(key.to_string())),
+            ("mesh_status".into(), Value::String("404".into())),
+        ]);
+        let path = self.discovery_path(host);
+        let Some(dir) = path.parent() else { return };
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, doc.to_jcs()).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    fn drop_discovery(&self, host: &str) {
+        let _ = std::fs::remove_file(self.discovery_path(host));
+    }
+
     /// The key document and the files document of `host`, checked (9.10 steps 1 to 6). A files document that is not
     /// served is `E_MESH_DOC` (neither document); one served and failing its checks is `E_FILES_DOC`.
-    fn load_files(&self, host: &str) -> Result<FilesHost, FilesErr> {
+    fn load_files(&self, host: &str) -> Result<(FilesHost, Vec<u8>), FilesErr> {
         let origin = format!("https://{host}");
         let (status, keydoc) = self
             .client
@@ -232,18 +341,27 @@ impl Shared {
         if status != 200 {
             return files_err("E_KEY_UNAVAILABLE", format!("{origin}{KEY_DOC}: status {status}"));
         }
-        datumesh_core::key_document_from_response(host, 200, Some(&keydoc))
-            .map_err(|e| FilesErr { code: "E_KEY_DOC", detail: e.to_string() })?;
-        let mut keys = Keys::new();
-        keys.insert_response(host, 200, Some(&keydoc));
         let (fstatus, fbody) = self
             .client
             .get(&format!("{origin}{FILES_DOC}"), MAX)
             .map_err(|m| FilesErr { code: "E_MESH_DOC", detail: m })?;
         if fstatus != 200 {
+            // The key document is checked first, as it always was.
+            datumesh_core::key_document_from_response(host, 200, Some(&keydoc))
+                .map_err(|e| FilesErr { code: "E_KEY_DOC", detail: e.to_string() })?;
             return files_err("E_MESH_DOC", format!("{host} has neither a mesh document nor a files document"));
         }
-        let templates = files_document(host, &fbody)?;
+        let f = self.build_files(host, keydoc, &fbody)?;
+        Ok((f, fbody))
+    }
+
+    /// A files host from its key document and its files document, both checked (9.10 steps 1 to 6).
+    fn build_files(&self, host: &str, keydoc: Vec<u8>, files: &[u8]) -> Result<FilesHost, FilesErr> {
+        datumesh_core::key_document_from_response(host, 200, Some(&keydoc))
+            .map_err(|e| FilesErr { code: "E_KEY_DOC", detail: e.to_string() })?;
+        let mut keys = Keys::new();
+        keys.insert_response(host, 200, Some(&keydoc));
+        let templates = files_document(host, files)?;
         Ok(FilesHost { host: host.to_string(), keydoc, keys, templates })
     }
 
@@ -328,6 +446,15 @@ impl Shared {
         let Some(b) = binding_at(&list, END).cloned() else { return Ok(false) };
         self.files_put_namespace(files)?;
         self.files_import_descriptor(files, &b.fn_hash)?;
+        // A name the store holds no binding of takes the folder's whole history, oldest first, so a read as of before a
+        // rebind finds the function that was bound then. An earlier binding whose descriptor cannot be had is left out.
+        if self.store.resolve_binding(name, END).map_err(store_err)?.is_none() {
+            for earlier in list.iter().filter(|e| e.since < b.since) {
+                if self.files_import_descriptor(files, &earlier.fn_hash).is_ok() {
+                    let _ = self.store.bind_name(name, &earlier.fn_hash, &earlier.since);
+                }
+            }
+        }
         match self.store.resolve_binding(name, END).map_err(store_err)? {
             Some(l) if l.fn_hash == b.fn_hash => {}
             Some(l) if l.tx.as_str() >= b.since.as_str() => {
@@ -376,7 +503,13 @@ impl Shared {
         let name = format!("{}/{}", reference.ns, reference.fn_name);
         let list = self.files_bindings(files, &name).map_err(client_err)?.unwrap_or_default();
         let req_asof = reference.asof.as_deref();
-        let Some(b) = binding_at(&list, &at) else {
+        // A reference pinned to a function hash reads the cell of that function, whichever binding it was; else the binding
+        // open as of the instant (9.10).
+        let bound = match &reference.fn_hash {
+            Some(h) => list.iter().rfind(|b| b.fn_hash == *h),
+            None => binding_at(&list, &at),
+        };
+        let Some(b) = bound else {
             return self.not_covered(files, req_asof, None, "E_NAME_UNBOUND");
         };
         let cell = Cell {
@@ -447,6 +580,106 @@ impl Shared {
         let req = Request::new(&id, req_asof)
             .map_err(|e| ClientError { code: ErrorCode::InputUnavailable, detail: format!("the request: {e:?}") })?;
         answered(status, body, &files.keys, &req)
+    }
+
+    /// Where the computed output `cell_id` of a files host is held: `files-computed/<host>/<cell id>.json`, a pointer
+    /// to the host's receipt of it (kept in the store) with the call it answers.
+    fn computed_path(&self, host: &str, cell_id: &str) -> std::path::PathBuf {
+        self.config
+            .data_dir
+            .join("files-computed")
+            .join(safe_segment(host))
+            .join(format!("{}.json", safe_segment(cell_id)))
+    }
+
+    /// Holds the host's receipt `receipt_hash` of the computed output `cell_id` (the answer to `rest`), so a later read
+    /// is answered from the home. Best effort, written whole and renamed.
+    pub(crate) fn keep_computed(&self, host: &str, cell_id: &str, rest: &str, receipt_hash: &str) {
+        let doc = Value::Object(vec![
+            ("host".into(), Value::String(host.to_string())),
+            ("receipt".into(), Value::String(receipt_hash.to_string())),
+            ("rest".into(), Value::String(rest.to_string())),
+        ]);
+        let path = self.computed_path(host, cell_id);
+        let Some(dir) = path.parent() else { return };
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, doc.to_jcs()).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// The held answer (the envelope) for the computed output `cell_id` of `fn_hash`, when the home holds the host's
+    /// receipt of it: no request is made.
+    pub(crate) fn held_computed(&self, files: &FilesHost, cell_id: &str, fn_hash: &str) -> Option<Vec<u8>> {
+        let doc = json::parse(&std::fs::read(self.computed_path(&files.host, cell_id)).ok()?).ok()?;
+        let hash = doc.get("receipt").and_then(Value::as_str)?;
+        let bytes = self.store.receipt(hash)?;
+        let r = Receipt::from_json(&bytes).ok()?;
+        if r.cell().id() != cell_id || r.cell().fn_hash != fn_hash || r.signer_host() != files.host {
+            return None;
+        }
+        let receipt = json::parse(&bytes).ok()?;
+        let body = Value::Object(vec![
+            ("fn_hash".to_string(), Value::String(fn_hash.to_string())),
+            ("outcome".to_string(), Value::String("ok".into())),
+            ("receipt".to_string(), receipt),
+            ("trust".to_string(), Value::String(trust_of(&bytes, files).into())),
+        ]);
+        Some(body.to_jcs())
+    }
+
+    /// The calls of the computed outputs held from files hosts (`refresh` reads them again): the host and the call.
+    pub(crate) fn held_computed_calls(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let Ok(hosts) = std::fs::read_dir(self.config.data_dir.join("files-computed")) else { return out };
+        for h in hosts.flatten() {
+            let Ok(files) = std::fs::read_dir(h.path()) else { continue };
+            for f in files.flatten() {
+                let Ok(bytes) = std::fs::read(f.path()) else { continue };
+                let Ok(doc) = json::parse(&bytes) else { continue };
+                if let (Some(host), Some(rest)) =
+                    (doc.get("host").and_then(Value::as_str), doc.get("rest").and_then(Value::as_str))
+                {
+                    out.push((host.to_string(), rest.to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Lets go of the held computed output `cell_id`.
+    pub(crate) fn drop_computed(&self, host: &str, cell_id: &str) {
+        let _ = std::fs::remove_file(self.computed_path(host, cell_id));
+    }
+
+    /// [`files_slice_as_of_refusal`](Self::files_slice_as_of_refusal) for `name` when its host is a files host that may be asked.
+    pub(crate) fn files_rebound_refusal(&self, name: &str, at: &str) -> Option<String> {
+        let host = crate::fetch::host_of(name);
+        if is_unrooted(host) || self.may_fetch(host).is_err() {
+            return None;
+        }
+        let files = self.files_host(host).ok().flatten()?;
+        self.files_slice_as_of_refusal(&files, name, at)
+    }
+
+    /// The refusal of a slice read as of `at` of a function the folder has rebound since (9.10): its member pages are
+    /// the current function's, and the old function's are no longer linked. `None` when the function bound at `at` is
+    /// the one now bound (or there is no `at`), so the members file is its own.
+    pub(crate) fn files_slice_as_of_refusal(&self, files: &FilesHost, name: &str, at: &str) -> Option<String> {
+        let list = self.files_bindings(files, name).ok().flatten()?;
+        let then = binding_at(&list, at)?;
+        let now = binding_at(&list, END)?;
+        if then.fn_hash == now.fn_hash {
+            return None;
+        }
+        let since =
+            list.iter().find(|b| b.since.as_str() > at).map(|b| b.since.clone()).unwrap_or_else(|| now.since.clone());
+        Some(format!(
+            "{name} was rebound at {since}; a slice of it as of {at} cannot be read from this folder (its members before the rebind are not kept). Single cells can be read."
+        ))
     }
 
     /// A `not_covered` answer of the files host (no receipt), as the mesh gives it, checked against the request.
