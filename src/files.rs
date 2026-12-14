@@ -203,6 +203,7 @@ pub(crate) fn publish_to_folder(
     // The folder as it is, verified first.
     let state = FolderState::read(folder, host, &key)?;
     check_callees(&lines, &places, &state)?;
+    check_rebinds(&lines, &places, &state)?;
     let mut unchanged = 0usize;
     if skip_unchanged {
         let keep: Vec<bool> = lines.iter().map(|l| !is_unchanged(&state, host, l)).collect();
@@ -290,6 +291,27 @@ impl datumesh_formula::definition::Callees for Recorder {
 }
 
 /// Every formula line reads only functions that this file or the folder has: checked before anything is written.
+/// A rebind carries a `bound` later than the folder's last binding of the name; one that is not is refused before
+/// anything is written.
+fn check_rebinds(lines: &[Value], places: &[String], state: &FolderState) -> Result<(), Error> {
+    for (l, at) in lines.iter().zip(places) {
+        let (Some(name), Some(bound)) =
+            (l.get("function").or(l.get("formula")).and_then(Value::as_str), l.get("bound").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        if let Some(last) = state.bindings.get(name).and_then(|list| list.last()) {
+            if bound <= last.since.as_str() {
+                return Err(Error::Request(format!(
+                    "publish --to-folder: {at}: {name} is bound from {}; a rebind must start later (bound {bound}). Nothing was written.",
+                    last.since
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_callees(lines: &[Value], places: &[String], state: &FolderState) -> Result<(), Error> {
     let known: BTreeSet<&str> = lines
         .iter()
