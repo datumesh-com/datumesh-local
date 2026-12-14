@@ -960,17 +960,12 @@ fn without_permission_to_write_components_nothing_is_kept_and_every_run_says_it_
 
 /// `run <name>: <n> rows written in <secs> s, fuel used <n>, as of <asof>` taken apart: (n, fuel, asof).
 fn parse_written(line: &str, name: &str) -> (u64, u64, String) {
-    let rest = line
-        .strip_prefix(&format!("run {name}: "))
-        .unwrap_or_else(|| panic!("a `run {name}: ` line: {line:?}"));
+    let rest = line.strip_prefix(&format!("run {name}: ")).unwrap_or_else(|| panic!("a `run {name}: ` line: {line:?}"));
     let (n, rest) = rest.split_once(" rows written in ").unwrap_or_else(|| panic!("rows written: {line:?}"));
     let (secs, rest) = rest.split_once(" s, fuel used ").unwrap_or_else(|| panic!("secs and fuel: {line:?}"));
     let (fuel, asof) = rest.split_once(", as of ").unwrap_or_else(|| panic!("fuel and asof: {line:?}"));
     let (whole_part, frac) = secs.split_once('.').unwrap_or_else(|| panic!("secs has a point: {line:?}"));
-    assert!(
-        !whole_part.is_empty() && whole_part.bytes().all(|b| b.is_ascii_digit()),
-        "secs is a number: {line:?}"
-    );
+    assert!(!whole_part.is_empty() && whole_part.bytes().all(|b| b.is_ascii_digit()), "secs is a number: {line:?}");
     assert!(frac.len() == 2 && frac.bytes().all(|b| b.is_ascii_digit()), "secs has two decimals: {line:?}");
     assert!(!asof.is_empty() && asof.starts_with("20") && !asof.contains(' '), "an asof: {line:?}");
     (n.parse().unwrap(), fuel.parse().unwrap(), asof.to_string())
@@ -978,9 +973,7 @@ fn parse_written(line: &str, name: &str) -> (u64, u64, String) {
 
 /// `run <name>: <n> rows are current as of <asof>; nothing to run` taken apart: (n, asof).
 fn parse_current(line: &str, name: &str) -> (u64, String) {
-    let rest = line
-        .strip_prefix(&format!("run {name}: "))
-        .unwrap_or_else(|| panic!("a `run {name}: ` line: {line:?}"));
+    let rest = line.strip_prefix(&format!("run {name}: ")).unwrap_or_else(|| panic!("a `run {name}: ` line: {line:?}"));
     let (n, rest) = rest.split_once(" rows are current as of ").unwrap_or_else(|| panic!("rows are current: {line:?}"));
     let asof = rest.strip_suffix("; nothing to run").unwrap_or_else(|| panic!("nothing to run: {line:?}"));
     assert!(!asof.is_empty() && asof.starts_with("20") && !asof.contains(' '), "an asof: {line:?}");
@@ -1099,7 +1092,11 @@ fn run_after_an_input_has_changed_evaluates_again() {
     let before = receipt_of(&owed(&w, "Delta").env).0;
     // The ledger changes (Delta's last line: 3 units become 4), a new cell of the input.
     w.clock.set(T2);
-    w.import_file("local/ledger", &["name=ledger"], &ledger_csv().replace("Delta,2026-03-21,3,", "Delta,2026-03-21,4,"));
+    w.import_file(
+        "local/ledger",
+        &["name=ledger"],
+        &ledger_csv().replace("Delta,2026-03-21,3,", "Delta,2026-03-21,4,"),
+    );
     let (code, out, err) = w.run(&["run", "local/owed"]);
     assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
     let (rows, _, _) = parse_written(one_line(&out), "local/owed");
@@ -1118,7 +1115,8 @@ fn run_of_a_fault_exits_1_names_it_and_a_second_run_does_not_evaluate() {
     let (code, out, err) = w.run(&["run", "local/totals"]);
     assert_eq!(code, 1, "stdout: {out}\nstderr: {err}");
     assert!(out.is_empty(), "nothing on stdout: {out:?}");
-    let line = err.lines().find(|l| l.starts_with("run local/totals: ")).unwrap_or_else(|| panic!("the run line: {err}"));
+    let line =
+        err.lines().find(|l| l.starts_with("run local/totals: ")).unwrap_or_else(|| panic!("the run line: {err}"));
     assert!(line.starts_with("run local/totals: E_PY_RAISED: "), "{line}");
     assert!(line.contains("ValueError: boom"), "{line}");
     assert!(line.ends_with(" (no rows written; the fault is kept until an input changes)"), "{line}");
@@ -1140,7 +1138,8 @@ fn run_of_a_failure(name: &str, script: &str, code_word: &str, fuel: Option<u64>
     w.clock.set(T1);
     let (code, out, err) = w.run(&["run", "local/totals"]);
     assert_eq!(code, 1, "stdout: {out}\nstderr: {err}");
-    let line = err.lines().find(|l| l.starts_with("run local/totals: ")).unwrap_or_else(|| panic!("the run line: {err}"));
+    let line =
+        err.lines().find(|l| l.starts_with("run local/totals: ")).unwrap_or_else(|| panic!("the run line: {err}"));
     assert!(line.contains(code_word), "{line}");
     assert!(line.len() > "run local/totals: ".len() + code_word.len() + 2, "a detail follows the code: {line}");
     assert!(!line.contains("the fault is kept"), "a failure is not kept: {line}");
@@ -1175,10 +1174,7 @@ fn run_of_a_name_that_is_not_a_python_function_exits_2() {
     w.sales();
     let (code, out, err) = w.run(&["run", "local/f"]);
     assert_eq!(code, 2, "stdout: {out}\nstderr: {err}");
-    assert!(
-        format!("{out}{err}").lines().any(|l| l == "run: local/f is not a Python function"),
-        "{out}{err}"
-    );
+    assert!(format!("{out}{err}").lines().any(|l| l == "run: local/f is not a Python function"), "{out}{err}");
 }
 
 #[test]
@@ -1191,4 +1187,292 @@ fn the_help_lists_run() {
         all.lines().any(|l| l.trim() == "run <name>   run a Python function's job now and store its rows"),
         "the help has the run line: {all}"
     );
+}
+
+// =====================================================================================================================
+// 13. Downloading the sandbox (a GitHub release asset)
+//
+// The address is `https://github.com/datumesh-com/datumesh-python-sandbox/releases/download/sha256-<64 hex>/sandbox.wasm`.
+// The tests point the base at a local HTTP server with `DATUMESH_TEST_SANDBOX_BASE=<home dir>=http://127.0.0.1:<port>` (home-scoped) (so the
+// file is `<base>/sha256-<hex>/sandbox.wasm`); the variable is read only in a build with the cargo feature
+// `test-switches`, which is why these tests are gated on it.
+//
+// In a home with no component the first evaluation downloads it, checks it against the function's sandbox_checksum,
+// keeps it as `components/<hex>.wasm`, and says once on stderr
+// `python: downloading the sandbox (<n> MB) from <url>; it is checked against the function's sandbox_checksum, sha256:<hex>`.
+// A served file with another hash: failure `E_PY_SANDBOX_CHECKSUM`, both sums in the detail, nothing kept in
+// `components/`. A server that is down: a failure naming the URL; a later run with the server up succeeds.
+// `--offline`: nothing is downloaded; the answer says the sandbox is not in the cache and names the path.
+//
+// The switch applies only to evaluations of the home it names; every other home behaves as in a release build (it goes
+// to github.com, which fails with no network). The variable is one per process, so the download tests take
+// `SANDBOX_BASE_LOCK` among themselves; the other tests never see the server.
+
+#[cfg(feature = "test-switches")]
+mod download {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static SANDBOX_BASE_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Sets `DATUMESH_TEST_SANDBOX_BASE` for its lifetime.
+    struct Base;
+    impl Base {
+        /// The switch is home-scoped, like DATUMESH_PY_FRESH_ENGINE: `<home dir>=<base url>`; every other home is as in a release.
+        fn set(w: &World, url: &str) -> Base {
+            std::env::set_var("DATUMESH_TEST_SANDBOX_BASE", format!("{}={url}", w.home.display()));
+            Base
+        }
+    }
+    impl Drop for Base {
+        fn drop(&mut self) {
+            std::env::remove_var("DATUMESH_TEST_SANDBOX_BASE");
+        }
+    }
+
+    /// A local HTTP server of one file at `/sha256-<hex>/sandbox.wasm`; every other path is 404.
+    struct Server {
+        addr: SocketAddr,
+        body: Arc<Mutex<Vec<u8>>>,
+        seen: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Server {
+        fn start(port: u16, body: Vec<u8>) -> Server {
+            let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            l.set_nonblocking(true).unwrap();
+            let addr = l.local_addr().unwrap();
+            let body = Arc::new(Mutex::new(body));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (b, sn, st) = (body.clone(), seen.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !st.load(Ordering::Relaxed) {
+                    match l.accept() {
+                        Ok((c, _)) => {
+                            let (b, sn) = (b.clone(), sn.clone());
+                            std::thread::spawn(move || serve(c, &b, &sn));
+                        }
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                    }
+                }
+            });
+            Server { addr, body, seen, stop }
+        }
+        fn base(&self) -> String {
+            format!("http://{}", self.addr)
+        }
+        fn set_body(&self, body: Vec<u8>) {
+            *self.body.lock().unwrap() = body;
+        }
+        fn requests(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn serve(mut c: TcpStream, body: &Mutex<Vec<u8>>, seen: &Mutex<Vec<String>>) {
+        c.set_nonblocking(false).unwrap();
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            match c.read(&mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => head.extend_from_slice(&buf[..n]),
+            }
+        }
+        let text = String::from_utf8_lossy(&head).into_owned();
+        let mut first = text.lines().next().unwrap_or("").split(' ');
+        let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or("").to_string());
+        seen.lock().unwrap().push(format!("{method} {path}"));
+        let want = format!("/sha256-{COMPONENT_SHA}/sandbox.wasm");
+        if path != want {
+            let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return;
+        }
+        let body = body.lock().unwrap().clone();
+        let _ = c.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/wasm\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        if method != "HEAD" {
+            let _ = c.write_all(&body);
+        }
+    }
+
+    fn component_bytes(path: &Path) -> Vec<u8> {
+        std::fs::read(path).unwrap()
+    }
+
+    fn download_line(url: &str, mb: u64) -> String {
+        format!(
+            "python: downloading the sandbox ({mb} MB) from {url}; it is checked against the function's sandbox_checksum, sha256:{COMPONENT_SHA}"
+        )
+    }
+
+    fn url_of(base: &str) -> String {
+        format!("{base}/sha256-{COMPONENT_SHA}/sandbox.wasm")
+    }
+
+    /// A home with no component in its cache, the sales file and the totals job defined.
+    fn bare_world(name: &str) -> World {
+        let w = World::new(name, false);
+        w.sales();
+        w.define_py("local/totals", TOTALS, SIG, &["local/f"]);
+        w.clock.set(T1);
+        w
+    }
+
+    /// The files left in `components/` (the directory may not exist).
+    fn kept(w: &World) -> Vec<PathBuf> {
+        std::fs::read_dir(w.home.join("components")).map(|d| d.map(|e| e.unwrap().path()).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_first_evaluation_in_a_home_without_the_component_downloads_checks_and_keeps_it() {
+        let _lock = SANDBOX_BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let src = need_component!();
+        let bytes = component_bytes(&src);
+        let mb = (bytes.len() as f64 / 1e6).round() as u64;
+        assert_eq!(mb, 80, "the test component is 80 MB");
+        let server = Server::start(0, bytes.clone());
+        let w = bare_world("py-dl-ok");
+        let _base = Base::set(&w, &server.base());
+        assert!(!w.cache_file().exists());
+        let g = w.total("C3");
+        assert_eq!(g.code, 0, "{}", g.all());
+        assert_eq!(g.value(), "100.3");
+        let line = download_line(&url_of(&server.base()), mb);
+        assert_eq!(g.err.lines().filter(|l| *l == line).count(), 1, "the download line, exactly once: {}", g.err);
+        assert_eq!(server.requests(), vec![format!("GET /sha256-{COMPONENT_SHA}/sandbox.wasm")]);
+        let held = std::fs::read(w.cache_file()).unwrap();
+        assert_eq!(sha_hex(&held), COMPONENT_SHA, "kept as components/<hex>.wasm, checked");
+        assert_eq!(held.len(), bytes.len());
+        // Kept: the next evaluation in this home does not download again.
+        w.clock.set(T2);
+        w.define_py("local/totals2", &format!("{TOTALS}\n# two\n"), SIG, &["local/f"]);
+        let again = w.get(r#"local/totals2(customer: "C3")"#);
+        assert_eq!(again.code, 0, "{}", again.all());
+        assert!(!again.err.contains("downloading the sandbox"), "{}", again.err);
+        assert_eq!(server.requests().len(), 1, "{:?}", server.requests());
+    }
+
+    #[test]
+    fn a_served_file_with_the_wrong_hash_is_refused_not_memoised_and_not_kept() {
+        let _lock = SANDBOX_BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let src = need_component!();
+        let wrong = b"\0asm this is not the sandbox".to_vec();
+        let wrong_sha = sha_hex(&wrong);
+        let server = Server::start(0, wrong);
+        let w = bare_world("py-dl-wrong");
+        let _base = Base::set(&w, &server.base());
+        let g = w.total("C3");
+        assert_ne!(g.code, 0, "{}", g.all());
+        assert_eq!(g.outcome(), "error", "a failure, not a fault: {}", g.all());
+        assert!(g.all().contains("E_PY_SANDBOX_CHECKSUM"), "{}", g.all());
+        assert!(g.all().contains(COMPONENT_SHA), "names the expected sum: {}", g.all());
+        assert!(g.all().contains(&wrong_sha), "and the sum it got: {}", g.all());
+        assert!(!g.all().contains("panicked"), "{}", g.all());
+        assert!(kept(&w).is_empty(), "nothing is kept in components/: {:?}", kept(&w));
+        // Not memoised: with the right file served, the next answer is computed.
+        server.set_body(component_bytes(&src));
+        w.clock.set(T2);
+        let next = w.total("C3");
+        assert_eq!(next.code, 0, "{}", next.all());
+        assert_eq!(next.value(), "100.3");
+        assert_eq!(sha_hex(&std::fs::read(w.cache_file()).unwrap()), COMPONENT_SHA);
+    }
+
+    #[test]
+    fn a_server_that_is_down_is_a_failure_naming_the_url_and_a_later_run_succeeds() {
+        let _lock = SANDBOX_BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let src = need_component!();
+        // A port nothing listens on.
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let base = format!("http://127.0.0.1:{port}");
+        let w = bare_world("py-dl-down");
+        let _base = Base::set(&w, &base);
+        let g = w.total("C3");
+        assert_ne!(g.code, 0, "{}", g.all());
+        assert_eq!(g.outcome(), "error", "{}", g.all());
+        assert!(g.all().contains(&url_of(&base)), "names the URL: {}", g.all());
+        assert!(!g.all().contains("panicked"), "{}", g.all());
+        assert!(kept(&w).is_empty(), "{:?}", kept(&w));
+        // The server comes up on that port: the same function, asked again, succeeds.
+        let server = Server::start(port, component_bytes(&src));
+        w.clock.set(T2);
+        let next = w.total("C3");
+        assert_eq!(next.code, 0, "{}", next.all());
+        assert_eq!(next.value(), "100.3");
+        assert_eq!(server.requests().len(), 1, "{:?}", server.requests());
+    }
+
+    #[test]
+    fn offline_downloads_nothing_and_says_the_sandbox_is_not_in_the_cache() {
+        let _lock = SANDBOX_BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let src = need_component!();
+        let server = Server::start(0, component_bytes(&src));
+        let w = bare_world("py-dl-offline");
+        let _base = Base::set(&w, &server.base());
+        let (code, out, err) = w.run(&["--offline", "get", r#"local/totals(customer: "C3")"#]);
+        let all = format!("{out}\n{err}");
+        assert_ne!(code, 0, "{all}");
+        assert!(all.contains("not in the cache"), "says so: {all}");
+        assert!(all.contains(&w.cache_file().to_string_lossy().into_owned()), "names the path: {all}");
+        assert!(!all.contains("downloading the sandbox"), "{all}");
+        assert!(!all.contains("panicked"), "{all}");
+        assert!(server.requests().is_empty(), "nothing was asked of the server: {:?}", server.requests());
+        assert!(kept(&w).is_empty(), "{:?}", kept(&w));
+    }
+
+    #[test]
+    fn the_download_goes_only_to_the_one_fixed_place() {
+        let _lock = SANDBOX_BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let src = need_component!();
+        let server = Server::start(0, component_bytes(&src));
+        let other = Server::start(0, component_bytes(&src));
+        let w = bare_world("py-dl-fixed");
+        let _base = Base::set(&w, &server.base());
+        // A descriptor with an unknown member in `code` that names a URL: refused E_SCHEMA by core, or else ignored.
+        let sig = json::parse(SIG.as_bytes()).unwrap();
+        let text = format!(
+            r#"{{"code": {{"body": {}, "lang": "python", "sandbox_checksum": "sha256:{COMPONENT_SHA}", "sandbox_url": "{}/x.wasm"}}, "inputs": ["local.invalid/f"], "signature": {}}}"#,
+            q(TOTALS),
+            other.base(),
+            jcs(&sig)
+        );
+        let p = w.file("withurl.json", &text);
+        let (code, out, err) = w.run(&["define", "local/withurl", "--descriptor", &p]);
+        assert_ne!(code, 0, "an unknown member in code is refused: {out}{err}");
+        assert!(format!("{out}{err}").contains("E_SCHEMA"), "E_SCHEMA: {out}{err}");
+        // config.json with a URL-like member of any name: config refuses unknown members, so the URL is never read.
+        let config = w.home.join("config.json");
+        let original = std::fs::read(&config).unwrap();
+        for k in ["sandbox_url", "sandbox_base", "url", "sandbox"] {
+            w.set_config(k, Value::String(format!("{}/x.wasm", other.base())));
+            let (code, out, err) = w.run(&["get", r#"local/totals(customer: "C3")"#]);
+            assert_ne!(code, 0, "{k}: an unknown config member is refused: {out}{err}");
+            assert!(format!("{out}{err}").contains("unknown member"), "{k}: {out}{err}");
+            std::fs::write(&config, &original).unwrap();
+        }
+        let g = w.total("C3");
+        assert_eq!(g.code, 0, "{}", g.all());
+        assert_eq!(g.value(), "100.3");
+        assert_eq!(server.requests(), vec![format!("GET /sha256-{COMPONENT_SHA}/sandbox.wasm")]);
+        assert!(other.requests().is_empty(), "the second server saw nothing: {:?}", other.requests());
+    }
 }
