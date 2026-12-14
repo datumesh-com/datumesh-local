@@ -57,12 +57,13 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 /// The test mesh: the forward mesh of a home made before 0.5.1 (its configuration is not rewritten).
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
-const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
+const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|run|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
   get <request>...
   calc <formula> [--asof <instant>] [--remote]
   units [query] [--json] [--path]   the units of spec-0.7.3 with their meanings
   define <name> (--formula <source> | --stored | --descriptor <file> | --class <file>) [--signature <json>] [--tests <json array>]
   define <name> --python <script.py> --signature <json> --input <name>...   a Python function (a build with the cargo feature `python`)
+  run <name>   run a Python function's job now and store its rows
   import-file <path> --function <name> [--key <arg>=<value>]... --media <type> (--own | --relayed-from <name> <url>) [--licence <id>] [--summary <text>]   a file as one stored cell (a blob)
   import-table <file.csv|sqlite:<file>|...> (--own | --relayed-from <name> <url> --retrieved <instant|date|now>) --function <name> --key <arg>=<column>[:<type>]... --value <column> --unit <unit> --to-folder <dir>   the way to publish a table (import-table --help)
   publish <file.jsonl>
@@ -478,6 +479,7 @@ fn help_target(args: &[String]) -> String {
         "get",
         "calc",
         "define",
+        "run",
         "publish",
         "check-folder",
         "describe",
@@ -888,6 +890,45 @@ fn run_inner(
             )?;
             Ok(0)
         }
+        "run" => {
+            let a = Args::parse(rest, &[], &[])?;
+            let [name] = a.positional.as_slice() else {
+                return Err(Failure::Usage("run: one name".into()));
+            };
+            #[cfg(not(feature = "python"))]
+            {
+                let _ = name;
+                Err(Failure::Usage(
+                    "run: this build has no Python runtime; build datumesh-local with the cargo feature `python`"
+                        .into(),
+                ))
+            }
+            #[cfg(feature = "python")]
+            {
+                use crate::resolver::RunAnswer;
+                let answer = r.run_python(name)?;
+                for waiting in crate::python::take_notices() {
+                    writeln!(err, "{waiting}").map_err(io)?;
+                }
+                match answer {
+                    RunAnswer::NotPython(text) => Err(Failure::Usage(text)),
+                    RunAnswer::Written { rows, secs, fuel, asof } => {
+                        writeln!(out, "run {name}: {rows} rows written in {secs:.2} s, fuel used {fuel}, as of {asof}")
+                            .map_err(io)?;
+                        Ok(0)
+                    }
+                    RunAnswer::Current { rows, asof } => {
+                        writeln!(out, "run {name}: {rows} rows are current as of {asof}; nothing to run")
+                            .map_err(io)?;
+                        Ok(0)
+                    }
+                    RunAnswer::Failed(text) => {
+                        writeln!(err, "run {name}: {text}").map_err(io)?;
+                        Ok(1)
+                    }
+                }
+            }
+        }
         "publish" if rest.iter().any(|a| a == "--to") => {
             let a = Args::parse(rest, &["--to", "--namespace", "--signing-key", "--key", "--export"], &[])?;
             let (Some(to), Some(namespace), Some(key)) =
@@ -951,7 +992,7 @@ fn run_inner(
             } else if let Some(sentence) = r.describe_unbound(id, reply.status) {
                 writeln!(err, "{sentence}").map_err(io)?;
             }
-            // A Python function's code (its language, runtime checksum and source), after the answer.
+            // A Python function's code (its language, sandbox checksum and source), after the answer.
             if let Some(line) = r.python_code_of(id) {
                 writeln!(out, "{line}").map_err(io)?;
             }

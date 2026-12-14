@@ -20,7 +20,7 @@ use datumesh_core::{sha256_hex, Arg, Args, Cell, Fault, FunctionDescriptor, Scal
 use datumesh_engine::{Budget, EvalError, Inputs, Pattern, Runtime, SlicePattern};
 
 use super::host::{Finished, Prepared, Request, Response};
-use super::{runtime_ref, COMPONENT_SHA256};
+use super::{sandbox_ref, RunReport, RunResult, COMPONENT_SHA256};
 use crate::fetch::note;
 
 /// The process's compiled components, by checksum: compiling takes long, and a test or a server runs many evaluations.
@@ -64,6 +64,9 @@ pub(crate) struct PythonRuntime {
     /// This machine's host: `local/` in a script's names.
     host: String,
     fuel: u64,
+    /// The home: `--offline` downloads nothing; the download's timeouts are the configured one.
+    offline: bool,
+    timeout: std::time::Duration,
     tables: Mutex<HashMap<String, Arc<Entry>>>,
 }
 
@@ -74,6 +77,8 @@ impl PythonRuntime {
             faults: config.data_dir.join("python-faults"),
             host: config.host.clone(),
             fuel: config.python_fuel,
+            offline: config.offline,
+            timeout: config.timeout,
             tables: Mutex::new(HashMap::new()),
         }
     }
@@ -85,13 +90,33 @@ impl PythonRuntime {
     /// The component, read from the cache, checked against its hash and compiled (once per process).
     fn prepared(&self) -> Result<Arc<Prepared>, String> {
         let path = self.cache_path();
-        let bytes = std::fs::read(&path).map_err(|e| {
+        let home = self.components.parent().unwrap_or(&self.components);
+        let not_there = |e: &std::io::Error, then: &str| {
             format!(
-                "E_PY_COMPONENT: the Python component sha256:{COMPONENT_SHA256} is not in the cache ({e}); \
-                 place the file at {}",
+                "E_PY_COMPONENT: the Python sandbox sha256:{COMPONENT_SHA256} is not in the cache ({e}); {then}place the file at {}",
                 path.display()
             )
-        })?;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !self.offline => {
+                if let Err(f) =
+                    super::download::fetch(home, COMPONENT_SHA256, &path, self.timeout, &|l| super::notice(l))
+                {
+                    return Err(match f.code {
+                        "E_PY_SANDBOX_CHECKSUM" => format!("{}: {}", f.code, f.detail),
+                        _ => format!(
+                            "{}: {}; it is not in the cache, so place the file at {}",
+                            f.code,
+                            f.detail,
+                            path.display()
+                        ),
+                    });
+                }
+                std::fs::read(&path).map_err(|e| not_there(&e, ""))?
+            }
+            Err(e) => return Err(not_there(&e, if self.offline { "this home is offline; " } else { "" })),
+        };
         let got = sha256_hex(&bytes);
         if got != COMPONENT_SHA256 {
             return Err(format!(
@@ -101,7 +126,6 @@ impl PythonRuntime {
         }
         // Test switch (cargo feature `test-switches`, never in a release): for the home named by DATUMESH_PY_FRESH_ENGINE no engine is taken from or left in the process,
         // as in a new process (the compiled file in the home is still read).
-        let home = self.components.parent().unwrap_or(&self.components);
         #[cfg(feature = "test-switches")]
         let fresh = std::env::var_os("DATUMESH_PY_FRESH_ENGINE").is_some_and(|h| std::path::Path::new(&h) == home);
         #[cfg(not(feature = "test-switches"))]
@@ -220,11 +244,11 @@ impl Runtime for PythonRuntime {
         budget: &mut Budget,
     ) -> Result<Scalar, EvalError> {
         budget.charge(1)?;
-        if descriptor.runtime.as_deref() != Some(runtime_ref().as_str()) {
+        if descriptor.sandbox_checksum.as_deref() != Some(sandbox_ref().as_str()) {
             return Err(runtime_error(format!(
                 "E_EVAL_UNAVAILABLE: this build runs only the Python component {}, not {}",
-                runtime_ref(),
-                descriptor.runtime.as_deref().unwrap_or("none")
+                sandbox_ref(),
+                descriptor.sandbox_checksum.as_deref().unwrap_or("none")
             )));
         }
         let plan = Plan::of(descriptor);
@@ -282,9 +306,32 @@ fn answer(entry: &Entry, cell: &Cell) -> Result<Scalar, EvalError> {
 }
 
 impl PythonRuntime {
+    /// Evaluates the body once, and leaves what happened for `datumesh run` (see [`super::take_report`]).
     fn compute(&self, plan: &Plan, gate: &mut Gate<'_>, d: &FunctionDescriptor) -> Result<Entry, EvalError> {
+        let mut used = 0;
+        let r = self.compute_inner(plan, gate, d, &mut used);
+        let result = match &r {
+            Ok(Entry { outcome: Outcome::Table { rows, .. }, .. }) => RunResult::Table(rows.len()),
+            Ok(Entry { outcome: Outcome::Fault { fault, detail }, .. }) => {
+                RunResult::Fault(fault.as_str().to_string(), detail.clone())
+            }
+            Err(EvalError::Runtime(d)) => RunResult::Failure(d.clone()),
+            Err(e) => RunResult::Failure(e.to_string()),
+        };
+        super::set_report(RunReport { fuel: used, result });
+        r
+    }
+
+    fn compute_inner(
+        &self,
+        plan: &Plan,
+        gate: &mut Gate<'_>,
+        d: &FunctionDescriptor,
+        fuel_used: &mut u64,
+    ) -> Result<Entry, EvalError> {
         let prepared = self.prepared().map_err(runtime_error)?;
         let (finished, used) = prepared.run(&d.body, &plan.outputs, self.fuel, &mut |r| gate.serve(r));
+        *fuel_used = used;
         if let Some(e) = gate.pending.take() {
             return Err(e);
         }

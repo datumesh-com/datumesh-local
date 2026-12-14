@@ -217,6 +217,20 @@ pub struct BlobAnswer {
     pub content: BlobContent,
 }
 
+/// What `datumesh run <name>` did.
+#[cfg(feature = "python")]
+#[derive(Debug)]
+pub(crate) enum RunAnswer {
+    /// The name is not a Python function (the text to say; exit 2).
+    NotPython(String),
+    /// The job was evaluated and `rows` rows stored.
+    Written { rows: usize, secs: f64, fuel: u64, asof: String },
+    /// The table was current: nothing evaluated or stored.
+    Current { rows: usize, asof: String },
+    /// A fault or a failure: the text after `run <name>: ` (exit 1).
+    Failed(String),
+}
+
 /// A definition made: the name (full) and the function hash it is bound to.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -572,7 +586,7 @@ impl Resolver {
 
     /// The resolver's clock now (a canonical instant).
     /// For a Python function, the line `describe` adds after its answer: the code member of its descriptor (language,
-    /// runtime checksum, source), as stored.
+    /// sandbox checksum, source), as stored.
     pub(crate) fn python_code_of(&self, id: &str) -> Option<String> {
         let name = self.expand_name(id);
         let hash = self.shared.store.resolve_name(&name, END).ok().flatten()?;
@@ -583,7 +597,7 @@ impl Resolver {
         let code = Value::Object(vec![
             ("body".into(), Value::String(d.body)),
             ("lang".into(), Value::String(d.lang)),
-            ("runtime".into(), Value::String(d.runtime.unwrap_or_default())),
+            (crate::python::SANDBOX_CHECKSUM_MEMBER.into(), Value::String(d.sandbox_checksum.unwrap_or_default())),
         ]);
         Some(String::from_utf8_lossy(&Value::Object(vec![("code".into(), code)]).to_jcs()).into_owned())
     }
@@ -1341,8 +1355,8 @@ impl Resolver {
         self.bind(&name, &d.canonical(), &d.hash(), &now)
     }
 
-    /// Defines a Python function `name`: the descriptor `{code: {body: <source>, lang: python, runtime: <the one
-    /// component this build knows>}, inputs, signature}`, bound from now. Every input must be a bound function. The
+    /// Defines a Python function `name`: the descriptor `{code: {body: <source>, lang: python, sandbox_checksum: <the one
+    /// sandbox this build knows>}, inputs, signature}`, bound from now. Every input must be a bound function. The
     /// component is not needed to define.
     #[cfg(feature = "python")]
     pub(crate) fn define_python(
@@ -1371,13 +1385,100 @@ impl Resolver {
                 Value::Object(vec![
                     ("body".into(), Value::String(source.to_string())),
                     ("lang".into(), Value::String("python".into())),
-                    ("runtime".into(), Value::String(crate::python::runtime_ref())),
+                    (crate::python::SANDBOX_CHECKSUM_MEMBER.into(), Value::String(crate::python::sandbox_ref())),
                 ]),
             ),
             ("inputs".into(), Value::Array(full.into_iter().map(Value::String).collect())),
             ("signature".into(), signature.clone()),
         ]);
         self.define(name, &descriptor.to_jcs())
+    }
+
+    /// `datumesh run <name>`: runs a Python function's job on purpose. The job is evaluated through `get`, the code path a
+    /// reading takes, so the rows stored are the ones a `get` stores: a row of the table already stored is asked for (it is
+    /// answered from the store when the table is current, and the table is evaluated again when an input has changed);
+    /// without a stored row a cell the table cannot hold is asked for, which evaluates the body and stores every row.
+    #[cfg(feature = "python")]
+    pub(crate) fn run_python(&self, name: &str) -> Result<RunAnswer, Error> {
+        let full = self.expand_name(name);
+        let store = &self.shared.store;
+        let not_python = || RunAnswer::NotPython(format!("run: {name} is not a Python function"));
+        let Some(fn_hash) = store.resolve_name(&full, END).map_err(|e| Error::Store(e.to_string()))? else {
+            return Ok(not_python());
+        };
+        let Some(d) = store.descriptor(&fn_hash).and_then(|b| FunctionDescriptor::from_json(&b).ok()) else {
+            return Ok(not_python());
+        };
+        let Some((ns, fn_name)) = full.rsplit_once('/') else { return Ok(not_python()) };
+        if d.lang != "python" {
+            return Ok(not_python());
+        }
+        let names: Vec<String> = d.order.clone().unwrap_or_else(|| d.signature.args.keys().cloned().collect());
+        let open = Value::Object(vec![
+            ("args".into(), Value::Object(names.iter().map(|n| (n.clone(), Value::String("*".into()))).collect())),
+            ("fn".into(), Value::String(fn_name.to_string())),
+            ("fn_hash".into(), Value::String(fn_hash.clone())),
+            ("ns".into(), Value::String(ns.to_string())),
+        ]);
+        let slice = datumesh_core::Slice::from_value(&open).map_err(|e| Error::Request(format!("slice: {e}")))?;
+        let held = |me: &Resolver| -> Result<Vec<datumesh_core::Cell>, Error> {
+            me.shared.store.computed_cells(&slice, END, 1_000_000).map_err(|e| Error::Store(e.to_string()))
+        };
+        // The cell to ask for: a row stored, else one of the types' own that the table does not hold.
+        let args = match held(self)?.into_iter().next() {
+            Some(c) => c.args,
+            None => {
+                let mut a = datumesh_core::Args::new();
+                for (k, decl) in &d.signature.args {
+                    let text = match decl.ty {
+                        Type::String => "",
+                        Type::Boolean => "false",
+                        Type::Date => "1000-01-01",
+                        Type::Instant => "1000-01-01T00:00:00.000000Z",
+                        Type::Year => "1000",
+                        Type::Month => "1000-01",
+                        _ => "0",
+                    };
+                    let v = Scalar::from_lexical(decl.ty, text)
+                        .map_err(|e| Error::Request(format!("run: no cell to ask for of {name}: {k}: {e}")))?;
+                    a.insert(k.clone(), Arg::Value(v));
+                }
+                a
+            }
+        };
+        let call = call_form_of(ns, fn_name, &args, None, None);
+        let _ = crate::python::take_report();
+        let began = std::time::Instant::now();
+        let reply = self.get(&call)?;
+        let secs = began.elapsed().as_secs_f64();
+        let report = crate::python::take_report();
+        let asof = |me: &Resolver| -> String {
+            held(me)
+                .ok()
+                .and_then(|cells| cells.first().map(|c| c.id()))
+                .and_then(|id| me.shared.store.computed_asof(&id, END).ok().flatten())
+                .map(|v| v.asof)
+                .unwrap_or_else(|| me.clock_now())
+        };
+        let kept = " (no rows written; the fault is kept until an input changes)";
+        Ok(match report {
+            Some(r) => match r.result {
+                crate::python::RunResult::Table(rows) => {
+                    RunAnswer::Written { rows, secs, fuel: r.fuel, asof: asof(self) }
+                }
+                crate::python::RunResult::Fault(code, detail) => RunAnswer::Failed(format!("{code}: {detail}{kept}")),
+                crate::python::RunResult::Failure(text) => RunAnswer::Failed(text),
+            },
+            None if reply.outcome().as_deref() == Some("ok") => {
+                RunAnswer::Current { rows: held(self)?.len(), asof: asof(self) }
+            }
+            None => match reply.detail.clone() {
+                // A fault kept from an earlier run: answered again without evaluating.
+                Some(d) if d.starts_with("E_PY_") => RunAnswer::Failed(format!("{d}{kept}")),
+                Some(d) => RunAnswer::Failed(d),
+                None => RunAnswer::Failed(String::from_utf8_lossy(&reply.body).into_owned()),
+            },
+        })
     }
 
     /// Defines a function from a descriptor (JSON) as `name`, bound from now: the rooting

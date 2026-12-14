@@ -43,7 +43,7 @@ wasm = ["dep:wasm-bindgen"]
 # component (WebAssembly, wasmtime), taken only from `<home>/components/<sha256>.wasm`. Implies `resolver`; off by default.
 # Switches for tests (DATUMESH_PY_FRESH_ENGINE): never in `default`, never in a released binary.
 test-switches = []
-python = ["resolver", "dep:wasmtime", "dep:wasmtime-wasi", "dep:datumesh-pycache"]
+python = ["resolver", "dep:wasmtime", "dep:wasmtime-wasi", "dep:datumesh-pycache", "dep:sha2"]
 
 [dependencies]
 datumesh-core = "0.4.0"
@@ -66,6 +66,8 @@ wasm-bindgen = { version = "0.2.129", optional = true }
 # The Python runtime's host (feature `python`): the versions the component was measured with (determinism: one pair).
 wasmtime = { version = "=50.0.1", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation"], optional = true }
 wasmtime-wasi = { version = "=50.0.1", optional = true }
+# The hash of the sandbox while it is downloaded (streamed to a file, so never all in memory); the pin datumesh-pycache has.
+sha2 = { version = "0.11", default-features = false, optional = true }
 # The cache of the compiled component: the one crate with an `unsafe` call (not published; its name is provisional).
 datumesh-pycache = { path = "crates/datumesh-pycache", optional = true }
 # Plain HTTP for a whatif to a mesh's endpoint and a publish to a public mesh (the http client has
