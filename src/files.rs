@@ -291,22 +291,47 @@ impl datumesh_formula::definition::Callees for Recorder {
     }
 }
 
-/// Whether the function or formula line `l` describes the function whose descriptor is `fn_hash` in the folder: the
-/// same kind of code, body and signature.
+/// The folder's functions as the callees of a define: each name's latest binding.
+struct FolderCallees<'a>(&'a FolderState);
+
+impl datumesh_formula::definition::Callees for FolderCallees<'_> {
+    fn callee(&self, name: &str, _at: &str) -> Result<Option<datumesh_formula::definition::Callee>, String> {
+        let Some(b) = self.0.bindings.get(name).and_then(|list| list.last()) else { return Ok(None) };
+        let Some(bytes) = self.0.descriptors.get(&b.fn_hash) else { return Ok(None) };
+        let descriptor = json::parse(bytes).map_err(|e| e.to_string())?;
+        Ok(Some(datumesh_formula::definition::Callee {
+            fn_hash: b.fn_hash.clone(),
+            start: b.since.clone(),
+            descriptor,
+        }))
+    }
+}
+
+/// Whether the function or formula line `l` describes the function whose descriptor hash is `fn_hash`: the hash the
+/// publish makes of it (a stored function's descriptor from its signature, a formula defined against the folder's
+/// functions). A line that cannot be built here is not taken for the same.
 fn describes(state: &FolderState, fn_hash: &str, l: &Value) -> bool {
-    let Some(d) = state.descriptors.get(fn_hash).and_then(|b| json::parse(b).ok()) else { return false };
-    let (Some(code), Some(signature)) = (d.get("code"), d.get("signature")) else { return false };
-    if l.get("signature").map(Value::to_jcs) != Some(signature.to_jcs()) {
-        return false;
-    }
-    match l.get("formula") {
-        Some(_) => {
-            code.get("lang").and_then(Value::as_str) == Some("formula")
-                && l.get("source").and_then(Value::as_str).map(str::trim_end)
-                    == code.get("body").and_then(Value::as_str).map(str::trim_end)
+    let Some(signature) = l.get("signature") else { return false };
+    let built = match l.get("formula").and_then(Value::as_str) {
+        Some(name) => {
+            let Some(source) = l.get("source").and_then(Value::as_str) else { return false };
+            let bound = l.get("bound").and_then(Value::as_str).unwrap_or_default();
+            datumesh_formula::definition::define_function(
+                name,
+                source,
+                signature,
+                &Default::default(),
+                &FolderCallees(state),
+                bound,
+            )
+            .map(|d| d.fn_hash)
+            .ok()
         }
-        None => code.get("lang").and_then(Value::as_str) == Some("stored"),
-    }
+        None => datumesh_core::FunctionDescriptor::from_value(&crate::fetch::stored_descriptor(signature))
+            .map(|d| d.hash())
+            .ok(),
+    };
+    built.as_deref() == Some(fn_hash)
 }
 
 /// Every formula line reads only functions that this file or the folder has: checked before anything is written.
