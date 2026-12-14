@@ -486,6 +486,7 @@ impl Resolver {
             offline,
             files: std::sync::RwLock::new(std::collections::BTreeMap::new()),
             refreshed: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            bindings_read: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         });
         publish_key_document(&shared)?;
         let r = Resolver {
@@ -982,6 +983,19 @@ impl Resolver {
                 }
                 return Ok(reply);
             }
+        };
+        // A read with no asof of a stored cell of a files host that the home does not hold: the name's binding is checked at
+        // the host once in a process, and a newer one is taken as `refresh` does, so the cell read is the new function's.
+        let target = if files_source.is_some()
+            && target.pinned_reference().asof.is_none()
+            && target.bound.descriptor.lang == "stored"
+            && !s.latest_is_held(target.cell_id()).map_err(Error::Store)?
+            && s.may_fetch(&host).is_ok()
+            && s.import_name(&name).is_ok()
+        {
+            mesh.resolve(&rest, false).unwrap_or(target)
+        } else {
+            target
         };
         if let Some(f) = s.index.forwarded(target.rest())? {
             let mut reply = Reply::new(f.status, f.body, Source::Forwarded { mesh: f.mesh });
@@ -1980,6 +1994,7 @@ impl Resolver {
             let _ = s.files_host_fetched_now(host);
         }
         s.refreshed.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        s.bindings_read.lock().unwrap_or_else(|p| p.into_inner()).clear();
         for (name, host) in s.index.names()? {
             if is_unrooted(&host) || s.may_fetch(&host).is_err() {
                 continue;

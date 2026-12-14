@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS objects (object_id TEXT PRIMARY KEY, encoding TEXT NO
 CREATE TABLE IF NOT EXISTS finds (mesh TEXT NOT NULL, query TEXT NOT NULL, url TEXT NOT NULL, body BLOB NOT NULL, at TEXT NOT NULL, PRIMARY KEY (mesh, query));
 CREATE TABLE IF NOT EXISTS function_tests (fn_hash TEXT NOT NULL, seq INTEGER NOT NULL, test BLOB NOT NULL, at TEXT NOT NULL, PRIMARY KEY (fn_hash, seq));
 CREATE TABLE IF NOT EXISTS catalogue (name TEXT PRIMARY KEY, label TEXT NOT NULL, description TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS files_pages (host TEXT NOT NULL, name TEXT NOT NULL, fn_hash TEXT NOT NULL, page INTEGER NOT NULL, next TEXT NOT NULL, PRIMARY KEY (host, name, fn_hash, page));
+CREATE TABLE IF NOT EXISTS files_members (host TEXT NOT NULL, name TEXT NOT NULL, fn_hash TEXT NOT NULL, page INTEGER NOT NULL, seq INTEGER NOT NULL, first_arg TEXT NOT NULL, cell_id TEXT NOT NULL, args TEXT NOT NULL, PRIMARY KEY (host, name, fn_hash, page, seq));
+CREATE INDEX IF NOT EXISTS files_members_first ON files_members (host, name, fn_hash, first_arg);
 CREATE TABLE IF NOT EXISTS as_of_only (cell_id TEXT PRIMARY KEY, at TEXT NOT NULL);
 ";
 
@@ -399,6 +402,78 @@ impl Index {
             let mut s = c.prepare("SELECT test FROM function_tests WHERE fn_hash = ?1 ORDER BY seq")?;
             let rows = s.query_map(params![fn_hash], |r| r.get::<_, Vec<u8>>(0))?;
             rows.collect()
+        })
+    }
+
+    /// The `next` of the full member page `page` of `name` on `host` under `fn_hash`, when the page is indexed.
+    pub(crate) fn files_page_next(
+        &self,
+        host: &str,
+        name: &str,
+        fn_hash: &str,
+        page: usize,
+    ) -> Result<Option<String>, Error> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT next FROM files_pages WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4",
+                params![host, name, fn_hash, page as i64],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+
+    /// The members (cell id, arguments as JSON) of an indexed page, in the page's order.
+    pub(crate) fn files_page_members(
+        &self,
+        host: &str,
+        name: &str,
+        fn_hash: &str,
+        page: usize,
+    ) -> Result<Vec<(String, String)>, Error> {
+        self.with(|c| {
+            let mut s = c.prepare(
+                "SELECT cell_id, args FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4 ORDER BY seq",
+            )?;
+            let rows = s.query_map(params![host, name, fn_hash, page as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })
+    }
+
+    /// Indexes a full member page: its `next` and its members `(cell id, first argument, arguments)`. Entries of `name`
+    /// under another `fn_hash` (before a rebind) are dropped.
+    pub(crate) fn put_files_page(
+        &self,
+        host: &str,
+        name: &str,
+        fn_hash: &str,
+        page: usize,
+        next: &str,
+        members: &[(String, String, String)],
+    ) -> Result<(), Error> {
+        self.with(|c| {
+            let t = c.unchecked_transaction()?;
+            for table in ["files_members", "files_pages"] {
+                t.execute(
+                    &format!("DELETE FROM {table} WHERE host = ?1 AND name = ?2 AND fn_hash <> ?3"),
+                    params![host, name, fn_hash],
+                )?;
+            }
+            t.execute(
+                "DELETE FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND page = ?4",
+                params![host, name, fn_hash, page as i64],
+            )?;
+            for (seq, (cell_id, first, args)) in members.iter().enumerate() {
+                t.execute(
+                    "INSERT INTO files_members (host, name, fn_hash, page, seq, first_arg, cell_id, args) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![host, name, fn_hash, page as i64, seq as i64, first, cell_id, args],
+                )?;
+            }
+            t.execute(
+                "INSERT OR REPLACE INTO files_pages (host, name, fn_hash, page, next) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![host, name, fn_hash, page as i64, next],
+            )?;
+            t.commit()
         })
     }
 }

@@ -48,6 +48,9 @@ pub(crate) struct Shared {
     /// The files-host names whose binding this process has read (the answer of `import_name`: whether the host binds the
     /// name): a name's bindings file is read at most once per process, until `refresh` reads it again.
     pub(crate) refreshed: std::sync::Mutex<BTreeMap<String, bool>>,
+    /// The bindings files of files-host names read in this process, by name (`None`: no such file): a bindings file is
+    /// requested once per process, until `refresh` clears this.
+    pub(crate) bindings_read: std::sync::Mutex<BTreeMap<String, Option<Vec<crate::files::Binding>>>>,
 }
 
 /// The host of a function name or a URI rest.
@@ -1365,22 +1368,37 @@ impl Through<'_> {
             return Ok(());
         }
         self.name(fn_name)?;
-        let Some(b) = self.inner.binding_peek(fn_name, None)? else { return Ok(()) };
-        if b.descriptor.lang != "stored" {
-            return Ok(());
-        }
-        let (ns, f) = fn_name.rsplit_once('/').unwrap_or((fn_name, ""));
-        let cell = Cell { ns: ns.to_string(), fn_name: f.to_string(), fn_hash: b.fn_hash.clone(), args: args.clone() };
         let at = eval_at();
-        let held = match &at {
-            Some(t) => {
-                self.shared.store.version_asof(&cell.id(), t).map_err(|e| unavailable(format!("store: {e}")))?.is_some()
+        let (ns, f) = fn_name.rsplit_once('/').unwrap_or((fn_name, ""));
+        let mut rechecked = false;
+        let cell = loop {
+            let Some(b) = self.inner.binding_peek(fn_name, None)? else { return Ok(()) };
+            if b.descriptor.lang != "stored" {
+                return Ok(());
             }
-            None => self.shared.latest_is_held(&cell.id()).map_err(unavailable)?,
+            let cell =
+                Cell { ns: ns.to_string(), fn_name: f.to_string(), fn_hash: b.fn_hash.clone(), args: args.clone() };
+            let held = match &at {
+                Some(t) => self
+                    .shared
+                    .store
+                    .version_asof(&cell.id(), t)
+                    .map_err(|e| unavailable(format!("store: {e}")))?
+                    .is_some(),
+                None => self.shared.latest_is_held(&cell.id()).map_err(unavailable)?,
+            };
+            if held {
+                return Ok(());
+            }
+            // A read with no asof the home does not answer checks the name's binding at a files host, once in a process,
+            // and takes a newer one as `refresh` does: the cell is then the new function's.
+            if rechecked || at.is_some() || self.shared.files_host(&host).ok().flatten().is_none() {
+                break cell;
+            }
+            rechecked = true;
+            self.shared.may_fetch(&host).map_err(unavailable)?;
+            let _ = self.shared.import_name(fn_name);
         };
-        if held {
-            return Ok(());
-        }
         self.shared.may_fetch(&host).map_err(unavailable)?;
         let mut reference = Reference::new(cell.ns.clone(), cell.fn_name.clone(), cell.args.clone());
         let at_of_read = at.is_some();

@@ -397,13 +397,19 @@ impl Shared {
 
     /// The bindings of `name` on the files host, `None` when the name has no bindings file.
     fn files_bindings(&self, files: &FilesHost, name: &str) -> Result<Option<Vec<Binding>>, FilesErr> {
-        let url = files.url("bindings", &[("name", name)])?;
-        match self.file_at(&url)? {
-            None => Ok(None),
-            Some(bytes) => parse_bindings(&bytes, name)
-                .map(Some)
-                .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") }),
+        if let Some(read) = self.bindings_read.lock().unwrap_or_else(|p| p.into_inner()).get(name) {
+            return Ok(read.clone());
         }
+        let url = files.url("bindings", &[("name", name)])?;
+        let list = match self.file_at(&url)? {
+            None => None,
+            Some(bytes) => Some(
+                parse_bindings(&bytes, name)
+                    .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?,
+            ),
+        };
+        self.bindings_read.lock().unwrap_or_else(|p| p.into_inner()).insert(name.to_string(), list.clone());
+        Ok(list)
     }
 
     /// The versions of a cell on the files host, every page: `(tx, asof, receipt hash)` in the file's order.
@@ -707,7 +713,7 @@ impl Shared {
     /// The cell ids and arguments of the members of `name` that `keep` takes, in the order of the members file.
     ///
     /// Member pages are append-only (9.10): a page that has a `next` holds 1,000 members and never changes. Such a
-    /// page is kept in the home once read, and a later cold read follows the kept chain without a request; it fetches
+    /// page is kept in the home once read, and a later cold read follows the chain, indexed in the home by function, `fn_hash` and first argument, without a request or a read of the kept file; it fetches
     /// the function's last page again (the one with no `next`, which grows) and a full page only when it is not yet
     /// kept. The page count is the chain's: page 1 is `members/<name>.json`, and each page's `next` names the following
     /// one. Kept pages are dropped when the binding's `fn_hash` is not the one they name (a rebind).
@@ -723,20 +729,42 @@ impl Shared {
         let mut url = files.url("members", &[("name", name)])?;
         let mut page = 1usize;
         loop {
-            let kept = current.as_deref().and_then(|h| self.kept_page(files, name, page, h));
-            let (bytes, was_kept) = match kept {
-                Some(b) => (b, true),
-                None => match self.file_at(&url)? {
-                    Some(b) => (b, false),
-                    None => break,
-                },
+            // A full page indexed in the home is read from the index: its kept file is not read, nor fetched again.
+            let indexed = match &current {
+                Some(h) => self.index.files_page_next(&files.host, name, h, page).ok().flatten(),
+                None => None,
             };
+            if let (Some(h), Some(next)) = (&current, indexed) {
+                if let Ok(rows) = self.index.files_page_members(&files.host, name, h, page) {
+                    for (id, args) in rows {
+                        if json::parse(args.as_bytes()).map(|a| keep(&a)).unwrap_or(false) {
+                            ids.push(id);
+                        }
+                    }
+                    if !next.starts_with(&files.origin()) {
+                        return files_err("E_FILES_DOC", format!("{url}: next is not on the host"));
+                    }
+                    url = next;
+                    page += 1;
+                    continue;
+                }
+            }
+            let Some(bytes) = self.file_at(&url)? else { break };
             let (members, next) = parse_members(&bytes, name, &files.host)
                 .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?;
-            if !was_kept && next.is_some() {
-                if let Some(h) = &current {
-                    self.keep_page(files, name, page, h, &bytes);
-                }
+            if let (Some(h), Some(n)) = (&current, &next) {
+                self.keep_page(files, name, page, h, &bytes);
+                let rows: Vec<(String, String, String)> = members
+                    .iter()
+                    .map(|(id, args)| {
+                        let first = match args {
+                            Value::Object(m) => m.first().map(|(_, v)| jcs_text(v)).unwrap_or_default(),
+                            _ => String::new(),
+                        };
+                        (id.clone(), first, jcs_text(args))
+                    })
+                    .collect();
+                let _ = self.index.put_files_page(&files.host, name, h, page, n, &rows);
             }
             for (id, args) in members {
                 if keep(&args) {
@@ -765,20 +793,6 @@ impl Shared {
         let mut dir = self.config.data_dir.join("files-members").join(safe(&files.host));
         dir.push(format!("{}@{page}.json", safe(&name.replace('/', "~"))));
         dir
-    }
-
-    /// A kept full page: its bytes, when the file is there, names `fn_hash` and has a `next`.
-    fn kept_page(&self, files: &FilesHost, name: &str, page: usize, fn_hash: &str) -> Option<Vec<u8>> {
-        let path = self.kept_path(files, name, page);
-        let bytes = std::fs::read(&path).ok()?;
-        let doc = json::parse(&bytes).ok()?;
-        let good = doc.get("fn_hash").and_then(Value::as_str) == Some(fn_hash) && doc.get("next").is_some();
-        if good {
-            Some(bytes)
-        } else {
-            let _ = std::fs::remove_file(&path);
-            None
-        }
     }
 
     /// Keeps a full page (best effort: a failure to write only costs a fetch next time). Written whole, then renamed.
@@ -876,6 +890,11 @@ impl Shared {
         let ids = self.files_member_ids(files, name, keep)?;
         self.files_cells_receipts(files, &ids)
     }
+}
+
+/// The canonical JSON of `v`, as text.
+fn jcs_text(v: &Value) -> String {
+    String::from_utf8_lossy(&v.to_jcs()).into_owned()
 }
 
 /// Maps `f` over `items` on up to [`MAX_CONNECTIONS_A_HOST`] threads (the blocking client, no async runtime), the results
