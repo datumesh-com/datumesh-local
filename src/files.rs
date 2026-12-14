@@ -127,11 +127,14 @@ pub(crate) fn publish_to_folder(
     err: &mut dyn Write,
 ) -> Result<Value, Error> {
     let (mut lines, places) = read_lines(inputs, host)?;
-    // A computed function is not written to a folder yet (route 2): refused, with nothing written and no key made.
+    // A line is a function or a formula, not both: a function line that carries a formula would be stored with an empty
+    // body (0.6.1), so it is refused, with nothing written and no key made.
     for (l, at) in lines.iter().zip(&places) {
-        if let Some(f) = l.get("formula").and_then(Value::as_str) {
+        if let (Some(f), Some(_)) = (l.get("formula").and_then(Value::as_str), l.get("function")) {
             let name = l.get("function").and_then(Value::as_str).unwrap_or(f);
-            return Err(Error::Request(format!("{at}: {name}: computed functions in a folder are not supported yet")));
+            return Err(Error::Request(format!(
+                "{at}: {name}: computed functions in a folder are not supported yet as a function line that carries a formula: write a formula line"
+            )));
         }
     }
     // Without --own, every cell line says where its data came from (a relay's `source`); checked before a key is made.
@@ -206,7 +209,7 @@ pub(crate) fn publish_to_folder(
         unchanged = keep.iter().filter(|k| !**k).count();
         lines = lines.into_iter().zip(keep).filter(|(_, k)| *k).map(|(l, _)| l).collect();
     }
-    let functions = lines.iter().filter(|l| l.get("function").is_some()).count();
+    let functions = lines.iter().filter(|l| l.get("function").is_some() || l.get("formula").is_some()).count();
     let cells: Vec<&Value> = lines.iter().filter(|l| l.get("cell").is_some()).collect();
     // A binding that starts later than now is written (9.7), and the name is unbound until then: said on stderr.
     let now_text = now.to_string();
@@ -228,7 +231,7 @@ pub(crate) fn publish_to_folder(
     // A store of this run, seeded with the folder's descriptors, bindings and key document.
     let tmp = config.data_dir.join(format!("files-publish-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| Error::Request(format!("{}: {e}", tmp.display())))?;
-    let result = publish_in(&tmp, config, folder, host, &key, &state, &lines, &cells, functions, &now);
+    let result = publish_in(&tmp, config, folder, host, &key, &state, &lines, &cells, functions, &now, err);
     let _ = std::fs::remove_dir_all(&tmp);
     let (writes, mut report) = result?;
     let mut added = Vec::new();
@@ -344,6 +347,14 @@ pub(crate) fn check_folder(folder: &Path, host: &str) -> Result<FolderCheck, Err
             }
         }
     }
+    // The receipts that verify and are the ones their names say: what an `inputs` entry may name.
+    let mut good: BTreeSet<String> = BTreeSet::new();
+    for (rel, bytes) in &files {
+        let Some(hash) = rel.strip_prefix("receipts/").and_then(|r| r.strip_suffix(".json")) else { continue };
+        if verify_receipt(bytes, &keys).is_ok_and(|v| v.hash == hash) {
+            good.insert(hash.to_string());
+        }
+    }
     for (rel, bytes) in &files {
         let Some(hash) = rel.strip_prefix("receipts/").and_then(|r| r.strip_suffix(".json")) else { continue };
         check.receipts += 1;
@@ -355,11 +366,64 @@ pub(crate) fn check_folder(folder: &Path, host: &str) -> Result<FolderCheck, Err
             Ok(v) if !descriptors.contains(&v.cell.fn_hash) => {
                 failures.push(format!("{rel}: E_DESCRIPTOR_MISSING its descriptor is not in the folder"))
             }
-            Ok(_) => check.verified += 1,
+            Ok(_) => {
+                let before = failures.len();
+                check_inputs(rel, bytes, &files, &good, &mut failures);
+                if failures.len() == before {
+                    check.verified += 1;
+                }
+            }
         }
     }
     check.failures = failures;
     Ok(check)
+}
+
+/// Every `inputs` entry of the receipt `rel` must resolve in the folder (`E_INPUT_UNAVAILABLE`): a receipt that
+/// verifies at `receipts/<hash>.json`, or a manifest at `manifest/<slice id>/<members hash>` that is the one the entry
+/// names, whose members are receipts that verify.
+fn check_inputs(
+    rel: &str,
+    bytes: &[u8],
+    files: &BTreeMap<String, Vec<u8>>,
+    good: &BTreeSet<String>,
+    failures: &mut Vec<String>,
+) {
+    let Ok(r) = json::parse(bytes) else { return };
+    let Some(Value::Array(inputs)) = r.get("inputs") else { return };
+    for entry in inputs.iter().filter_map(Value::as_str) {
+        let Some(rest) = entry.strip_prefix("slice:") else {
+            if !good.contains(entry) {
+                failures.push(format!(
+                    "{rel}: E_INPUT_UNAVAILABLE its input receipts/{entry}.json is not in the folder, or does not verify"
+                ));
+            }
+            continue;
+        };
+        let Some((slice_id, members_hash)) = rest.split_once(':') else {
+            failures.push(format!("{rel}: E_INPUT_UNAVAILABLE the input {entry} is not a slice entry"));
+            continue;
+        };
+        let path = format!("manifest/{slice_id}/{members_hash}");
+        let Some(m) = files.get(&path) else {
+            failures.push(format!("{rel}: E_INPUT_UNAVAILABLE its input {entry}: {path} is not in the folder"));
+            continue;
+        };
+        match datumesh_core::Manifest::from_json(m) {
+            Ok(m) if m.entry() == entry => {
+                for h in m.members().iter().filter(|h| !good.contains(*h)) {
+                    failures.push(format!(
+                        "{path}: E_INPUT_UNAVAILABLE its member receipts/{h}.json is not in the folder, or does not verify"
+                    ));
+                }
+            }
+            Ok(m) => failures.push(format!(
+                "{path}: E_INPUT_UNAVAILABLE a manifest of {}, not of {entry} (its members hash is not the name's)",
+                m.entry()
+            )),
+            Err(e) => failures.push(format!("{path}: E_INPUT_UNAVAILABLE not a manifest: {e}")),
+        }
+    }
 }
 
 /// Whether the folder's latest version of a cell line's cell already has the line's value (T3, the table import): the
@@ -483,7 +547,7 @@ fn check_line(v: &Value, host: &str) -> Result<(), String> {
 }
 
 /// The clock of one run: every instant it writes is this one.
-struct FixedClock(String);
+pub(crate) struct FixedClock(pub(crate) String);
 
 impl Clock for FixedClock {
     fn now(&self) -> String {
@@ -659,6 +723,7 @@ fn publish_in(
     cells: &[&Value],
     functions: usize,
     now: &str,
+    err: &mut dyn Write,
 ) -> Result<(Writes, Vec<(String, Value)>), Error> {
     let _ = (config, folder);
     let store_path = tmp.join("store.sqlite");
@@ -712,6 +777,22 @@ fn publish_in(
                 n += 1;
                 publish(&[l], &start, &format!("first-{n}.jsonl"))?;
             }
+            // A rebind that carries its own start (later than the folder's last binding of the name, earlier than the
+            // clock) is published at that start, as a first binding is: the folder's history is not the clock's.
+            Some(name)
+                if l.get("bound").and_then(Value::as_str).is_some_and(|b| {
+                    b < now
+                        && state
+                            .bindings
+                            .get(name)
+                            .and_then(|list| list.last())
+                            .is_some_and(|last| b > last.since.as_str())
+                }) =>
+            {
+                let start = l.get("bound").and_then(Value::as_str).unwrap_or(now).to_string();
+                n += 1;
+                publish(&[l], &start, &format!("rebind-{n}.jsonl"))?;
+            }
             _ => rest.push(l),
         }
     }
@@ -720,8 +801,10 @@ fn publish_in(
     // Bindings: the folder's, then what this run bound and closed.
     let mut bindings = state.bindings.clone();
     let mut touched: BTreeSet<String> = BTreeSet::new();
-    for l in lines.iter().filter(|l| l.get("function").is_some()) {
-        touched.insert(l.get("function").and_then(Value::as_str).unwrap_or_default().to_string());
+    for l in lines.iter() {
+        if let Some(name) = l.get("function").or_else(|| l.get("formula")).and_then(Value::as_str) {
+            touched.insert(name.to_string());
+        }
     }
     for name in touched {
         let stored = store.resolve_binding(&name, "9999-12-31T23:59:59.999999Z").map_err(|e| se(&e))?;
@@ -819,6 +902,77 @@ fn publish_in(
             receipts.insert(ver.hash.clone(), ver.clone());
         }
     }
+    // Computed outputs (route 2): every held output of the run's formulas, computed under this host's key, with the
+    // lineage the folder must carry (every input receipt, every slice's manifest).
+    let mut manifests: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let formula_lines: Vec<crate::files_compute::FormulaLine<'_>> = lines
+        .iter()
+        .filter_map(|l| {
+            Some(crate::files_compute::FormulaLine {
+                name: l.get("formula")?.as_str()?,
+                source: l.get("source")?.as_str()?,
+                signature: l.get("signature")?,
+                bound: l.get("bound").and_then(Value::as_str).unwrap_or(now),
+            })
+        })
+        .collect();
+    if !formula_lines.is_empty() {
+        // The stored cells the folder already holds are inputs the engine may read: seeded, oldest first.
+        let is_stored =
+            |h: &str| {
+                state.descriptors.get(h).and_then(|d| json::parse(d).ok()).is_some_and(|d| {
+                    d.get("code").and_then(|c| c.get("lang")).and_then(Value::as_str) == Some("stored")
+                })
+            };
+        let mut seed: Vec<&Version> = state.receipts.values().filter(|v| is_stored(&v.cell.fn_hash)).collect();
+        seed.sort_by(|a, b| (a.tx.as_str(), a.hash.as_str()).cmp(&(b.tx.as_str(), b.hash.as_str())));
+        for v in seed {
+            let id = v.cell.id();
+            if store.latest(&id).map_err(|e| se(&e))?.is_some_and(|l| l.tx.as_str() >= v.tx.as_str()) {
+                continue;
+            }
+            let Some(bytes) = state.files.get(&format!("receipts/{}.json", v.hash)) else { continue };
+            let h = store.put_receipt(bytes).map_err(|e| se(&e))?;
+            store.put_version(&id, &v.tx, &h).map_err(|e| se(&e))?;
+        }
+        let held_ids: BTreeSet<String> = state.receipts.values().map(|v| v.cell.id()).collect();
+        let members_of = |name: &str| -> Vec<Value> {
+            let list = bindings.get(name).map(Vec::as_slice).unwrap_or(&[]);
+            let Some(b) = binding_at(list, now) else { return Vec::new() };
+            receipts
+                .values()
+                .filter(|v| v.name() == name && v.cell.fn_hash == b.fn_hash)
+                .map(|v| v.cell_json.get("args").cloned().unwrap_or(Value::Object(Vec::new())))
+                .collect()
+        };
+        let outputs = crate::files_compute::compute_outputs(
+            &store,
+            host,
+            key,
+            &config.licence,
+            now,
+            &formula_lines,
+            &members_of,
+            &|id| held_ids.contains(id),
+            err,
+        )?;
+        for h in &outputs.receipts {
+            if receipts.contains_key(h) {
+                continue;
+            }
+            let bytes = store
+                .receipt(h)
+                .map(|b| b.to_vec())
+                .ok_or_else(|| Error::Request(format!("the receipt {h} of an output's lineage was not stored")))?;
+            let ver = verify_receipt(&bytes, &seed_keys).map_err(|e| Error::Request(format!("{h}: {e}")))?;
+            if ver.hash != *h {
+                return Err(Error::Request(format!("{h}: the receipt stored has another hash")));
+            }
+            new_hashes.insert(ver.hash.clone());
+            receipts.insert(ver.hash.clone(), ver);
+        }
+        manifests = outputs.manifests;
+    }
     let mut new_receipts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for h in &new_hashes {
         let bytes =
@@ -855,6 +1009,9 @@ fn publish_in(
     for (h, bytes) in &descriptors {
         push(format!("descriptors/{h}.json"), bytes.clone(), &mut writes);
     }
+    for (path, bytes) in &manifests {
+        push(path.clone(), bytes.clone(), &mut writes);
+    }
     let mut by_cell: BTreeMap<String, Vec<&Version>> = BTreeMap::new();
     for v in receipts.values() {
         by_cell.entry(v.cell.id()).or_default().push(v);
@@ -882,11 +1039,11 @@ fn publish_in(
         for v in receipts.values().filter(|v| v.name() == *name && v.cell.fn_hash == current.fn_hash) {
             members.entry(v.cell.id()).or_insert_with(|| v.cell_json.get("args").cloned().unwrap_or(Value::Null));
         }
-        let old = old_members(&state.files, name, host)?;
+        // A rebind starts the members file again: it names the new `fn_hash`, and lists the new function's cells only
+        // (the old pages are no longer linked from it).
         let old_fn_hash = old_members_fn_hash(&state.files, name)?;
-        if old_fn_hash.as_deref().is_some_and(|h| h != current.fn_hash) && !old.is_empty() {
-            return Err(Error::Request(format!("{name}: rebound since its members were published; not supported yet")));
-        }
+        let rebound = old_fn_hash.as_deref().is_some_and(|h| h != current.fn_hash);
+        let old = if rebound { Vec::new() } else { old_members(&state.files, name, host)? };
         // Publication order (9.10): the members on disk keep their places; the cells this run adds follow, in ascending
         // cell id among themselves. A cell appears once.
         let on_disk: BTreeSet<&str> = old.iter().map(|(id, _)| id.as_str()).collect();
@@ -1118,6 +1275,10 @@ fn members_page(name: &str, fn_hash: &str, members: &[(String, Value)], next: Op
     }
     Value::Object(m).to_jcs()
 }
+
+/// The path of a slice manifest in a folder (route 2): `manifest/<slice id>/<members hash>`, no extension. The files
+/// document does not list it (its members are the layout of F3, unchanged); a reader falls back to this path.
+pub(crate) const MANIFEST_PATH: &str = "manifest/{slice_id}/{members_hash}";
 
 /// The path of page `k` of an index: `<base>.json` for the first, `<base>@<k>.json` after it.
 pub(crate) fn page_path(base: &str, k: usize) -> String {

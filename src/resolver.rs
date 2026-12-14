@@ -1076,6 +1076,30 @@ impl Resolver {
             };
             return Ok(self.mesh_reply(mesh.cell(&rest, None), source));
         }
+        // A computed cell of a host of plain files: the host's own computed receipt when the folder holds one (route 2,
+        // part (a); it carries the lineage, and is the host's answer, checked against its key document). A cell the
+        // folder holds no version of is evaluated here, as a foreign computed cell is.
+        if foreign && !stored && files_source.is_some() {
+            if let Err(why) = s.may_fetch(&host) {
+                return Ok(Reply::unavailable(why));
+            }
+            if let Ok(f) = s.fetch_cell(&host, &target.pinned_reference()) {
+                if let Some(r) = f.answer.receipt.as_ref() {
+                    if r.cell().fn_hash == target.cell.fn_hash {
+                        let (imported, _) = fetch::with_ctx(|| s.import_receipt(r, false, None));
+                        if imported.is_ok() {
+                            // The lineage comes with it, so the receipt verifies offline.
+                            if let Ok(Some(files)) = s.files_host(&host) {
+                                if let Err(f) = s.files_import_lineage(&files, r) {
+                                    return Ok(crate::files_read::files_reply(f.code, f.detail));
+                                }
+                            }
+                            return Ok(Reply::new(f.status, f.body, files_source.clone().unwrap_or(Source::Fetched)));
+                        }
+                    }
+                }
+            }
+        }
         // Evaluated here (or a local stored cell): foreign inputs fetched, inputs gated, and the slices a
         // read needs fetched first and kept when the evaluation answers (item 12).
         let (reply, ctx) = match crate::fetch::with_eval_at(target.asof().map(str::to_string), || {
@@ -2342,6 +2366,12 @@ impl datumesh_formula::definition::Callees for Callees<'_> {
         if !is_unrooted(host) && s.store.resolve_binding(name, END).map_err(|e| e.to_string())?.is_none() {
             s.may_fetch(host)?;
             s.import_name(name).map_err(|e| e.to_string())?;
+        } else if !is_unrooted(host) && s.may_fetch(host).is_ok() {
+            // A name held from a host of plain files is looked at again: its bindings file is read in full, so a rebind
+            // since is found with no refresh (a held binding that the host still holds is left as it is).
+            if let Ok(Some(_)) = s.files_host(host) {
+                let _ = s.import_name(name);
+            }
         }
         let Some(b) = s.store.resolve_binding(name, at).map_err(|e| e.to_string())? else { return Ok(None) };
         let bytes = s.store.descriptor(&b.fn_hash).ok_or_else(|| format!("descriptor {} is not stored", b.fn_hash))?;

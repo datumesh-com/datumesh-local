@@ -27,6 +27,12 @@ const FILES_DOC: &str = "/.well-known/datumesh-files.json";
 /// The largest file read.
 const MAX: u64 = 16 << 20;
 
+/// The most connections the reader opens to one host at a time when it fetches a slice's versions and receipts (the
+/// report's "say 8"). One place for the number: the same client reads public hosts, so a public host is never asked
+/// for more than this many requests together, whatever the slice's size. The fetches run on that many threads of the
+/// blocking client; there is no async runtime.
+pub(crate) const MAX_CONNECTIONS_A_HOST: usize = 8;
+
 /// A failure of a files host: the code the reader reports, and why.
 #[derive(Debug, Clone)]
 pub(crate) struct FilesErr {
@@ -51,8 +57,12 @@ pub(crate) struct FilesHost {
 impl FilesHost {
     /// The URL of a member with its placeholders filled.
     fn url(&self, member: &str, fill: &[(&str, &str)]) -> Result<String, FilesErr> {
-        let Some(t) = self.templates.get(member) else {
-            return files_err("E_FILES_DOC", format!("the files document has no {member}"));
+        let fallback = format!("{}/{}", self.origin(), crate::files::MANIFEST_PATH);
+        let t = match self.templates.get(member) {
+            Some(t) => t,
+            // A manifest is at `manifest/<slice id>/<members hash>` on a host whose files document does not list it.
+            None if member == "manifest" => &fallback,
+            None => return files_err("E_FILES_DOC", format!("the files document has no {member}")),
         };
         let mut u = t.clone();
         for (k, v) in fill {
@@ -149,6 +159,25 @@ pub(crate) fn files_code(e: &ClientError) -> Option<String> {
     let head = e.detail.split(':').next()?;
     (head.starts_with("E_FILES_DOC") || head.starts_with("E_KEY_UNAVAILABLE") || head.starts_with("E_KEY_DOC"))
         .then(|| head.to_string())
+}
+
+/// The trust label of a receipt read from the files (5.5 step 6): `primary` or `relayed` for the publisher's own stored
+/// receipt (no inputs; `relayed` when it has a `source`), `computed` for a receipt the files host itself computed
+/// (route 2), `unverified` for another signer's.
+fn trust_of(bytes: &[u8], files: &FilesHost) -> &'static str {
+    let Ok(r) = Receipt::from_json(bytes) else { return "unverified" };
+    let own = r.signer_host() == crate::fetch::host_of(&r.cell().ns) && r.inputs().is_empty();
+    if own {
+        if json::parse(bytes).ok().is_some_and(|v| v.get("source").is_some()) {
+            "relayed"
+        } else {
+            "primary"
+        }
+    } else if r.signer_host() == files.host {
+        "computed"
+    } else {
+        "unverified"
+    }
 }
 
 /// A fetched answer for a file-read: its status, its envelope and the answer checked against the request.
@@ -409,7 +438,7 @@ impl Shared {
             ("fn_hash".to_string(), Value::String(b.fn_hash.clone())),
             ("outcome".to_string(), Value::String(outcome.into())),
             ("receipt".to_string(), r.clone()),
-            ("trust".to_string(), Value::String(if r.get("source").is_some() { "relayed" } else { "primary" }.into())),
+            ("trust".to_string(), Value::String(trust_of(&bytes, files).into())),
         ];
         if let Some(w) = r.get("withdrawn") {
             m.push(("reason".into(), w.clone()));
@@ -442,33 +471,43 @@ impl Shared {
         answered(404, body, &files.keys, &req)
     }
 
-    /// The members of a function on the files host that `keep` takes (by the arguments the members file gives), each
-    /// with every version of its cell: the receipts a slice read keeps, in the order of the members file and of each
-    /// cell's versions. Only a slice's members are fetched, so the receipts of the others are not.
-    pub(crate) fn files_members_where(
+    /// The cell ids and arguments of the members of `name` that `keep` takes, in the order of the members file.
+    ///
+    /// Member pages are append-only (9.10): a page that has a `next` holds 1,000 members and never changes. Such a
+    /// page is kept in the home once read, and a later cold read follows the kept chain without a request; it fetches
+    /// the function's last page again (the one with no `next`, which grows) and a full page only when it is not yet
+    /// kept. The page count is the chain's: page 1 is `members/<name>.json`, and each page's `next` names the following
+    /// one. Kept pages are dropped when the binding's `fn_hash` is not the one they name (a rebind).
+    fn files_member_ids(
         &self,
         files: &FilesHost,
         name: &str,
         keep: &dyn Fn(&Value) -> bool,
-    ) -> Result<Vec<Receipt>, FilesErr> {
-        let mut out = Vec::new();
+    ) -> Result<Vec<String>, FilesErr> {
+        let current =
+            self.files_bindings(files, name)?.and_then(|list| binding_at(&list, END).map(|b| b.fn_hash.clone()));
+        let mut ids = Vec::new();
         let mut url = files.url("members", &[("name", name)])?;
-        while let Some(bytes) = self.file_at(&url)? {
+        let mut page = 1usize;
+        loop {
+            let kept = current.as_deref().and_then(|h| self.kept_page(files, name, page, h));
+            let (bytes, was_kept) = match kept {
+                Some(b) => (b, true),
+                None => match self.file_at(&url)? {
+                    Some(b) => (b, false),
+                    None => break,
+                },
+            };
             let (members, next) = parse_members(&bytes, name, &files.host)
                 .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?;
-            for (id, args) in members {
-                if !keep(&args) {
-                    continue;
+            if !was_kept && next.is_some() {
+                if let Some(h) = &current {
+                    self.keep_page(files, name, page, h, &bytes);
                 }
-                for (tx, _asof, hash) in self.files_versions(files, &id)? {
-                    let (bytes, v) = self.files_receipt(files, &hash)?;
-                    if v.cell.id() != id {
-                        return files_err("E_FILES_DOC", format!("the member {id}: a receipt of another cell"));
-                    }
-                    let _ = tx;
-                    let r = Receipt::from_json(&bytes)
-                        .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{hash}: {e}") })?;
-                    out.push(r);
+            }
+            for (id, args) in members {
+                if keep(&args) {
+                    ids.push(id);
                 }
             }
             match next {
@@ -478,11 +517,174 @@ impl Shared {
                         return files_err("E_FILES_DOC", format!("{url}: next is not on the host"));
                     }
                     url = n;
+                    page += 1;
                 }
             }
         }
-        Ok(out)
+        Ok(ids)
     }
+
+    /// Where page `page` of `name`'s members of `files` is kept in the home.
+    fn kept_path(&self, files: &FilesHost, name: &str, page: usize) -> std::path::PathBuf {
+        let safe = |s: &str| -> String {
+            s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
+        };
+        let mut dir = self.config.data_dir.join("files-members").join(safe(&files.host));
+        dir.push(format!("{}@{page}.json", safe(&name.replace('/', "~"))));
+        dir
+    }
+
+    /// A kept full page: its bytes, when the file is there, names `fn_hash` and has a `next`.
+    fn kept_page(&self, files: &FilesHost, name: &str, page: usize, fn_hash: &str) -> Option<Vec<u8>> {
+        let path = self.kept_path(files, name, page);
+        let bytes = std::fs::read(&path).ok()?;
+        let doc = json::parse(&bytes).ok()?;
+        let good = doc.get("fn_hash").and_then(Value::as_str) == Some(fn_hash) && doc.get("next").is_some();
+        if good {
+            Some(bytes)
+        } else {
+            let _ = std::fs::remove_file(&path);
+            None
+        }
+    }
+
+    /// Keeps a full page (best effort: a failure to write only costs a fetch next time). Written whole, then renamed.
+    fn keep_page(&self, files: &FilesHost, name: &str, page: usize, fn_hash: &str, bytes: &[u8]) {
+        let named = json::parse(bytes).ok().and_then(|d| d.get("fn_hash").and_then(Value::as_str).map(str::to_string));
+        if named.as_deref() != Some(fn_hash) {
+            return;
+        }
+        let path = self.kept_path(files, name, page);
+        let Some(dir) = path.parent() else { return };
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// Every version of each cell of `ids`, with its receipt, in the order of `ids` and of each cell's versions. The
+    /// cells are fetched [`MAX_CONNECTIONS_A_HOST`] at a time (see [`in_parallel`]).
+    fn files_cells_receipts(&self, files: &FilesHost, ids: &[String]) -> Result<Vec<Receipt>, FilesErr> {
+        let one = |id: &String| -> Result<Vec<Receipt>, FilesErr> {
+            let mut out = Vec::new();
+            for (_tx, _asof, hash) in self.files_versions(files, id)? {
+                let (bytes, v) = self.files_receipt(files, &hash)?;
+                if v.cell.id() != *id {
+                    return files_err("E_FILES_DOC", format!("the member {id}: a receipt of another cell"));
+                }
+                let r = Receipt::from_json(&bytes)
+                    .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{hash}: {e}") })?;
+                out.push(r);
+            }
+            Ok(out)
+        };
+        Ok(in_parallel(ids, one)?.into_iter().flatten().collect())
+    }
+
+    /// The lineage of a receipt read from the files, into the store: every input receipt (verified by section 10 with
+    /// the host's keys, recursively) and the manifest of every slice entry (its members hash checked against the entry,
+    /// its members' receipts kept), so the receipt verifies offline. The files document's `manifest` member says where
+    /// a manifest is.
+    pub(crate) fn files_import_lineage(&self, files: &FilesHost, receipt: &Receipt) -> Result<(), FilesErr> {
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut level: Vec<String> = receipt.inputs().to_vec();
+        while !level.is_empty() {
+            let mut hashes: Vec<String> = Vec::new();
+            for entry in level.drain(..) {
+                if !seen.insert(entry.clone()) {
+                    continue;
+                }
+                match entry.strip_prefix("slice:").and_then(|r| r.split_once(':')) {
+                    Some((slice_id, members_hash)) => {
+                        let url = files.url("manifest", &[("slice_id", slice_id), ("members_hash", members_hash)])?;
+                        let bytes = self.listed_file(&url)?;
+                        let m = datumesh_core::Manifest::from_json(&bytes)
+                            .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?;
+                        if m.entry() != entry {
+                            return files_err(
+                                "E_FILES_DOC",
+                                format!("{url}: a manifest of {}, not of {entry}", m.entry()),
+                            );
+                        }
+                        self.store
+                            .put_manifest(&bytes)
+                            .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: store: {e}") })?;
+                        hashes.extend(m.members().iter().cloned());
+                    }
+                    None => hashes.push(entry),
+                }
+            }
+            hashes.retain(|h| seen.insert(format!("receipt:{h}")));
+            let fetched = in_parallel(&hashes, |h: &String| self.files_receipt(files, h))?;
+            for ((bytes, _), _h) in fetched.iter().zip(&hashes) {
+                self.store
+                    .put_receipt(bytes)
+                    .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("store: {e}") })?;
+                let r =
+                    Receipt::from_json(bytes).map_err(|e| FilesErr { code: "E_FILES_DOC", detail: e.to_string() })?;
+                level.extend(r.inputs().iter().cloned());
+            }
+        }
+        Ok(())
+    }
+
+    /// The members of a function on the files host that `keep` takes (by the arguments the members file gives), each
+    /// with every version of its cell: the receipts a slice read keeps, in the order of the members file and of each
+    /// cell's versions. Only a slice's members are fetched, so the receipts of the others are not.
+    pub(crate) fn files_members_where(
+        &self,
+        files: &FilesHost,
+        name: &str,
+        keep: &dyn Fn(&Value) -> bool,
+    ) -> Result<Vec<Receipt>, FilesErr> {
+        let ids = self.files_member_ids(files, name, keep)?;
+        self.files_cells_receipts(files, &ids)
+    }
+}
+
+/// Maps `f` over `items` on up to [`MAX_CONNECTIONS_A_HOST`] threads (the blocking client, no async runtime), the results
+/// in the order of `items`; the first failure in that order is the one reported, and the items after a failure are not
+/// started.
+fn in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    f: impl Fn(&T) -> Result<R, FilesErr> + Sync,
+) -> Result<Vec<R>, FilesErr> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    let workers = MAX_CONNECTIONS_A_HOST.min(items.len());
+    if workers <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let results: Vec<Mutex<Option<Result<R, FilesErr>>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                if i >= items.len() || failed.load(Ordering::SeqCst) {
+                    break;
+                }
+                let r = f(&items[i]);
+                if r.is_err() {
+                    failed.store(true, Ordering::SeqCst);
+                }
+                *results[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+            });
+        }
+    });
+    let mut out = Vec::with_capacity(items.len());
+    for slot in results {
+        match slot.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            Some(Ok(r)) => out.push(r),
+            Some(Err(e)) => return Err(e),
+            None => break,
+        }
+    }
+    Ok(out)
 }
 
 /// The reply of a reader failure: the files code and its detail (E_FILES_DOC, E_KEY_UNAVAILABLE, E_KEY_DOC) or the
