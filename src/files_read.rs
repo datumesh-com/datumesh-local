@@ -722,12 +722,15 @@ impl Shared {
         files: &FilesHost,
         name: &str,
         keep: &dyn Fn(&Value) -> bool,
+        pattern: Option<&datumesh_engine::SlicePattern>,
     ) -> Result<Vec<String>, FilesErr> {
         let current =
             self.files_bindings(files, name)?.and_then(|list| binding_at(&list, END).map(|b| b.fn_hash.clone()));
         let mut ids = Vec::new();
         let mut url = files.url("members", &[("name", name)])?;
         let mut page = 1usize;
+        // When the pattern fixes the first argument, the first-argument values it takes (found once, by the index).
+        let mut firsts: Option<Option<Vec<String>>> = None;
         loop {
             // A full page indexed in the home is read from the index: its kept file is not read, nor fetched again.
             let indexed = match &current {
@@ -735,7 +738,15 @@ impl Shared {
                 None => None,
             };
             if let (Some(h), Some(next)) = (&current, indexed) {
-                if let Ok(rows) = self.index.files_page_members(&files.host, name, h, page) {
+                let narrowed = match (pattern, &mut firsts) {
+                    (Some(p), f) => f
+                        .get_or_insert_with(|| self.first_arg_values(&files.host, name, h, p))
+                        .as_ref()
+                        .map(|v| self.index.files_page_members_first(&files.host, name, h, page, v)),
+                    _ => None,
+                };
+                let rows = narrowed.unwrap_or_else(|| self.index.files_page_members(&files.host, name, h, page));
+                if let Ok(rows) = rows {
                     for (id, args) in rows {
                         if json::parse(args.as_bytes()).map(|a| keep(&a)).unwrap_or(false) {
                             ids.push(id);
@@ -783,6 +794,40 @@ impl Shared {
             }
         }
         Ok(ids)
+    }
+
+    /// The first-argument values (as indexed) the pattern takes, when it fixes the function's first argument (a value, not
+    /// open or a range); `None` otherwise. The first argument is the first of a member's arguments in the members file.
+    fn first_arg_values(
+        &self,
+        host: &str,
+        name: &str,
+        fn_hash: &str,
+        pattern: &datumesh_engine::SlicePattern,
+    ) -> Option<Vec<String>> {
+        let (sample, firsts) = self.index.files_first_args(host, name, fn_hash).ok()?;
+        let Value::Object(m) = json::parse(sample?.as_bytes()).ok()? else { return None };
+        let key = m.first()?.0.clone();
+        let one = pattern.iter().find(|(k, _)| **k == key).map(|(_, p)| p)?;
+        if !matches!(one, datumesh_engine::Pattern::Value(_)) {
+            return None;
+        }
+        let sub: datumesh_engine::SlicePattern = std::iter::once((key.clone(), one.clone())).collect();
+        let mut out = Vec::new();
+        for f in firsts {
+            let v = json::parse(f.as_bytes()).ok()?;
+            let cell = Value::Object(vec![
+                ("args".into(), Value::Object(vec![(key.clone(), v)])),
+                ("fn".into(), Value::String("x".into())),
+                ("fn_hash".into(), Value::String(fn_hash.to_string())),
+                ("ns".into(), Value::String("x".into())),
+            ]);
+            let c = datumesh_core::Cell::from_value(&cell).ok()?;
+            if crate::fetch::matches_pattern(&sub, &c.args) {
+                out.push(f);
+            }
+        }
+        Some(out)
     }
 
     /// Where page `page` of `name`'s members of `files` is kept in the home.
@@ -886,8 +931,9 @@ impl Shared {
         files: &FilesHost,
         name: &str,
         keep: &dyn Fn(&Value) -> bool,
+        pattern: Option<&datumesh_engine::SlicePattern>,
     ) -> Result<Vec<Receipt>, FilesErr> {
-        let ids = self.files_member_ids(files, name, keep)?;
+        let ids = self.files_member_ids(files, name, keep, pattern)?;
         self.files_cells_receipts(files, &ids)
     }
 }

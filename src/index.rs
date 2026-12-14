@@ -476,4 +476,56 @@ impl Index {
             t.commit()
         })
     }
+
+    /// One member's arguments (JSON) of the function under `fn_hash` in the indexed pages, and the distinct first arguments
+    /// (JSON of the value) of all its indexed members.
+    pub(crate) fn files_first_args(
+        &self,
+        host: &str,
+        name: &str,
+        fn_hash: &str,
+    ) -> Result<(Option<String>, Vec<String>), Error> {
+        self.with(|c| {
+            let sample = c
+                .query_row(
+                    "SELECT args FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 LIMIT 1",
+                    params![host, name, fn_hash],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let mut s = c.prepare(
+                "SELECT DISTINCT first_arg FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3",
+            )?;
+            let rows = s.query_map(params![host, name, fn_hash], |r| r.get::<_, String>(0))?;
+            Ok((sample, rows.collect::<rusqlite::Result<Vec<_>>>()?))
+        })
+    }
+
+    /// The members (cell id, arguments as JSON) of an indexed page whose first argument is one of `firsts`, in the page's
+    /// order, by the index on the first argument.
+    pub(crate) fn files_page_members_first(
+        &self,
+        host: &str,
+        name: &str,
+        fn_hash: &str,
+        page: usize,
+        firsts: &[String],
+    ) -> Result<Vec<(String, String)>, Error> {
+        self.with(|c| {
+            let mut s = c.prepare(
+                "SELECT seq, cell_id, args FROM files_members WHERE host = ?1 AND name = ?2 AND fn_hash = ?3 AND first_arg = ?4 AND page = ?5",
+            )?;
+            let mut all: Vec<(i64, String, String)> = Vec::new();
+            for f in firsts {
+                let rows = s.query_map(params![host, name, fn_hash, f, page as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+                for row in rows {
+                    all.push(row?);
+                }
+            }
+            all.sort();
+            Ok(all.into_iter().map(|(_, id, args)| (id, args)).collect())
+        })
+    }
 }
