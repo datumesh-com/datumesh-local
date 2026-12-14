@@ -3,7 +3,7 @@
 //! 1-3 and 8; ADDENDUM-python-files-and-route2.md 1). Written before the implementation. Every name is provisional
 //! until the owner approves it. Without the feature this file is empty; `python_p1_nofeature.rs` is its counterpart.
 //!
-//! The component. The tests need the built sandbox component (sha256 d53474859d28207c8d1fbb0c1ef9bd20151dd415538254ef31b63ab6dee8bf5c below, 80 MB). They find it by the
+//! The component. The tests need the built sandbox component (sha256 8ef324df54fce56ccc53f49e99481917a2634f579856b4004f24c49dc6ceb79c below, 80 MB). They find it by the
 //! test-only env var `DATUMESH_TEST_PY_COMPONENT` (a file path) and skip with a printed note when it is unset. A test
 //! home gets it by a symlink at `<home>/components/<sha256>.wasm` (never a copy). The mesh looks for a component there,
 //! checks its hash, and fails clearly when it is absent or wrong (fetching a published component comes later).
@@ -59,7 +59,7 @@ use datumesh_core::json::{self, Value};
 use datumesh_local::{Config, Resolver};
 use files_host::{envelope, jcs, q, receipt_of, write_fixed_key};
 
-const COMPONENT_SHA: &str = "d53474859d28207c8d1fbb0c1ef9bd20151dd415538254ef31b63ab6dee8bf5c";
+const COMPONENT_SHA: &str = "8ef324df54fce56ccc53f49e99481917a2634f579856b4004f24c49dc6ceb79c";
 const T0: &str = "2026-10-01T00:00:00.000000Z";
 const T1: &str = "2026-11-01T10:00:00.000000Z";
 const T2: &str = "2026-11-02T10:00:00.000000Z";
