@@ -958,11 +958,19 @@ fn without_permission_to_write_components_nothing_is_kept_and_every_run_says_it_
 //   a name that is not a Python function: exit 2, `run: <name> is not a Python function`.
 // "Without evaluating" is seen as the other tests see it: the component is taken away, or the clock's stamps stay.
 
+/// What a `run` line says in place of `, as of <asof>` when the job reads nothing.
+const NO_TIME_TAIL: &str = "; they do not depend on the time (the job reads nothing)";
+
 /// `run <name>: <n> rows written in <secs> s, fuel used <n>, as of <asof>` taken apart: (n, fuel, asof).
+/// For a job that reads nothing the tail is `; they do not depend on the time (the job reads nothing)`; asof is "".
 fn parse_written(line: &str, name: &str) -> (u64, u64, String) {
     let rest = line.strip_prefix(&format!("run {name}: ")).unwrap_or_else(|| panic!("a `run {name}: ` line: {line:?}"));
     let (n, rest) = rest.split_once(" rows written in ").unwrap_or_else(|| panic!("rows written: {line:?}"));
     let (secs, rest) = rest.split_once(" s, fuel used ").unwrap_or_else(|| panic!("secs and fuel: {line:?}"));
+    if let Some((fuel, "")) = rest.split_once(NO_TIME_TAIL) {
+        // A job that reads nothing does not depend on the time: the line says so in place of an asof.
+        return (n.parse().unwrap(), fuel.parse().unwrap(), String::new());
+    }
     let (fuel, asof) = rest.split_once(", as of ").unwrap_or_else(|| panic!("fuel and asof: {line:?}"));
     let (whole_part, frac) = secs.split_once('.').unwrap_or_else(|| panic!("secs has a point: {line:?}"));
     assert!(!whole_part.is_empty() && whole_part.bytes().all(|b| b.is_ascii_digit()), "secs is a number: {line:?}");
@@ -1130,6 +1138,49 @@ fn run_of_a_job_whose_only_row_has_the_integer_key_0_runs_and_the_second_run_is_
 fn run_of_a_job_whose_first_key_is_the_empty_string_runs_and_the_second_run_is_current() {
     let _c = need_component!();
     run_of_a_job_whose_first_key_is_zero("py-run-key-empty", "string", "\"\"", "\"x\"", r#"local/zero(k: "")"#);
+}
+
+#[test]
+fn run_of_a_job_that_reads_nothing_says_it_does_not_depend_on_the_time_and_stores_the_zero_stamps() {
+    let _c = need_component!();
+    let w = World::new("py-run-reads-nothing", true);
+    let sig = r#"{"args": {"k": {"type": "string", "valid": false}}, "order": ["k"], "returns": {"type": "number", "unit": "1"}}"#;
+    let script = format!("{ONE_ROW}\ndef f():\n    return [{{\"k\": \"a\", \"value\": Decimal(1)}}, {{\"k\": \"b\", \"value\": Decimal(2)}}]\n");
+    w.define_py("local/nothing", &script, sig, &[]);
+    w.clock.set(T1);
+    let (code, out, err) = w.run(&["run", "local/nothing"]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    let line = one_line(&out);
+    let rest = line.strip_prefix("run local/nothing: 2 rows written in ").unwrap_or_else(|| panic!("{line:?}"));
+    let rest = rest
+        .strip_suffix("; they do not depend on the time (the job reads nothing)")
+        .unwrap_or_else(|| panic!("{line:?}"));
+    let (secs, fuel) = rest.split_once(" s, fuel used ").unwrap_or_else(|| panic!("{line:?}"));
+    let (whole_part, frac) = secs.split_once('.').unwrap_or_else(|| panic!("{line:?}"));
+    assert!(!whole_part.is_empty() && whole_part.bytes().all(|b| b.is_ascii_digit()) && frac.len() == 2, "{line:?}");
+    assert!(frac.bytes().all(|b| b.is_ascii_digit()) && fuel.parse::<u64>().is_ok(), "{line:?}");
+    assert_eq!(parse_written(line, "local/nothing"), (2, fuel.parse().unwrap(), String::new()));
+    // A second run: current, with no time in the line, and nothing to run.
+    w.clock.set(T2);
+    let (code, out, err) = w.run(&["run", "local/nothing"]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    assert_eq!(
+        one_line(&out),
+        "run local/nothing: 2 rows are current; they do not depend on the time (the job reads nothing); nothing to run"
+    );
+    // The stored receipts carry the zero time (SPEC 8), and a get gives the same receipt byte for byte.
+    let zero = "0001-01-01T00:00:00.000000Z";
+    for k in ["a", "b"] {
+        let call = format!(r#"local/nothing(k: "{k}")"#);
+        let g = w.get(&call);
+        assert_eq!(g.code, 0, "{}", g.all());
+        assert_eq!(g.outcome(), "ok", "{}", g.all());
+        assert_eq!(s(&g.receipt(), "asof"), zero, "{k}");
+        assert_eq!(s(&g.receipt(), "tx"), zero, "{k}");
+        let again = w.get(&call);
+        assert_eq!(receipt_of(&g.env).0, receipt_of(&again.env).0, "{k}: the same receipt, byte for byte");
+        w.verifies(&g.receipt());
+    }
 }
 
 #[test]
