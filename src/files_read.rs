@@ -713,7 +713,7 @@ impl Shared {
     /// The cell ids and arguments of the members of `name` that `keep` takes, in the order of the members file.
     ///
     /// Member pages are append-only (9.10): a page that has a `next` holds 1,000 members and never changes. Such a
-    /// page is kept in the home once read, and a later cold read follows the chain, indexed in the home by function, `fn_hash` and first argument, without a request or a read of the kept file; it fetches
+    /// page is kept in the home once read, and a later cold read follows the kept chain without a request; it fetches
     /// the function's last page again (the one with no `next`, which grows) and a full page only when it is not yet
     /// kept. The page count is the chain's: page 1 is `members/<name>.json`, and each page's `next` names the following
     /// one. Kept pages are dropped when the binding's `fn_hash` is not the one they name (a rebind).
@@ -722,127 +722,45 @@ impl Shared {
         files: &FilesHost,
         name: &str,
         keep: &dyn Fn(&Value) -> bool,
-        pattern: Option<&datumesh_engine::SlicePattern>,
     ) -> Result<Vec<String>, FilesErr> {
         let current =
             self.files_bindings(files, name)?.and_then(|list| binding_at(&list, END).map(|b| b.fn_hash.clone()));
-        // The kept files are written by a second thread, while this one goes on with the next page.
-        let (tx, rx) = std::sync::mpsc::channel::<(usize, String, Vec<u8>)>();
-        std::thread::scope(|sc| {
-            sc.spawn(move || {
-                for (page, h, bytes) in rx {
-                    self.keep_page(files, name, page, &h, &bytes);
-                }
-            });
-            let read = || -> Result<Vec<String>, FilesErr> {
-                let mut ids = Vec::new();
-                let mut url = files.url("members", &[("name", name)])?;
-                let mut page = 1usize;
-                // When the pattern fixes the first argument, the first-argument values it takes (found once, by the index).
-                let mut firsts: Option<Option<Vec<String>>> = None;
-                loop {
-                    // A full page indexed in the home is read from the index: its kept file is not read, nor fetched again.
-                    let indexed = match &current {
-                        Some(h) => self.index.files_page_next(&files.host, name, h, page).ok().flatten(),
-                        None => None,
-                    };
-                    if let (Some(h), Some(next)) = (&current, indexed) {
-                        let narrowed = match (pattern, &mut firsts) {
-                            (Some(p), f) => f
-                                .get_or_insert_with(|| self.first_arg_values(&files.host, name, h, p))
-                                .as_ref()
-                                .map(|v| self.index.files_page_members_first(&files.host, name, h, page, v)),
-                            _ => None,
-                        };
-                        let rows =
-                            narrowed.unwrap_or_else(|| self.index.files_page_members(&files.host, name, h, page));
-                        if let Ok(rows) = rows {
-                            for (id, args) in rows {
-                                if json::parse(args.as_bytes()).map(|a| keep(&a)).unwrap_or(false) {
-                                    ids.push(id);
-                                }
-                            }
-                            if !next.starts_with(&files.origin()) {
-                                return files_err("E_FILES_DOC", format!("{url}: next is not on the host"));
-                            }
-                            url = next;
-                            page += 1;
-                            continue;
-                        }
-                    }
-                    let Some(bytes) = self.file_at(&url)? else { break };
-                    let (members, next) = parse_members(&bytes, name, &files.host)
-                        .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?;
-                    if let (Some(h), Some(n)) = (&current, &next) {
-                        let _ = tx.send((page, h.clone(), bytes));
-                        let rows: Vec<(String, String, String)> = members
-                            .iter()
-                            .map(|(id, args)| {
-                                let first = match args {
-                                    Value::Object(m) => m.first().map(|(_, v)| jcs_text(v)).unwrap_or_default(),
-                                    _ => String::new(),
-                                };
-                                (id.clone(), first, jcs_text(args))
-                            })
-                            .collect();
-                        let _ = self.index.put_files_page(&files.host, name, h, page, n, &rows);
-                    }
-                    for (id, args) in members {
-                        if keep(&args) {
-                            ids.push(id);
-                        }
-                    }
-                    match next {
-                        None => break,
-                        Some(n) => {
-                            if !n.starts_with(&files.origin()) {
-                                return files_err("E_FILES_DOC", format!("{url}: next is not on the host"));
-                            }
-                            url = n;
-                            page += 1;
-                        }
-                    }
-                }
-                Ok(ids)
+        let mut ids = Vec::new();
+        let mut url = files.url("members", &[("name", name)])?;
+        let mut page = 1usize;
+        loop {
+            let kept = current.as_deref().and_then(|h| self.kept_page(files, name, page, h));
+            let (bytes, was_kept) = match kept {
+                Some(b) => (b, true),
+                None => match self.file_at(&url)? {
+                    Some(b) => (b, false),
+                    None => break,
+                },
             };
-            let r = read();
-            drop(tx);
-            r
-        })
-    }
-
-    /// The first-argument values (as indexed) the pattern takes, when it fixes the function's first argument (a value, not
-    /// open or a range); `None` otherwise. The first argument is the first of a member's arguments in the members file.
-    fn first_arg_values(
-        &self,
-        host: &str,
-        name: &str,
-        fn_hash: &str,
-        pattern: &datumesh_engine::SlicePattern,
-    ) -> Option<Vec<String>> {
-        let (sample, firsts) = self.index.files_first_args(host, name, fn_hash).ok()?;
-        let Value::Object(m) = json::parse(sample?.as_bytes()).ok()? else { return None };
-        let key = m.first()?.0.clone();
-        let one = pattern.iter().find(|(k, _)| **k == key).map(|(_, p)| p)?;
-        if !matches!(one, datumesh_engine::Pattern::Value(_)) {
-            return None;
-        }
-        let sub: datumesh_engine::SlicePattern = std::iter::once((key.clone(), one.clone())).collect();
-        let mut out = Vec::new();
-        for f in firsts {
-            let v = json::parse(f.as_bytes()).ok()?;
-            let cell = Value::Object(vec![
-                ("args".into(), Value::Object(vec![(key.clone(), v)])),
-                ("fn".into(), Value::String("x".into())),
-                ("fn_hash".into(), Value::String(fn_hash.to_string())),
-                ("ns".into(), Value::String("x".into())),
-            ]);
-            let c = datumesh_core::Cell::from_value(&cell).ok()?;
-            if crate::fetch::matches_pattern(&sub, &c.args) {
-                out.push(f);
+            let (members, next) = parse_members(&bytes, name, &files.host)
+                .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("{url}: {e}") })?;
+            if !was_kept && next.is_some() {
+                if let Some(h) = &current {
+                    self.keep_page(files, name, page, h, &bytes);
+                }
+            }
+            for (id, args) in members {
+                if keep(&args) {
+                    ids.push(id);
+                }
+            }
+            match next {
+                None => break,
+                Some(n) => {
+                    if !n.starts_with(&files.origin()) {
+                        return files_err("E_FILES_DOC", format!("{url}: next is not on the host"));
+                    }
+                    url = n;
+                    page += 1;
+                }
             }
         }
-        Some(out)
+        Ok(ids)
     }
 
     /// Where page `page` of `name`'s members of `files` is kept in the home.
@@ -853,6 +771,20 @@ impl Shared {
         let mut dir = self.config.data_dir.join("files-members").join(safe(&files.host));
         dir.push(format!("{}@{page}.json", safe(&name.replace('/', "~"))));
         dir
+    }
+
+    /// A kept full page: its bytes, when the file is there, names `fn_hash` and has a `next`.
+    fn kept_page(&self, files: &FilesHost, name: &str, page: usize, fn_hash: &str) -> Option<Vec<u8>> {
+        let path = self.kept_path(files, name, page);
+        let bytes = std::fs::read(&path).ok()?;
+        let doc = json::parse(&bytes).ok()?;
+        let good = doc.get("fn_hash").and_then(Value::as_str) == Some(fn_hash) && doc.get("next").is_some();
+        if good {
+            Some(bytes)
+        } else {
+            let _ = std::fs::remove_file(&path);
+            None
+        }
     }
 
     /// Keeps a full page (best effort: a failure to write only costs a fetch next time). Written whole, then renamed.
@@ -946,16 +878,10 @@ impl Shared {
         files: &FilesHost,
         name: &str,
         keep: &dyn Fn(&Value) -> bool,
-        pattern: Option<&datumesh_engine::SlicePattern>,
     ) -> Result<Vec<Receipt>, FilesErr> {
-        let ids = self.files_member_ids(files, name, keep, pattern)?;
+        let ids = self.files_member_ids(files, name, keep)?;
         self.files_cells_receipts(files, &ids)
     }
-}
-
-/// The canonical JSON of `v`, as text.
-fn jcs_text(v: &Value) -> String {
-    String::from_utf8_lossy(&v.to_jcs()).into_owned()
 }
 
 /// Maps `f` over `items` on up to [`MAX_CONNECTIONS_A_HOST`] threads (the blocking client, no async runtime), the results

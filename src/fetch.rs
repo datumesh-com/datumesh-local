@@ -1113,7 +1113,7 @@ impl Shared {
                 .unwrap_or_else(|| "0".repeat(64));
             let keep = slice_keep(&need.fn_name, &fn_hash, &need.pattern);
             let members = self
-                .files_members_where(&files, &need.fn_name, &keep, Some(&need.pattern))
+                .files_members_where(&files, &need.fn_name, &keep)
                 .map_err(|f| Stop::Remote(crate::files_read::client_err(f)))?;
             acc.count += members.len() as u64;
             acc.pending.push(PendingSlice {

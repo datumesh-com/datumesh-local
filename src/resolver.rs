@@ -1953,9 +1953,8 @@ impl Resolver {
             })
             .collect();
         let keep = crate::fetch::slice_keep(&name, &fn_hash, &pattern);
-        let receipts = s
-            .files_members_where(files, &name, &keep, Some(&pattern))
-            .map_err(|f| client_error(&crate::files_read::client_err(f)))?;
+        let receipts =
+            s.files_members_where(files, &name, &keep).map_err(|f| client_error(&crate::files_read::client_err(f)))?;
         out.pages += 1;
         let mut cells: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let (r, _) = fetch::with_ctx(|| -> Result<(), ClientError> {
