@@ -1,6 +1,28 @@
 # Changelog
 
-## Unreleased (branch python-p1)
+## 0.7.0 (2026-12-15)
+
+Route 2 (a folder of plain files as a host: computed outputs, kept pages, rebinding) and Python functions, stage P1 (DRAFT-spec-python-p1.md section 17; CONTRACT-python-functions.md 1-3; ADDENDUM-python-files-and-route2.md 1). Tests first: `tests/files_070_*.rs`, `tests/python_p1.rs`, `tests/python_p1_nofeature.rs`. Needs datumesh-core 0.5.0 (`code.sandbox_checksum` and the `E_PY_` faults). The home index (an index of kept member pages) is not in this release.
+
+### Release notes
+
+- **Rebind.** A folder's function can be bound again: a `function` or `formula` line that differs from the folder's last binding (a different descriptor) is a rebind, and it must start later than that binding; one that does not is refused with its own message. A line that describes the last binding (same code, body and signature) with `bound` equal to its start is not a rebind and writes nothing new; a change of only the unit, the description or another member is a rebind. A rebind carrying its own start is published at that start and starts the members file again.
+  - **How a home sees a newer binding:** a cold read with no asof of a stored cell of a files host the home does not hold checks the name's binding at the host once per process and takes a newer one, as `refresh` does, then reads the new function's cell. A name's binding is read at most once per process (`refresh` reads it again). A name first imported from a files host binds its whole history, so a single old cell read as of before a rebind answers from its own versions file and receipt, and a slice as of before a rebind is refused with its reason.
+- **What 0.6.2 refused and 0.7.0 accepts:** a `formula` line in a folder (0.6.2: computed functions in a folder are refused). `publish --to-folder` now publishes formula lines and computes their outputs under the host's key, and a function line that carries `formula` is published as a formula line.
+- **Binary size.** The binary grows with the cargo feature `python` (wasmtime and the component model). Release binary size with and without the feature: to be measured.
+
+### Route 2 (folder hosts)
+
+- `publish --to-folder` publishes formula lines and computes every held output of them under the named host's key (`computed_by <host>#<key id>`), carrying every input receipt, recursively, and every slice manifest at `manifest/<slice id>/<members hash>`. `check-folder` resolves every `inputs` entry (`E_INPUT_UNAVAILABLE`) on top of the receipt and descriptor checks. A third party reads a computed output from the folder (trust `computed`), with its lineage kept in the home so it verifies offline.
+- Every formula's callees are checked against the file and the folder before anything is written (`file:line`, naming the callee). A run computes the outputs of the formulas the folder already binds for new keys, and again the held outputs whose lineage reads a cell that gained a version (or a slice that gained a member).
+- Member pages with a `next` are append-only and kept in the home: a cold read fetches the last page again, and a full page only when it is not kept; kept pages are dropped when the binding's `fn_hash` differs. A slice's versions and receipts are fetched on up to 8 threads of the blocking client per host.
+- Discovery documents (key document, files document, the mesh-document 404 verdict) are kept in the home (`files-discovery/<host>.json`) for one hour; offline uses them with no limit; `refresh` fetches them at once. A files host's bindings file is requested once per process.
+- A computed output of a files peer is held (`files-computed/<host>/<cell id>.json`, a pointer to the receipt in the store) and answered with no request; `refresh` and a cold read renew it. `refresh` of a files-host name and its held cells goes through the files, not a mesh document.
+- `publish --to-folder` says a refusal first; the unit note follows it and is not printed for a refused run.
+
+### Python functions (stage P1)
+
+Every name here is provisional until the owner approves it.
 
 Python functions, stage P1, stop 2 (DRAFT-spec-python-p1.md section 17; CONTRACT-python-functions.md 1-3; ADDENDUM-python-files-and-route2.md 1). Tests first: `tests/python_p1.rs`, `tests/python_p1_nofeature.rs`. Needs datumesh-core with `code.sandbox_checksum` and the Python faults (branch python-p1 of datumesh-core, unreleased); every name here is provisional until the owner approves it.
 
@@ -8,7 +30,7 @@ Python functions, stage P1, stop 2 (DRAFT-spec-python-p1.md section 17; CONTRACT
 - **Column mode.** One evaluation of the body computes the whole table as of the asof, and `get` of any output cell stores every row (the runtime answers each cell from the table and replays the reads, so every row's receipt lists the lineage). A fresh instance for each evaluation. A changed input makes the whole table stale. The gate binds `read`, `slice`, `blob` and `asof` to the store at the evaluation's asof; the lineage is the receipt hashes of the cells and blobs read and one `slice:<id>:<members hash>` entry for each slice.
 - **Faults** (`E_PY_INPUT_UNDECLARED`, `E_PY_RAISED`, `E_PY_VALUE`, `E_PY_OUTPUT`: `not_covered`) are kept in `<data dir>/python-faults/` with the reads they rest on, and answered again, with no component and no run, while those reads give what they gave. **Failures** (`E_PY_TRAP`, `E_PY_BUDGET`: `error`, `E_EVAL_UNAVAILABLE`, the code in the detail) are kept nowhere. The table is checked against the signature host-side: a missing column or key, a row that does not fit, a repeated row are `E_PY_OUTPUT`.
 - **An extra column is `E_PY_OUTPUT`.** A table with columns the signature does not declare is refused, naming them (sorted): the component passes them through, and the detail says a function returns one value a row, and to define one function for each measure or return one long table with the measure as a key column.
-- **The compiled component is kept** (`datumesh-pycache`, a crate of this repository that is not published): the first evaluation in a home compiles the component (about a minute, and says so once on stderr) and keeps the result in `<data dir>/components/<sha256>.<wasmtime version>.cwasm`, with its checksum in `<data dir>/components-sums/`. A later process loads it only after the checksum matches; a damaged file is compiled again and replaced; a home that cannot be written runs without the cache. The crate holds the only `unsafe` call; this crate keeps `#![forbid(unsafe_code)]`. `DATUMESH_PY_FRESH_ENGINE=<home>` (a test switch, only with the cargo feature `test-switches`) makes evaluations of that home start without the in-process engine, as a new process would.
+- **The compiled component is kept** (`datumesh-pycache`, a crate of this repository, published with datumesh-local): the first evaluation in a home compiles the component (about a minute, and says so once on stderr) and keeps the result in `<data dir>/components/<sha256>.<wasmtime version>.cwasm`, with its checksum in `<data dir>/components-sums/`. A later process loads it only after the checksum matches; a damaged file is compiled again and replaced; a home that cannot be written runs without the cache. The crate holds the only `unsafe` call; this crate keeps `#![forbid(unsafe_code)]`. `DATUMESH_PY_FRESH_ENGINE=<home>` (a test switch, only with the cargo feature `test-switches`) makes evaluations of that home start without the in-process engine, as a new process would.
 - **`Config::python_fuel`** (config member `python_fuel`, a whole number): the Python fuel of one evaluation in WebAssembly instructions (default 20,000,000,000). It is kept apart from the engine's request fuel in this stage.
 - **`datumesh define <name> --python <file.py> --signature <json> --input <name>...`**: stores a descriptor with the source as the body and the component's checksum as `code.sandbox_checksum`; every `--input` must be a bound function.
 - **`datumesh import-file <path> --function <name> [--key k=v]... --media <type> (--own | --relayed-from <name> <url>) [--licence <id>] [--summary <text>]`**: the bytes in the store by hash and one signed stored cell whose value is `<sha256>:<length>:<media>`.
@@ -33,7 +55,7 @@ Patch: loading a big table in chunks, no silent drop of computed functions in a 
   - **The cause:** the files route fetched every member of the function, not only the slice's. A second slice then carried members of the first, which stopped the evaluation.
   - **The fix:** the files route now keeps only the slice's members. The held slice's `members` count is now the slice's own (it counted the whole function).
 - **Test switches** are read only in a build with the cargo feature `test-switches`, which is not a default feature and not in release builds. Both are environment variables, for the tests: `DATUMESH_TEST_FREE_MEMORY` (the free memory the refusal sees) and `DATUMESH_TEST_FAIL_CHUNK` (makes chunk n fail).
-=======
+
 ## 0.6.1 (2026-12-13)
 
 Patch: a faster `import-table --publish` (piece 3, CONTRACT-piece3-final.md), one name rule for `import-table` (fault 1), the two-step route (fault 2), and a refusal of tables that will not fit in memory. Tests first: `tests/piece3_fast_import.rs`, `tests/import_table_061_routes.rs`, `tests/import_table_061_memory.rs`. Requires datumesh-store 0.8.1 (one transaction a `put_cells` call), from crates.io.
