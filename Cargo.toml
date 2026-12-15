@@ -47,7 +47,7 @@ test-switches = []
 python = ["resolver", "dep:wasmtime", "dep:wasmtime-wasi", "dep:datumesh-pycache", "dep:sha2"]
 
 [dependencies]
-datumesh-core = "0.5.0"
+datumesh-core = "0.4.1"
 # The call syntax (parse_call) without the engine for wasm; with it for the resolver.
 datumesh-formula = { version = "0.8.0", default-features = false }
 # SQLite explicitly (the store's `sqlite` feature), not through the store's defaults; the
@@ -78,7 +78,7 @@ ureq = { version = "3.4.2", default-features = false, features = ["rustls"], opt
 postgres = { version = "0.19.14", optional = true }
 
 [dev-dependencies]
-datumesh-core = { version = "0.5.0", features = ["sign"] }
+datumesh-core = { version = "0.4.1", features = ["sign"] }
 # The table-import tests build their PostgreSQL fixture with it (tests/table_import_postgres.rs); already in the lock
 # through datumesh-store.
 postgres = "0.19.14"
