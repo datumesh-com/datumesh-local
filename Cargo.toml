@@ -44,7 +44,7 @@ wasm = ["dep:wasm-bindgen"]
 test-switches = []
 # Python functions (stage P1, DRAFT-spec-python-p1.md section 17): `lang: python` functions evaluated by the sandbox
 # component (WebAssembly, wasmtime), taken only from `<home>/components/<sha256>.wasm`. Implies `resolver`; off by default.
-python = ["resolver", "dep:wasmtime", "dep:wasmtime-wasi", "dep:datumesh-pycache", "dep:sha2"]
+python = ["resolver", "dep:wasmtime", "dep:wasmtime-wasi", "dep:datumesh-pycache", "dep:sha2", "datumesh-core/python"]
 
 [dependencies]
 datumesh-core = "0.4.1"
