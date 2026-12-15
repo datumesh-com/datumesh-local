@@ -1,6 +1,6 @@
 # datumesh-pycache
 
-A cache of the compiled Python sandbox component, for `datumesh-local` (feature `python`). Not published; the name is provisional.
+A cache of the compiled Python sandbox component, for `datumesh-local` (feature `python`)..
 
 Compiling the component for this machine takes about a minute. This crate keeps the result of `Component::serialize` in
 the home, so a later process loads it at once:

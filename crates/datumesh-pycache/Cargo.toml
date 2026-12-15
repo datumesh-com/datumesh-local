@@ -1,11 +1,13 @@
 [package]
 name = "datumesh-pycache"
 version = "0.1.0"
-description = "A checked cache of the compiled Python sandbox component for datumesh-local (not published)."
+description = "A checked cache of the compiled Python sandbox component for datumesh-local."
 edition = "2021"
 rust-version = "1.97"
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/datumesh-com/datumesh-local"
+homepage = "https://datumesh.com"
+keywords = ["datumesh", "python", "wasmtime", "cache"]
 readme = "README.md"
 
 [dependencies]
