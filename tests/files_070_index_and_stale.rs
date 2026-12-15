@@ -1,9 +1,8 @@
 //! Route 2 (datumesh-local 0.7.0), planner's note 2026-12-14-12. Written before the code.
 //!
-//! 1. Kept member pages are indexed in the home by function and first argument. A cold read of a slice finds a position's
-//!    members by an index query, and does not parse the kept pages. Proved here by damaging kept page files: the answer
-//!    stays right, nothing crashes, and the damaged page is not fetched again (a read that parsed the kept pages would
-//!    find them bad and fetch them again, which is the request this test forbids).
+//! 1. 0.7.0 has no home index (it is on branch route2-home-index). A cold read of a slice fetches the member pages.
+//!    Proved here by damaging kept page files: the answer stays right, nothing crashes, and the damaged pages are
+//!    fetched again.
 //! 2. A read with no asof of a cell the home does not hold, in a home that holds an old binding of a function the folder
 //!    has rebound since, gives the new function's value (the preferred design: such a read checks the binding at the host,
 //!    at most once per process, and takes a newer one in as `refresh` does), never a value of the old function.
