@@ -1,6 +1,6 @@
 [package]
 name = "datumesh-local"
-version = "0.6.2"
+version = "0.7.0"
 description = "The Datumesh local resolver: the mesh's engine over a local SQLite store, the unrooted local.invalid namespace, explicit fetches, prefetch, a licence gate, export and import, and a localhost endpoint."
 edition = "2021"
 rust-version = "1.97"
@@ -47,7 +47,7 @@ test-switches = []
 python = ["resolver", "dep:wasmtime", "dep:wasmtime-wasi", "dep:datumesh-pycache", "dep:sha2"]
 
 [dependencies]
-datumesh-core = "0.4.0"
+datumesh-core = "0.5.0"
 # The call syntax (parse_call) without the engine for wasm; with it for the resolver.
 datumesh-formula = { version = "0.8.0", default-features = false }
 # SQLite explicitly (the store's `sqlite` feature), not through the store's defaults; the
@@ -70,7 +70,7 @@ wasmtime-wasi = { version = "=50.0.1", optional = true }
 # The hash of the sandbox while it is downloaded (streamed to a file, so never all in memory); the pin datumesh-pycache has.
 sha2 = { version = "0.11", default-features = false, optional = true }
 # The cache of the compiled component: the one crate with an `unsafe` call (not published; its name is provisional).
-datumesh-pycache = { path = "crates/datumesh-pycache", optional = true }
+datumesh-pycache = { version = "0.1.0", path = "crates/datumesh-pycache", optional = true }
 # Plain HTTP for a whatif to a mesh's endpoint and a publish to a public mesh (the http client has
 # only GET and its own POSTs): ureq as datumesh-http 0.4.0 uses it, with rustls.
 ureq = { version = "3.4.2", default-features = false, features = ["rustls"], optional = true }
@@ -78,7 +78,7 @@ ureq = { version = "3.4.2", default-features = false, features = ["rustls"], opt
 postgres = { version = "0.19.14", optional = true }
 
 [dev-dependencies]
-datumesh-core = { version = "0.4.0", features = ["sign"] }
+datumesh-core = { version = "0.5.0", features = ["sign"] }
 # The table-import tests build their PostgreSQL fixture with it (tests/table_import_postgres.rs); already in the lock
 # through datumesh-store.
 postgres = "0.19.14"
