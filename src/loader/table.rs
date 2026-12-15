@@ -1253,9 +1253,23 @@ fn normal_retrieved(r: &str, now: &str, err: &mut dyn Write) -> Res<String> {
     Ok(canonical)
 }
 
+/// The run's "now": the clock a caller gave (a test's), else the system's.
+fn clock_now(clock: Option<&Arc<dyn datumesh_engine::Clock + Send + Sync>>) -> String {
+    match clock {
+        Some(c) => c.now(),
+        None => datumesh_engine::SystemClock.now(),
+    }
+}
+
 /// Reads the command: the description, the source's columns, the three checks of T2b, then the load and the keep.
-pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn Write) -> Res<i32> {
-    let now = datumesh_engine::SystemClock.now();
+pub(crate) fn run(
+    config: &Config,
+    a: &Args,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    clock: Option<&Arc<dyn datumesh_engine::Clock + Send + Sync>>,
+) -> Res<i32> {
+    let now = clock_now(clock);
     let map = match &a.map {
         Some(p) => Some(read_mapping(p)?),
         None => None,
@@ -1594,7 +1608,7 @@ pub(crate) fn run(config: &Config, a: &Args, out: &mut dyn Write, err: &mut dyn 
         Target::Folder(PathBuf::from(a.to_folder.clone().unwrap_or_default()))
     };
     let limit = if a.dry_run { Some(a.limit.map_or(DRY_ROWS, |l| l.min(DRY_ROWS))) } else { a.limit };
-    keep(config, a, &loader, target, limit, &now, out, err)
+    keep(config, a, &loader, target, limit, &now, clock, out, err)
 }
 
 /// The load and the keep: a dry run prints the description and the lines it would write; the others write the body,
@@ -1607,6 +1621,7 @@ fn keep(
     target: Target,
     limit: Option<u64>,
     now: &str,
+    clock: Option<&Arc<dyn datumesh_engine::Clock + Send + Sync>>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Res<i32> {
@@ -1726,7 +1741,7 @@ fn keep(
         (Target::Out(_), Some(b)) if b == STAMP => None,
         (_, b) => Some(b.unwrap_or_else(|| STAMP.to_string())),
     };
-    let now_final = datumesh_engine::SystemClock.now();
+    let now_final = clock_now(clock);
     if let Ok(mut at) = run_clock.0.lock() {
         *at = now_final.clone();
     }

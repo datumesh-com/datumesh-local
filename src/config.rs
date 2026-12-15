@@ -66,6 +66,10 @@ pub struct Config {
     /// hold, summed over them (datumesh-local 0.5.2, item 12). Past it the evaluation is refused
     /// with `E_SLICE_FETCH_LIMIT`, and nothing it fetched is kept. Default 50,000.
     pub slice_fetch_max: u64,
+    /// The Python fuel of one evaluation (config member `python_fuel`, a whole number): WebAssembly instructions the
+    /// sandbox component may execute for one run of a `python` function. Past it the answer is `E_PY_BUDGET` (a
+    /// failure, not kept). Default 20,000,000,000. Read only by a build with the cargo feature `python`.
+    pub python_fuel: u64,
 }
 
 /// Whether `host` is a machine's host: a name under `.invalid` (RFC 2606), lowercase labels of
@@ -207,6 +211,7 @@ impl Config {
             peers: BTreeMap::new(),
             timeout: Duration::from_secs(10),
             slice_fetch_max: 50_000,
+            python_fuel: crate::python::DEFAULT_FUEL,
         };
         let m = v.as_object().ok_or_else(|| Error::Config(format!("{}: not an object", path.display())))?;
         let path_of = |x: &Value, k: &str| -> Result<Option<PathBuf>, Error> {
@@ -290,6 +295,13 @@ impl Config {
                         .as_number_text()
                         .and_then(|n| n.parse::<u64>().ok())
                         .ok_or_else(|| Error::Config("slice_fetch_max: not a whole number".into()))?;
+                }
+                "python_fuel" => {
+                    c.python_fuel = x
+                        .as_number_text()
+                        .and_then(|n| n.parse::<u64>().ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| Error::Config("python_fuel: not a positive whole number".into()))?;
                 }
                 other => return Err(Error::Config(format!("{}: unknown member {other}", path.display()))),
             }

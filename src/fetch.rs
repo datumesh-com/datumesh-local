@@ -306,6 +306,11 @@ pub(crate) struct Ctx {
     pub(crate) needed: Option<Need>,
     /// The run read a pending slice from memory: its answer is not kept (see [`Gated::evaluate`]).
     pub(crate) served: bool,
+    /// What a Python function's evaluation says about its answer: the fault's or the failure's detail (the engine's
+    /// answer carries only the code).
+    pub(crate) py_detail: Option<String>,
+    /// The cells of a Python function's table that an evaluation just computed: `get` stores every one of them.
+    pub(crate) py_rows: Vec<Args>,
 }
 
 /// A listed name's refusal (spec-0.7.1 S3): the mesh that lists it (as its describe names it) and the detail a client
@@ -425,7 +430,7 @@ fn with_ctx_from<T>(init: Ctx, f: impl FnOnce() -> T) -> (T, Ctx) {
     (out, ctx)
 }
 
-fn note(f: impl FnOnce(&mut Ctx)) {
+pub(crate) fn note(f: impl FnOnce(&mut Ctx)) {
     CTX.with(|c| {
         if let Some(ctx) = c.borrow_mut().as_mut() {
             f(ctx)

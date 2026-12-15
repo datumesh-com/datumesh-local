@@ -57,11 +57,14 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 /// The test mesh: the forward mesh of a home made before 0.5.1 (its configuration is not rewritten).
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
-const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
+const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|run|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
   get <request>...
   calc <formula> [--asof <instant>] [--remote]
   units [query] [--json] [--path]   the units of spec-0.7.3 with their meanings
   define <name> (--formula <source> | --stored | --descriptor <file> | --class <file>) [--signature <json>] [--tests <json array>]
+  define <name> --python <script.py> --signature <json> --input <name>...   a Python function (a build with the cargo feature `python`)
+  run <name>   run a Python function's job now and store its rows
+  import-file <path> --function <name> [--key <arg>=<value>]... --media <type> (--own | --relayed-from <name> <url>) [--licence <id>] [--summary <text>]   a file as one stored cell (a blob)
   import-table <file.csv|sqlite:<file>|...> (--own | --relayed-from <name> <url> --retrieved <instant|date|now>) --function <name> --key <arg>=<column>[:<type>]... --value <column> --unit <unit> --to-folder <dir>   the way to publish a table (import-table --help)
   publish <file.jsonl>
   publish --to <mesh url> --namespace <ns> --signing-key <file> [--export <file>] <name>...
@@ -233,9 +236,10 @@ fn import_table_command(
     rest: &[String],
     out: &mut dyn Write,
     err: &mut dyn Write,
+    clock: Option<&Arc<dyn datumesh_engine::Clock + Send + Sync>>,
 ) -> Result<i32, Failure> {
     use crate::loader::table::{self, ImportError};
-    let outcome = table::parse_args(rest).and_then(|a| table::run(config, &a, out, err));
+    let outcome = table::parse_args(rest).and_then(|a| table::run(config, &a, out, err, clock));
     match outcome {
         Ok(code) => Ok(code),
         Err(ImportError::Usage(m)) => Err(Failure::Usage(m)),
@@ -416,7 +420,44 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
 /// [`run`] with the calling binary's name and version: `--version` prints them, and so does the MCP
 /// server's `serverInfo` in the `mcp` command.
 pub fn run_with(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    match run_inner(info, args, out, err) {
+    run_with_clock_info(info, args, out, err, None)
+}
+
+/// [`run`] with `clock` for every "now" of the command: the transaction time and asof of what it writes, the instants of
+/// the receipts it signs, the start of a binding, the `valid_from` of a key. A test sets the clock; the `datumesh` binary
+/// uses the system's ([`run`]).
+pub fn run_with_clock(
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    clock: Arc<dyn datumesh_engine::Clock + Send + Sync>,
+) -> i32 {
+    run_with_clock_info(CommandInfo::library(), args, out, err, Some(clock))
+}
+
+fn run_with_clock_info(
+    info: CommandInfo,
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    clock: Option<Arc<dyn datumesh_engine::Clock + Send + Sync>>,
+) -> i32 {
+    // Python: lines for the person waiting (the component's one compile) go to this run's error stream, unless this is the
+    // binary's own, on the process's stderr (they are then said at once).
+    #[cfg(feature = "python")]
+    let buffered = !REAL_STDERR.with(std::cell::Cell::get);
+    #[cfg(feature = "python")]
+    if buffered {
+        crate::python::buffer_notices();
+    }
+    let result = run_inner(info, args, out, err, clock);
+    #[cfg(feature = "python")]
+    if buffered {
+        for line in crate::python::unbuffer_notices() {
+            let _ = writeln!(err, "{line}");
+        }
+    }
+    match result {
         Ok(code) => code,
         Err(Failure::Usage(m)) => {
             let _ = writeln!(err, "{m}\nsee: datumesh {}--help", help_target(args));
@@ -438,6 +479,7 @@ fn help_target(args: &[String]) -> String {
         "get",
         "calc",
         "define",
+        "run",
         "publish",
         "check-folder",
         "describe",
@@ -449,6 +491,7 @@ fn help_target(args: &[String]) -> String {
         "export",
         "import",
         "import-table",
+        "import-file",
         "verify",
         "serve",
         "mcp",
@@ -485,7 +528,15 @@ pub fn main_with(info: CommandInfo) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
+    #[cfg(feature = "python")]
+    REAL_STDERR.with(|r| r.set(true));
     run_with(info, &args, &mut stdout.lock(), &mut stderr.lock())
+}
+
+#[cfg(feature = "python")]
+thread_local! {
+    /// Set by the binary's entry: this thread's error stream is the process's stderr.
+    static REAL_STDERR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 enum Failure {
@@ -556,7 +607,13 @@ fn jline(out: &mut dyn Write, v: Value) -> Result<(), Failure> {
     out.write_all(b"\n").map_err(io)
 }
 
-fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn run_inner(
+    info: CommandInfo,
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    clock: Option<Arc<dyn datumesh_engine::Clock + Send + Sync>>,
+) -> Result<i32, Failure> {
     let mut i = 0;
     let mut home: Option<PathBuf> = None;
     let mut offline = false;
@@ -659,13 +716,34 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
             out.write_all(crate::loader::table::IMPORT_USAGE.as_bytes()).map_err(io)?;
             return Ok(0);
         }
-        return import_table_command(&config, rest, out, err);
+        return import_table_command(&config, rest, out, err, clock.as_ref());
+    }
+    if cmd == "import-file" {
+        if rest.iter().any(|a| a == "--help" || a == "-h") {
+            out.write_all(crate::import_file::USAGE.as_bytes()).map_err(io)?;
+            return Ok(0);
+        }
+        let r = match clock.clone() {
+            Some(c) => Resolver::open_with_clock(config, c)?,
+            None => Resolver::open(config)?,
+        };
+        return match crate::import_file::run(&r, rest, out, err) {
+            Ok(code) => Ok(code),
+            Err(crate::import_file::Failed::Usage(m)) => Err(Failure::Usage(m)),
+            Err(crate::import_file::Failed::Refused(m)) => {
+                writeln!(err, "{m}").map_err(io)?;
+                Ok(1)
+            }
+        };
     }
     // The peers entries, for the get line's name of the origin it read.
     let peers = config.peers.clone();
     // Where the configuration is, for the way to read over plain http (a transport failure's line).
     let config_file = config.config_dir.join("config.json");
-    let r = Resolver::open(config)?;
+    let r = match clock {
+        Some(c) => Resolver::open_with_clock(config, c)?,
+        None => Resolver::open(config)?,
+    };
     match cmd.as_str() {
         "get" => {
             let a = Args::parse(rest, &[], &[])?;
@@ -731,6 +809,10 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                 if let (Some(reason), Some("not_covered")) = (reason, reply.outcome().as_deref()) {
                     line.push_str(&format!("; not covered: {reason}"));
                 }
+                #[cfg(feature = "python")]
+                for waiting in crate::python::take_notices() {
+                    writeln!(err, "{waiting}").map_err(io)?;
+                }
                 writeln!(err, "{line}").map_err(io)?;
             }
             Ok(code)
@@ -745,8 +827,11 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
             Ok(0)
         }
         "define" => {
-            let a =
-                Args::parse(rest, &["--formula", "--signature", "--descriptor", "--class", "--tests"], &["--stored"])?;
+            let a = Args::parse(
+                rest,
+                &["--formula", "--signature", "--descriptor", "--class", "--tests", "--python", "--input"],
+                &["--stored"],
+            )?;
             let [name] = a.positional.as_slice() else {
                 return Err(Failure::Usage("define: one name".into()));
             };
@@ -764,6 +849,21 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                     Some(t) => r.define_formula_with_tests(name, src, &sig, t)?,
                     None => r.define_formula(name, src, &sig)?,
                 }
+            } else if let Some(file) = a.value("--python") {
+                #[cfg(not(feature = "python"))]
+                {
+                    let _ = file;
+                    return Err(Failure::Usage(
+                        "define --python: this build has no Python runtime; build datumesh-local with the cargo feature `python`"
+                            .into(),
+                    ));
+                }
+                #[cfg(feature = "python")]
+                {
+                    let sig = sig.ok_or_else(|| Failure::Usage("--python needs --signature".into()))?;
+                    let source = std::fs::read_to_string(file).map_err(io)?;
+                    r.define_python(name, &source, &sig, &a.values("--input"))?
+                }
             } else if a.has("--stored") {
                 if tests.is_some() {
                     return Err(Failure::Usage(
@@ -776,7 +876,7 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
             } else if let Some(f) = a.value("--class") {
                 r.define_class(name, &std::fs::read(f).map_err(io)?)?
             } else {
-                return Err(Failure::Usage("define: --formula, --stored, --descriptor or --class".into()));
+                return Err(Failure::Usage("define: --formula, --stored, --python, --descriptor or --class".into()));
             };
             let kept = r.tests_of(&d.fn_hash)?.len();
             jline(
@@ -789,6 +889,54 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                 ]),
             )?;
             Ok(0)
+        }
+        "run" => {
+            let a = Args::parse(rest, &[], &[])?;
+            let [name] = a.positional.as_slice() else {
+                return Err(Failure::Usage("run: one name".into()));
+            };
+            #[cfg(not(feature = "python"))]
+            {
+                let _ = name;
+                Err(Failure::Usage(
+                    "run: this build has no Python runtime; build datumesh-local with the cargo feature `python`"
+                        .into(),
+                ))
+            }
+            #[cfg(feature = "python")]
+            {
+                use crate::resolver::RunAnswer;
+                let answer = r.run_python(name)?;
+                for waiting in crate::python::take_notices() {
+                    writeln!(err, "{waiting}").map_err(io)?;
+                }
+                match answer {
+                    RunAnswer::NotPython(text) => Err(Failure::Usage(text)),
+                    RunAnswer::Written { rows, secs, fuel, asof } => {
+                        let when = if asof.starts_with("0001-01-01T00:00:00") {
+                            "; they do not depend on the time (the job reads nothing)".to_string()
+                        } else {
+                            format!(", as of {asof}")
+                        };
+                        writeln!(out, "run {name}: {rows} rows written in {secs:.2} s, fuel used {fuel}{when}")
+                            .map_err(io)?;
+                        Ok(0)
+                    }
+                    RunAnswer::Current { rows, asof } => {
+                        let when = if asof.starts_with("0001-01-01T00:00:00") {
+                            "; they do not depend on the time (the job reads nothing)".to_string()
+                        } else {
+                            format!(" as of {asof}")
+                        };
+                        writeln!(out, "run {name}: {rows} rows are current{when}; nothing to run").map_err(io)?;
+                        Ok(0)
+                    }
+                    RunAnswer::Failed(text) => {
+                        writeln!(err, "run {name}: {text}").map_err(io)?;
+                        Ok(1)
+                    }
+                }
+            }
         }
         "publish" if rest.iter().any(|a| a == "--to") => {
             let a = Args::parse(rest, &["--to", "--namespace", "--signing-key", "--key", "--export"], &[])?;
@@ -852,6 +1000,10 @@ fn run_inner(info: CommandInfo, args: &[String], out: &mut dyn Write, err: &mut 
                 writeln!(err, "{}", reply.detail.as_deref().unwrap_or_default()).map_err(io)?;
             } else if let Some(sentence) = r.describe_unbound(id, reply.status) {
                 writeln!(err, "{sentence}").map_err(io)?;
+            }
+            // A Python function's code (its language, sandbox checksum and source), after the answer.
+            if let Some(line) = r.python_code_of(id) {
+                writeln!(out, "{line}").map_err(io)?;
             }
             // A function's tests, after the answer (CONTRACT-0.4.9 L1): the count, the last run, one line per case.
             for line in listing.iter().flat_map(|l| l.lines(true)) {

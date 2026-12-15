@@ -1,0 +1,35 @@
+package datumesh:sandbox;
+
+// The runtime world (step 4.5), as the host harness in tests/host expects it. component/app.wit must be identical
+// to this file (CI compares the two).
+//
+// The gate: three reads and the as-of time. The host answers from the store at the evaluation's as-of time and
+// records every call in the lineage. A failure the host returns from a gate call surfaces in the guest as a Python
+// exception of class datumesh.GateError that carries the failure's code and detail; if the script does not catch it,
+// eval returns that failure as it is (so E_PY_INPUT_UNDECLARED reaches the caller with its own code).
+//
+// Encodings (all JSON, UTF-8):
+//   args-json   an object of the call's arguments, e.g. {"region":"north","year":2025}; "*" is an open argument.
+//   cell        {"type": T, "value": V}; T is "number" | "integer" | "string" | "bool" | "date";
+//               V is a JSON string (the lexical form), except for "bool", where it is true or false.
+//               Cells the host gives: any of the five (a number is a decimal string, an integer a plain integer).
+//               Cells eval returns: "number" (a Python int, Decimal or Fraction; a Fraction is rounded half to even to
+//               34 significant digits; the form has no exponent, no trailing zeros and no "-0"), "string", "bool", "date".
+//   table       {"columns": [name, ...], "rows": [[cell, ...], ...]}
+//   read        returns one cell. In Python a "number" cell is a decimal.Decimal and an "integer" cell an int (no float path).
+//   slice       returns a table (the guest turns it into a pandas DataFrame).
+//   eval        call-json is {"outputs": [key, ...]}; shape is "columns". Returns a table whose columns are
+//               exactly the outputs, in that order.
+world app {
+  record failure {
+    code: string,
+    detail: string,
+  }
+
+  import read: func(name: string, args-json: string) -> result<string, failure>;
+  import slice: func(name: string, args-json: string) -> result<string, failure>;
+  import blob: func(name: string, args-json: string) -> result<list<u8>, failure>;
+  import asof: func() -> string;
+
+  export eval: func(body: string, shape: string, call-json: string) -> result<string, failure>;
+}

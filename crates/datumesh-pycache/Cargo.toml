@@ -1,0 +1,14 @@
+[package]
+name = "datumesh-pycache"
+version = "0.1.0"
+description = "A checked cache of the compiled Python sandbox component for datumesh-local (not published)."
+edition = "2021"
+rust-version = "1.97"
+license = "Apache-2.0"
+publish = false
+readme = "README.md"
+
+[dependencies]
+# The same pin as datumesh-local's: the cache file's name carries this version (WASMTIME_VERSION below).
+wasmtime = { version = "=50.0.1", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation"] }
+sha2 = { version = "0.11", default-features = false }
