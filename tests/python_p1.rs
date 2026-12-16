@@ -751,7 +751,29 @@ fn a_missing_component_is_a_clear_error_naming_the_checksum_and_the_cache_path()
     let w = World::new("py-nocomponent", false);
     w.sales();
     w.define_py("local/totals", TOTALS, SIG, &["local/f"]);
-    let g = w.total("C1");
+    // The sandbox is released on GitHub, so a plain run would download it. With the test switches, point this home at a
+    // local address that refuses connections (the failed download's message ends with the cache path, which has the
+    // checksum and "components" in it); without them, the same home is offline.
+    #[cfg(feature = "test-switches")]
+    let (_lock, _base, g) = {
+        let lock = download::SANDBOX_BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let base = download::Base::set(&w, &format!("http://127.0.0.1:{port}"));
+        let g = w.total("C1");
+        (lock, base, g)
+    };
+    #[cfg(not(feature = "test-switches"))]
+    let g = {
+        let (code, out, err) = w.run(&["--offline", "get", r#"local/totals(customer: "C1")"#]);
+        let env = match out.lines().next() {
+            Some(l) if l.starts_with('{') => json::parse(l.as_bytes()).unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        Got { code, out, err, env }
+    };
     assert_ne!(g.code, 0, "{}", g.all());
     let all = g.all();
     assert!(all.contains(COMPONENT_SHA), "names the checksum: {all}");
@@ -1317,13 +1339,13 @@ mod download {
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    static SANDBOX_BASE_LOCK: Mutex<()> = Mutex::new(());
+    pub(super) static SANDBOX_BASE_LOCK: Mutex<()> = Mutex::new(());
 
     /// Sets `DATUMESH_TEST_SANDBOX_BASE` for its lifetime.
-    struct Base;
+    pub(super) struct Base;
     impl Base {
         /// The switch is home-scoped, like DATUMESH_PY_FRESH_ENGINE: `<home dir>=<base url>`; every other home is as in a release.
-        fn set(w: &World, url: &str) -> Base {
+        pub(super) fn set(w: &World, url: &str) -> Base {
             std::env::set_var("DATUMESH_TEST_SANDBOX_BASE", format!("{}={url}", w.home.display()));
             Base
         }
