@@ -26,11 +26,12 @@ publish to. The `datumesh` command is in the crate [`datumesh`](https://crates.i
 
 ```text
 $ cargo install datumesh
-$ datumesh get 'ecb/fx_rate(base: "EUR", quote: "USD", date: 2026-10-30)'
-{"fn_hash":"f041cf…","outcome":"ok","receipt":{…},"trust":"primary"}
-ok (fetched); signer datumesh.com#eddd0c12fedb022e
-$ datumesh prefetch 'scripture/verse_text(corpus: "quran", book: *, chapter: *, verse: *, edition: "uthmani")'
-$ datumesh --offline get 'scripture/verse_text(corpus: "quran", book: "2", chapter: 1, verse: 255, edition: "uthmani")'
+$ datumesh get 'ecb/fx_reference(currency: "USD", date: 2026-11-20)'
+{"fn_hash":"10996175…","outcome":"ok","receipt":{…},"trust":"relayed"}
+ok (fetched); as datumesh.com/relay/ecb.europa.eu/fx_reference(currency: "USD", date: 2026-11-20); signer datumesh.com#eddd0c12fedb022e
+$ datumesh get 'datumesh.com/scripture/verse(tanakh, Gen, 1, 1).text(uxlc)'
+$ datumesh prefetch 'ecb/fx_reference(currency: "USD", date: *)'
+$ datumesh --offline get 'ecb/fx_reference(currency: "USD", date: 2026-11-19)'
 $ datumesh define local/closed --formula 'mesh-test.datumesh.com/ecb/holiday(calendar: "TARGET", date: date)' \
     --signature '{"args": {"date": {"type": "date", "valid": true}}, "order": ["date"], "returns": "boolean"}'
 $ datumesh get 'local/closed(date: 2026-12-25)'
