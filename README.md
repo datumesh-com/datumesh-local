@@ -87,9 +87,9 @@ use datumesh_local::{Config, Resolver};
 
 fn main() -> Result<(), datumesh_local::Error> {
     let r = Resolver::open(Config::load()?)?;
-    r.prefetch("ecb/fx_rate(base: *, quote: *, date: *)", None, false)?;
+    r.prefetch(r#"ecb/fx_reference(currency: "USD", date: *)"#, None, false)?;
     r.set_offline(true);
-    let reply = r.get(r#"ecb/fx_rate(base: "EUR", quote: "GBP", date: 2026-10-29)"#)?;
+    let reply = r.get(r#"ecb/fx_reference(currency: "USD", date: 2026-11-19)"#)?;
     assert_eq!(reply.status, 200);
     Ok(())
 }
