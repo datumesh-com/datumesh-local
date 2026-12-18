@@ -56,7 +56,9 @@ fn instant_seconds(at: &str) -> Option<i64> {
 
 /// The most connections the reader opens to one host at a time when it fetches a slice's versions and receipts (the
 /// report's "say 8"). One place for the number: the same client reads public hosts, so a public host is never asked
-/// for more than this many requests together, whatever the slice's size. The fetches run on that many threads of the
+/// for more than this many requests together by one read, whatever the slice's size. The cap is for one call: two
+/// reads at once in one process (a library user's two threads) are not held to it together. A cap shared by the whole
+/// process is for a later version. The fetches run on that many threads of the
 /// blocking client; there is no async runtime.
 pub(crate) const MAX_CONNECTIONS_A_HOST: usize = 8;
 
