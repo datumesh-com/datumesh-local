@@ -121,6 +121,7 @@ pub fn datumesh_local::cli::main() -> i32
 pub fn datumesh_local::cli::main_with(datumesh_local::cli::CommandInfo) -> i32
 pub fn datumesh_local::cli::run(&[alloc::string::String], &mut dyn core::io::write::Write, &mut dyn core::io::write::Write) -> i32
 pub fn datumesh_local::cli::run_with(datumesh_local::cli::CommandInfo, &[alloc::string::String], &mut dyn core::io::write::Write, &mut dyn core::io::write::Write) -> i32
+pub fn datumesh_local::cli::run_with_clock(&[alloc::string::String], &mut dyn core::io::write::Write, &mut dyn core::io::write::Write, alloc::rcs::arc::Arc<(dyn datumesh_engine::clock::Clock + core::marker::Send + core::marker::Sync)>) -> i32
 pub mod datumesh_local::config
 #[non_exhaustive] pub struct datumesh_local::config::Config
 pub datumesh_local::config::Config::aliases_file: std::path::PathBuf
@@ -135,6 +136,7 @@ pub datumesh_local::config::Config::licence: alloc::string::String
 pub datumesh_local::config::Config::offline: bool
 pub datumesh_local::config::Config::open_licences: alloc::vec::Vec<alloc::string::String>
 pub datumesh_local::config::Config::peers: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub datumesh_local::config::Config::python_fuel: u64
 pub datumesh_local::config::Config::slice_fetch_max: u64
 pub datumesh_local::config::Config::store: core::option::Option<alloc::string::String>
 pub datumesh_local::config::Config::timeout: core::time::Duration
@@ -449,6 +451,7 @@ pub datumesh_local::Config::licence: alloc::string::String
 pub datumesh_local::Config::offline: bool
 pub datumesh_local::Config::open_licences: alloc::vec::Vec<alloc::string::String>
 pub datumesh_local::Config::peers: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub datumesh_local::Config::python_fuel: u64
 pub datumesh_local::Config::slice_fetch_max: u64
 pub datumesh_local::Config::store: core::option::Option<alloc::string::String>
 pub datumesh_local::Config::timeout: core::time::Duration
