@@ -75,7 +75,7 @@ fn serve(
     let target = request.split(' ').nth(1).unwrap_or("/").to_string();
     let path = target.split('?').next().unwrap_or("/").to_string();
     log.lock().unwrap().push(path.clone());
-    // The request is open from here until its response is written.
+    // The request is open from here until its response starts to be written.
     let now = open.fetch_add(1, Ordering::SeqCst) + 1;
     max.fetch_max(now, Ordering::SeqCst);
     if path.starts_with("/versions/") || path.starts_with("/receipts/") {
@@ -89,6 +89,7 @@ fn serve(
         (200, std::fs::read(&file).unwrap_or_default())
     };
     let reason = if status == 200 { "OK" } else { "Not Found" };
+    open.fetch_sub(1, Ordering::SeqCst);
     let mut s = stream;
     let _ = write!(
         s,
@@ -97,7 +98,6 @@ fn serve(
     );
     let _ = s.write_all(&body);
     let _ = s.flush();
-    open.fetch_sub(1, Ordering::SeqCst);
     let mut rest = Vec::new();
     let _ = s.set_read_timeout(Some(Duration::from_millis(10)));
     let _ = s.read_to_end(&mut rest);
