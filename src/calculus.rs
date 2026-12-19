@@ -334,9 +334,12 @@ impl Resolver {
             return Err(Error::ForeignUnavailable(why));
         }
         let answer = answer.map_err(engine_error)?;
+        // This process's own writes: told, then accounted for (not caught up, which would clear the memo).
+        let mesh = self.mesh_now();
         for c in &ctx.added {
-            self.mesh().stored_version_added(c);
+            mesh.stored_version_added(c);
         }
+        self.own_writes_told(&mesh, &ctx.added);
         let mut sc = Scenario::new(answer.cell.clone(), answer.value.clone(), &answer.asof, &core_overrides(ovs)?)
             .map_err(|e| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() })?;
         if let Some((vary, value)) = &answer.solved {

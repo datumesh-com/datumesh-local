@@ -81,7 +81,24 @@ pub fn router(resolver: Arc<Resolver>) -> Router {
         .layer(axum::middleware::from_fn_with_state(resolver.clone(), describe))
         .layer(axum::middleware::from_fn_with_state(resolver.clone(), whatif))
         .layer(axum::middleware::from_fn_with_state(resolver.clone(), cell))
+        .layer(axum::middleware::from_fn_with_state(resolver.clone(), caught_up))
         .layer(axum::middleware::from_fn_with_state(resolver, loopback))
+}
+
+/// Every request the mesh's own handlers answer (slices, `/calc`, `/explain`, `/jobs`, ...) first catches the
+/// memo up with the store, as a request through the resolver does (0.7.1, the stale read: another process may
+/// have written since). `/cell`, `/describe` and `POST /whatif` are answered by the resolver, which does it.
+async fn caught_up(State(r): State<Arc<Resolver>>, req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let by_resolver = (req.method() == axum::http::Method::GET
+        && (path.starts_with("/cell/") || path.starts_with("/describe/")))
+        || (req.method() == axum::http::Method::POST && path == "/whatif");
+    if !by_resolver {
+        if let Err(e) = tokio::task::spawn_blocking(move || drop(r.mesh())).await {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    }
+    next.run(req).await
 }
 
 /// `POST /whatif` (SPEC 5.9's body, datumesh-local 0.5.2 item 13): the scenario of the request through the

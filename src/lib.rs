@@ -55,6 +55,18 @@
 //!   not allowed) answers `error` with [`FOREIGN_UNAVAILABLE`] (HTTP 502), never
 //!   `not_covered`.
 //!
+//! # Several processes on one home
+//!
+//! A long-lived process (`serve`, `mcp`; one [`Resolver`]) keeps answers in memory: the engine's
+//! memo and the mesh's latest answers. Since 0.7.1 another process may write the same home (a
+//! `publish`, an `import-table`) while it runs: each request first reads the store's order-number
+//! horizon (one indexed statement) and, when it moved since the last request for a reason other
+//! than this process's own writes, clears what it holds in memory. A result is also not stored
+//! when a stored input it took from memory was replaced meanwhile, and a stored result whose
+//! direct inputs were replaced before it was computed is computed again when read (datumesh-engine
+//! 0.8.1), which mends a home where 0.7.0 stored one. 0.7.0 told its memo only of its own writes,
+//! so such a process answered, and stored, a result computed from the input it last read.
+//!
 //! # Network
 //!
 //! Only explicit fetches reach the network, through the Datumesh HTTP client, and only to the

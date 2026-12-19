@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.1 (Unreleased)
+
+Needs datumesh-engine 0.8.1.
+
+### The stale read (item 1)
+
+A long-lived process (`serve`, `mcp`) that had read an input computed a formula from it after another process
+published a new version, answered the old result and stored it; later readers, fresh processes included, took the
+stored result as fresh (the lineage check looked only for input versions recorded after it). Tests first:
+`tests/stale_read_071.rs`.
+
+- **Each request catches up with the store first.** Every request that reaches the engine (`get`, `calc`, `explain`,
+  `verify`, `whatif`, `describe`, `prefetch`, every MCP tool that reads, and every route of `serve`) reads the store's
+  order-number horizon (`SELECT max(seq)` on an index: one statement) and compares it with the horizon the memory
+  last caught up with. If it moved, the engine's memo and the mesh's latest answers are cleared. The engine is then
+  told the horizon (`Engine::memo_known_through`), so what the request computes is born no later than it: a version
+  written by another process after the check is above the result's lineage check, and the next read walks.
+- **This process's own writes do not clear the memo.** A fetch, a prefetch, a refresh and a scenario's fetched slices
+  tell the mesh of each version they add, as before; the horizon then moves without a clear when the versions
+  recorded since are exactly the latest versions of the cells told (order numbers are unique and, on SQLite, have no
+  gaps, so the count proves no other process wrote in between). Otherwise the next request clears. A publish, a
+  definition and a refresh still clear the memo at their end, as 0.7.0 did; the horizon is read before that clear,
+  so a version another process writes after it is seen by the next request.
+- **Not stored, and mended on read** (datumesh-engine 0.8.1): a result that read a stored input from memory is not
+  stored when that input was replaced meanwhile; a stored result whose direct inputs were replaced before it was
+  computed is found stale on read and computed again, which mends a home where 0.7.0 stored one.
+
 ## 0.7.0 (2026-12-19)
 
 Route 2 (a folder of plain files as a host: computed outputs, kept pages, rebinding) and Python functions, stage P1 (DRAFT-spec-python-p1.md section 17; CONTRACT-python-functions.md 1-3; ADDENDUM-python-files-and-route2.md 1). Tests first: `tests/files_070_*.rs`, `tests/python_p1.rs`, `tests/python_p1_nofeature.rs`. Needs datumesh-core 0.4.1 (`code.sandbox_checksum` and the `E_PY_` faults). The home index (an index of kept member pages) is not in this release.

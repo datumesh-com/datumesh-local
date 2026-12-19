@@ -416,6 +416,10 @@ pub struct Resolver {
     base_url: RwLock<Option<String>>,
     /// The licences the mesh's engine was last given (L4), to give it again only when they change.
     applied: Mutex<Option<BTreeSet<String>>>,
+    /// The store's order-number horizon ([`datumesh_store::Store::seq_horizon`]) the memo has caught up with
+    /// (0.7.1, the stale read): every stored version at or below it was written before the memo was last
+    /// cleared, or told to it. `None`: not known, so the next request clears.
+    seen: Mutex<Option<i64>>,
 }
 
 impl std::fmt::Debug for Resolver {
@@ -509,6 +513,7 @@ impl Resolver {
             aliases: RwLock::new(Arc::new(aliases)),
             base_url: RwLock::new(None),
             applied: Mutex::new(None),
+            seen: Mutex::new(None),
         };
         r.sync_acceptance();
         Ok(r)
@@ -623,10 +628,86 @@ impl Resolver {
         &self.shared.store
     }
 
-    /// The mesh (the handlers over the local store).
+    /// The mesh (the handlers over the local store), its memo first caught up with the store: when another
+    /// process wrote since the last request, the memo is cleared (0.7.1, see [`Resolver::catch_up`]). Every
+    /// read that reaches the engine takes the mesh here.
     pub fn mesh(&self) -> Mesh {
         self.sync_acceptance();
+        let mesh = self.mesh_now();
+        self.catch_up(&mesh);
+        mesh
+    }
+
+    /// The mesh as it is, not caught up: for this process's own writes, which tell the mesh of each version
+    /// they add and then account for them ([`Resolver::own_writes_told`], [`Resolver::clear_caught_up`]).
+    pub(crate) fn mesh_now(&self) -> Mesh {
         self.mesh.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The stale read (0.7.1, item 1). A long-lived process (`serve`, `mcp`) holds answers in the engine's memo
+    /// and the mesh's latest-answer cache; another process sharing the store (a publish, an import) writes
+    /// versions this one is not told of. So each request first reads the store's order-number horizon (the
+    /// highest version order number, one indexed statement) and compares it with the one the memo caught up
+    /// with: if it moved, the memo and the cache are cleared. The engine is then told the horizon
+    /// ([`datumesh_engine::Engine::memo_known_through`]), so what the request computes is born no later than it,
+    /// and a version written after this check is judged by the lineage check of later reads. This process's own
+    /// writes tell the mesh of each version they add and are accounted for without a clear when they are the only
+    /// versions since ([`Resolver::own_writes_told`]). A horizon that cannot be read clears every time.
+    fn catch_up(&self, mesh: &Mesh) {
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        match self.shared.store.seq_horizon() {
+            Ok(h) => {
+                if *seen != Some(h) {
+                    mesh.clear_memo();
+                    *seen = Some(h);
+                }
+                mesh.engine().memo_known_through(h);
+            }
+            Err(_) => {
+                mesh.clear_memo();
+                *seen = None;
+            }
+        }
+    }
+
+    /// After this process wrote versions of `cells` and told the mesh of each (`stored_version_added`): when
+    /// the versions recorded since the horizon the memo caught up with are exactly the latest versions of those
+    /// cells, the memo knows them all, and the horizon moves without a clear. Otherwise (another process wrote
+    /// meanwhile, or the order numbers have gaps) nothing moves, and the next request clears. Order numbers are
+    /// unique and, on SQLite, without gaps (the single writer takes max + 1), so the count proves it.
+    pub(crate) fn own_writes_told(&self, mesh: &Mesh, cells: &[String]) {
+        if cells.is_empty() {
+            return;
+        }
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(from) = *seen else { return };
+        let Ok(to) = self.shared.store.seq_horizon() else { return };
+        if to <= from {
+            return;
+        }
+        let n = usize::try_from(to - from).unwrap_or(usize::MAX);
+        if n > cells.len() {
+            return;
+        }
+        let ids: Vec<&str> = cells.iter().map(String::as_str).collect();
+        let Ok(latest) = self.shared.store.latest_many(&ids) else { return };
+        let ours: BTreeSet<i64> = latest.iter().flatten().map(|v| v.seq).filter(|q| *q > from && *q <= to).collect();
+        if ours.len() == n {
+            *seen = Some(to);
+            mesh.engine().memo_known_through(to);
+        }
+    }
+
+    /// Clears the memo after this process's own writes, caught up: the horizon is read before the clear, so
+    /// every version at or below it is behind the clear.
+    pub(crate) fn clear_caught_up(&self, mesh: &Mesh) {
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        let h = self.shared.store.seq_horizon().ok();
+        mesh.clear_memo();
+        *seen = h;
+        if let Some(h) = h {
+            mesh.engine().memo_known_through(h);
+        }
     }
 
     /// The alias map in use.
@@ -1076,6 +1157,7 @@ impl Resolver {
                         }
                         s.index.clear_as_of(&id)?;
                         mesh.stored_version_added(&id);
+                        self.own_writes_told(&mesh, std::slice::from_ref(&id));
                         fetched.set(true);
                     }
                     // A withdrawn latest version: stored as the version it is, with no value (R1).
@@ -1088,6 +1170,7 @@ impl Resolver {
                                 });
                             }
                             mesh.stored_version_added(&id);
+                            self.own_writes_told(&mesh, std::slice::from_ref(&id));
                             fetched.set(true);
                         }
                         // The host's answer without a receipt (not_covered, unlicensed, ...).
@@ -1200,6 +1283,7 @@ impl Resolver {
         for c in &ctx.added {
             mesh.stored_version_added(c);
         }
+        self.own_writes_told(mesh, &ctx.added);
         if let Some(why) = ctx.unlicensed {
             let mut r = Reply::new(403, datumesh_http::envelope::unlicensed(), Source::Local);
             r.detail = Some(why);
@@ -1599,7 +1683,7 @@ impl Resolver {
             }
         };
         s.index.hold_name(name, host_of(name), now)?;
-        self.mesh().clear_memo();
+        self.clear_caught_up(&self.mesh_now());
         Ok(Defined { name: name.to_string(), fn_hash: h, bound })
     }
 
@@ -1711,7 +1795,8 @@ impl Resolver {
                 published.functions += 1;
             }
         }
-        let mesh = self.mesh();
+        // Not caught up here: the versions just written are this process's own, told below.
+        let mesh = self.mesh_now();
         let mut published_cells = Vec::new();
         // The index rows of the cells (`hold_cell`) go in one transaction per `INDEX_GROUP` cells, and the lookups
         // the publish already answers are made once: the name's binding at the cell's tx (as the last cell's), and
@@ -1762,7 +1847,7 @@ impl Resolver {
         if !held_group.is_empty() {
             s.index.hold_cells(&held_group, &s.now())?;
         }
-        mesh.clear_memo();
+        self.clear_caught_up(&mesh);
         Ok(PublishedCells { counts: published, cells: published_cells })
     }
 
@@ -2083,6 +2168,7 @@ impl Resolver {
                     detail: format!("{slice_rest}: {}", f.answer.outcome.as_str()),
                 });
             };
+            let mut told = Vec::new();
             let (r, _) = fetch::with_ctx(|| -> Result<(), ClientError> {
                 for m in &p.members {
                     let Some(r) = m.receipt.as_ref() else { continue };
@@ -2090,6 +2176,7 @@ impl Resolver {
                     if s.import_receipt(r, true, Some(slice_rest))? {
                         out.versions += 1;
                         mesh.stored_version_added(&r.cell().id());
+                        told.push(r.cell().id());
                     }
                     if blobs && s.import_blob(host, r)? {
                         out.blobs += 1;
@@ -2097,6 +2184,7 @@ impl Resolver {
                 }
                 Ok(())
             });
+            self.own_writes_told(&mesh, &told);
             r.map_err(|e| client_error(&e))?;
             match (&p.next, p.members.last().and_then(|m| m.receipt.as_ref())) {
                 (Some(next), Some(last)) => {
@@ -2157,12 +2245,14 @@ impl Resolver {
             s.files_members_where(files, &name, &keep).map_err(|f| client_error(&crate::files_read::client_err(f)))?;
         out.pages += 1;
         let mut cells: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut told = Vec::new();
         let (r, _) = fetch::with_ctx(|| -> Result<(), ClientError> {
             for r in &receipts {
                 cells.insert(r.cell().id());
                 if s.import_receipt(r, true, Some(slice_rest))? {
                     out.versions += 1;
                     mesh.stored_version_added(&r.cell().id());
+                    told.push(r.cell().id());
                 }
                 if blobs && s.import_blob(host, r)? {
                     out.blobs += 1;
@@ -2170,6 +2260,7 @@ impl Resolver {
             }
             Ok(())
         });
+        self.own_writes_told(&mesh, &told);
         r.map_err(|e| client_error(&e))?;
         out.members = cells.len();
         Ok(())
@@ -2255,14 +2346,15 @@ impl Resolver {
                 Err(e) => out.failed.push((f.rest.clone(), e.to_string())),
             }
         }
-        mesh.clear_memo();
+        self.clear_caught_up(&mesh);
         self.reload_aliases()?;
         Ok(out)
     }
 
     fn refresh_cell(&self, c: &crate::index::HeldCell) -> Result<usize, Error> {
         let s = &self.shared;
-        let mesh = self.mesh();
+        // Its writes are this process's own: told below, and `refresh` clears caught up at its end.
+        let mesh = self.mesh_now();
         // A host of plain files has no mesh document: its cell is read through its files, as `get` reads it.
         let files = s.files_host(&c.host).map_err(|f| client_error(&crate::files_read::client_err(f)))?;
         let doc = match files {
@@ -2304,6 +2396,7 @@ impl Resolver {
         }
         if added > 0 {
             mesh.stored_version_added(&c.cell_id);
+            self.own_writes_told(&mesh, std::slice::from_ref(&c.cell_id));
         }
         Ok(added)
     }
