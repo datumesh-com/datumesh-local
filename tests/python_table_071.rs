@@ -8,14 +8,15 @@
 //! Gated as `python_p1.rs` is: the feature `python`, and the sandbox component by `DATUMESH_TEST_PY_COMPONENT`
 //! (a test skips with a printed note when it is unset). Not `#[ignore]d`, as the other Python tests are not.
 //!
-//! The counters. (1) The fuel of `run` (`run <name>: <n> rows written in <secs> s, fuel used <fuel>`): the runtime's
-//! report of the WebAssembly instructions the evaluation used, summed, so a script that runs N times costs about N
-//! times one run; a one-row table is the baseline (one run of the same script and slices). (2) "No script run" is seen
-//! as `python_p1.rs` sees it: the component is taken away from the home's cache, so any evaluation would fail.
+//! The counters. (1) The seconds of `run` (`run <name>: <n> rows written in <secs> s, fuel used <fuel>`), against the
+//! seconds of a one-row run over the same slices: the script's reads through pandas are the cost, so a table that
+//! takes more than about twice a run ran the script more than once. The fuel on that line is the last evaluation's
+//! only (it grows with the data, not with the number of runs), so it is not asserted. (2) "No script run" is seen as
+//! `python_p1.rs` sees it: a second `run` says "nothing to run", and the component is taken away from the home's
+//! cache, so any evaluation would fail.
 //! Memory: no sound in-process signal exists (the test process's RSS is shared by every test thread and noisy; the
-//! store/instance counts are not exposed), so no test pins it directly. Memory growing a row came from the script
-//! running a row (one instance and its memory per run, kept until the command ended); the fuel ratio of the first test
-//! is the proxy: an instance a row costs fuel a row.
+//! store/instance counts are not exposed), so no test pins it. It grew a row because the script ran a row (one
+//! instance and its memory per run); the seconds of the first test are the proxy.
 
 #![cfg(all(unix, feature = "python"))]
 
@@ -37,28 +38,29 @@ const T0: &str = "2026-11-01T10:00:00.000000Z";
 const T1: &str = "2026-11-02T10:00:00.000000Z";
 const T2: &str = "2026-11-03T10:00:00.000000Z";
 const T3: &str = "2026-11-04T10:00:00.000000Z";
-const N: u32 = 20;
+/// Positions. The smallest N where the 0.7.0 behaviour shows in `run`'s seconds (more than twice one run) was 20 on the
+/// build machine; at 30 it is 5 times and at 50 over 10 times. 50 positions with 25 legs each: 1,250 leg rows.
+const N: u32 = 50;
 
 const SIG: &str = r#"{"args": {"pos": {"type": "integer", "valid": false}}, "order": ["pos"], "returns": {"type": "number", "unit": "1"}}"#;
 
-/// One row a position: the position's amount plus the sum of the curve plus the sum of the leg.
+/// One row a position, reading the three slices as the measured job did (positions, a curve of about 20 points, 25
+/// legs a position): the position plus the sum of the curve plus the number of legs.
 const SCRIPT: &str = r#"import datumesh
 from decimal import Decimal
 
 
-def total(name):
-    df = datumesh.slice(name, d="*")
-    return sum(df.iloc[:, -1], Decimal(0))
-
-
 def f():
-    pos = datumesh.slice("local/pos", id="*")
-    extra = total("local/curve") + total("local/leg")
-    return [
-        {"pos": int(str(k)), "value": Decimal(v) + extra}
-        for k, v in zip(pos.iloc[:, 0], pos.iloc[:, -1])
-    ]
+    pos = datumesh.slice("local/pos", pos="*")
+    curve = datumesh.slice("local/curve", t="*")
+    legs = datumesh.slice("local/leg", pos="*", leg="*")
+    extra = sum(curve.iloc[:, -1], Decimal(0)) + Decimal(len(legs))
+    return [{"pos": int(p), "value": Decimal(int(p)) + extra} for p in pos.iloc[:, 0]]
 "#;
+
+/// Legs a position and points of the curve.
+const LEGS: u32 = 25;
+const POINTS: u32 = 20;
 
 fn component() -> Option<PathBuf> {
     match std::env::var("DATUMESH_TEST_PY_COMPONENT") {
@@ -121,7 +123,22 @@ impl World {
         write_fixed_key(&home.join("machine.key"));
         let w = World { _dir: dir, dir: path, home, clock: TickClock::new(T0) };
         w.link_component();
+        w.warm_up();
         w
+    }
+
+    /// A job that reads nothing, run once: the first Python run of the machine compiles the sandbox (about a minute)
+    /// and the compiled form is kept for every home, so the timings below are of the scripts and not of the compile.
+    /// One test at a time does it.
+    fn warm_up(&self) {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+        let script = self.file(
+            "warm.py",
+            "from decimal import Decimal\n\n\ndef f():\n    return [{\"pos\": 1, \"value\": Decimal(1)}]\n",
+        );
+        self.ok(&["define", "local/warm", "--python", &script, "--signature", SIG]);
+        self.ok(&["run", "local/warm"]);
     }
 
     fn cache_file(&self) -> PathBuf {
@@ -158,48 +175,50 @@ impl World {
         p.to_string_lossy().into_owned()
     }
 
-    /// Imports `rows` ((id, value) pairs) as the table `function`, keyed by `id` (integer), values numbers.
-    fn table(&self, function: &str, rows: &[(u32, u32)]) {
-        let dated = function != "local/pos";
-        let mut csv = String::from(if dated { "d,v\n" } else { "id,v\n" });
-        for (id, v) in rows {
-            if dated {
-                csv.push_str(&format!("2026-01-{id:02},{v}\n"));
-            } else {
-                csv.push_str(&format!("{id},{v}\n"));
+    /// Imports `csv` as the table `function`, with the `--key` flags `keys` (`name=column:type`) and the value column.
+    fn table(&self, function: &str, csv: &str, keys: &[&str], value: &str) {
+        let path = self.file(&format!("{}.csv", function.replace('/', "_")), csv);
+        let mut args = vec!["import-table", path.as_str(), "--function", function];
+        for k in keys {
+            args.extend(["--key", k]);
+        }
+        args.extend(["--value", value, "--unit", "1", "--licence", "CC0-1.0", "--summary", "Synthetic.", "--own"]);
+        args.push("--publish");
+        self.ok(&args);
+    }
+
+    fn curve(&self, changed: Option<(u32, u32)>) {
+        let mut csv = String::from("t,rate\n");
+        for t in 1..=POINTS {
+            match changed {
+                Some((at, _)) if at != t => continue,
+                Some((_, v)) => csv.push_str(&format!("{t},{v}\n")),
+                None => csv.push_str(&format!("{t},{t}\n")),
             }
         }
-        let path = self.file(&format!("{}.csv", function.replace('/', "_")), &csv);
-        self.ok(&[
-            "import-table",
-            &path,
-            "--function",
-            function,
-            "--key",
-            if dated { "d=d:date" } else { "id=id:integer" },
-            "--value",
-            "v:number",
-            "--unit",
-            "1",
-            "--licence",
-            "CC0-1.0",
-            "--summary",
-            "A test table.",
-            "--own",
-            "--publish",
-        ]);
+        self.table("local/curve", &csv, &["t=t:integer"], "rate:number");
     }
 
-    /// The three slices: `n` positions (amount 10 a position), a curve (1, 2, 3) and a leg (100, 200).
+    /// The three slices: `n` positions, a curve of 20 points (value = t) and 25 legs a position.
     fn slices(&self, n: u32) {
-        let pos: Vec<(u32, u32)> = (1..=n).map(|i| (i, i * 10)).collect();
-        self.table("local/pos", &pos);
-        self.table("local/curve", &[(1, 1), (2, 2), (3, 3)]);
-        self.table("local/leg", &[(1, 100), (2, 200)]);
+        let mut pos = String::from("pos,qty\n");
+        let mut leg = String::from("pos,leg,notional\n");
+        for p in 1..=n {
+            pos.push_str(&format!("{p},{}\n", p * 7 % 90 + 10));
+            for l in 1..=LEGS {
+                leg.push_str(&format!("{p},{l},{}\n", (p * 31 + l * 17) % 1000 + 1));
+            }
+        }
+        self.table("local/pos", &pos, &["pos=pos:integer"], "qty:number");
+        self.curve(None);
+        self.table("local/leg", &leg, &["pos=pos:integer", "leg=leg:integer"], "notional:number");
     }
 
-    fn define(&self) {
-        let path = self.file("value.py", SCRIPT);
+    /// Defines `local/value` with the script; `one_row` makes it return the first position only (the same reads).
+    fn define(&self, one_row: bool) {
+        let script = if one_row { SCRIPT.replace("pos.iloc[:, 0]]", "pos.iloc[:1, 0]]") } else { SCRIPT.to_string() };
+        assert_ne!(script == SCRIPT, one_row, "the one-row script differs");
+        let path = self.file("value.py", &script);
         self.ok(&[
             "define",
             "local/value",
@@ -242,16 +261,22 @@ impl World {
     }
 }
 
-/// The value of position `i` in the table `slices(n)` made: 10 a position plus 6 plus 300.
-fn want(i: u32) -> String {
-    (i * 10 + 306).to_string()
+/// The value of position `i` of `n`: the position, plus the curve's sum (1 + .. + 20), plus the 25 legs of each of the
+/// `n` positions (the script counts the legs of the whole slice).
+fn want(i: u32, n: u32) -> u32 {
+    i + POINTS * (POINTS + 1) / 2 + LEGS * n
 }
 
 /// The 0.7.1 world: `n` positions, the script defined, the clock at `T1`.
 fn world(name: &str, n: u32) -> World {
+    world_of(name, n, false)
+}
+
+/// The same data and the same reads; with `one_row` the script returns the first position's row only.
+fn world_of(name: &str, n: u32, one_row: bool) -> World {
     let w = World::new(name);
     w.slices(n);
-    w.define();
+    w.define(one_row);
     w.clock.set(T1);
     w
 }
@@ -259,19 +284,21 @@ fn world(name: &str, n: u32) -> World {
 #[test]
 fn p3_one_script_run_for_a_table() {
     let _c = need_component!();
-    let one = world("py-t-one", 1);
-    let (rows1, fuel1, _) = one.run_value();
+    // One run of the script over these slices: the same reads, one row returned.
+    let one = world_of("py-t-one", N, true);
+    let (rows1, fuel1, secs1) = one.run_value();
     assert_eq!(rows1, 1);
     let many = world("py-t-many", N);
-    let (rows, fuel, _) = many.run_value();
+    let (rows, fuel, secs) = many.run_value();
     assert_eq!(rows, u64::from(N));
-    // The fuel of `run` is the instructions the script's evaluations used: one run of the script, whatever the rows
-    // (a run costs the same reading three slices of this size; the rows add a little to the work of one run). A run a
-    // row would cost about N times the one-row run.
+    // The counter is the seconds of `run`: the script is the cost (a run reads 1,250 legs through pandas, over a second),
+    // so a table that took more than about two runs' time ran the script more than once. The fuel the line reports is
+    // the last evaluation's only (it grows with the data, not with the runs: 89M and 95M at 50 rows on 0.7.0), so it
+    // is printed in the message but not asserted.
     assert!(
-        fuel < 2 * fuel1,
-        "{N} rows used {fuel} fuel, one row {fuel1}: the script ran once a row ({:.1} times the one-row run)",
-        fuel as f64 / fuel1 as f64
+        secs < 2.0 * secs1 + 1.0,
+        "{N} rows took {secs:.1} s, one run {secs1:.1} s: the script ran again and again (about {:.0} runs); fuel {fuel} against {fuel1}",
+        secs / secs1
     );
     // And the run is good for later: a day on, asked again, the table is current and nothing is evaluated (a `run`
     // line says "written" only when the script was evaluated; with one run it covered every row's instant).
@@ -292,7 +319,7 @@ fn p3_rows_answered_from_the_table() {
     w.unlink_component();
     for i in 1..=N {
         let (outcome, value) = w.value_of(i);
-        assert_eq!((outcome.as_str(), value), ("ok", want(i)), "row {i}");
+        assert_eq!((outcome.as_str(), value), ("ok", want(i, N).to_string()), "row {i}");
     }
     // A second `run` has nothing to do.
     let out = w.ok(&["run", "local/value"]);
@@ -302,34 +329,30 @@ fn p3_rows_answered_from_the_table() {
 #[test]
 fn p3_after_one_input_changes_one_rerun() {
     let _c = need_component!();
-    // The cost of one run of this script and these slices: a one-row table's `run`.
-    let one = world("py-t-change-base", 1);
+    // The cost of one run of this script and these slices: the one-row script's `run`.
+    let one = world_of("py-t-change-base", N, true);
     let (_, _, secs1) = one.run_value();
     let w = world("py-t-change", N);
     w.run_value();
-    // One cell of one slice changes (position 7: 70 becomes 1000).
+    // One cell of one slice changes: the curve's point t=7 goes from 7 to 700 (+693 to every row).
     w.clock.set(T2);
-    let pos: Vec<(u32, u32)> = (1..=N).map(|i| (i, if i == 7 { 1000 } else { i * 10 })).collect();
-    w.table("local/pos", &pos);
+    w.curve(Some((7, 700)));
     let began = std::time::Instant::now();
     let out = w.ok(&["calc", &format!("sum(local/value(pos: [1..{N}]))")]);
     let took = began.elapsed().as_secs_f64();
     let env = json::parse(out.trim_end().as_bytes()).unwrap();
-    let base: u32 = (1..=N).map(want_n).sum();
-    assert_eq!(s(&env, "value"), (base + 930).to_string(), "{out}");
-    // One re-run is about the one-row run's time (slack: the calc also reads and sums, the clock is the machine's);
-    // a run a row is about N times it.
-    assert!(took < 4.0 * secs1 + 10.0, "calc took {took:.1} s, one run about {secs1:.1} s: the script ran once a row");
+    let base: u32 = (1..=N).map(|i| want(i, N) + 693).sum();
+    assert_eq!(s(&env, "value"), base.to_string(), "{out}");
+    // One re-run is about one run's time (slack: the calc also reads and sums 50 rows).
+    assert!(
+        took < 2.0 * secs1 + 2.0,
+        "calc took {took:.1} s, one run about {secs1:.1} s: the script ran again and again"
+    );
     // The new rows are in the table, a day later: with the component gone every row answers, with the changed one.
     w.clock.set(T3);
     w.unlink_component();
     for i in 1..=N {
         let (outcome, value) = w.value_of(i);
-        let wanted = if i == 7 { 1306 } else { want_n(i) };
-        assert_eq!((outcome.as_str(), value), ("ok", wanted.to_string()), "row {i}");
+        assert_eq!((outcome.as_str(), value), ("ok", (want(i, N) + 693).to_string()), "row {i}");
     }
-}
-
-fn want_n(i: u32) -> u32 {
-    i * 10 + 306
 }
