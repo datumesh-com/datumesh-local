@@ -303,6 +303,31 @@ references (about 7,000). Past the bound the evaluation answers `E_SLICE_FETCH_L
 its size so far and the bound, and nothing is computed or stored; `prefetch` the slice to hold it first.
 A second evaluation over a whole slice held this way fetches nothing.
 
+## What-if: what an override reaches
+
+`whatif` (the MCP tool, `datumesh whatif`, `POST /whatif`) answers a scenario, never a fact: nothing is stored or signed.
+An override that is well formed is accepted. The answer does not say whether the request read it: if nothing the request
+reads matches the override, the scenario value is the real figure, with no warning. When a change is expected, compare
+with a plain `get`.
+
+- **A value override of one cell** (`{"cell": "local/rate(day: 2026-11-02)", "value": "0.07"}`, or `--set` on the CLI)
+  reaches every read of that cell, stored or computed: a read of the cell alone, or of any slice that has it as a member,
+  ranged or not. Overriding a computed cell works, and what is computed from it follows.
+- **A slice override** (`{"slice": ..., "add": [...], "remove": [...]}`; MCP and `POST /whatif` only) reaches only a read
+  of exactly that slice: the same function and the same key pattern (`date: *` is not `date: [2000-01-01..2026-11-01]`).
+  A read of a range of it, or of any other pattern, is not reached and answers the real figure; the what-if is still
+  accepted. A member added outside a ranged read is not seen by it either. For a ranged read, override the cells it
+  holds, one by one, with value overrides.
+- **A ranged slice cannot be named in an override**: a slice is written with its open arguments as `*`. A range there
+  is refused (`E_PARSE_URI`).
+- **A value is a bare canonical number** (a string or `true`/`false` for those types): `"value": "0.07"` or
+  `"value": 0.07`. A typed form such as `{"type": "number", "value": "0.07"}` is refused with `E_CANON_TYPE`, as is a
+  value of the wrong type or not canonical (`1.50`).
+- **The `add` and `remove` lists must be sorted by cell id** (the SHA-256, lowercase hex, of the cell's canonical JSON
+  `{args, fn, fn_hash, ns}`), each cell once; an unsorted list is refused with `E_ENVELOPE`. In 0.7.1 no command and no
+  answer field prints a cell's id (not `get`, nor the scenario's answer); a client computes it from the cell, which a
+  receipt carries. One added and one removed cell need no order.
+
 ## The localhost endpoint
 
 `datumesh serve` binds 127.0.0.1 only (any other address is refused) and serves the mesh's
