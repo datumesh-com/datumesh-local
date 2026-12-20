@@ -1342,31 +1342,15 @@ impl Resolver {
                 s.index.answered(r.hash(), &r.cell().id(), &s.now())?;
             }
         }
-        // A Python function (stage P1): the fault's or the failure's detail, and every other row of the table the
-        // evaluation just computed (column mode: one evaluation stores them all).
+        // A Python function (stage P1): the fault's or the failure's detail. (Every other row of the table the evaluation
+        // computed was answered and stored by the same engine request: `datumesh_engine::also_computed`, 0.7.1.)
         if let Some(d) = ctx.py_detail {
             reply.detail = Some(d);
-        }
-        if !ctx.py_rows.is_empty() {
-            self.store_python_rows(mesh, target, &ctx.py_rows);
         }
         Ok(reply)
     }
 
     /// Forwards a request the gate refused to the configured mesh; its answer is kept.
-    /// Column mode: the evaluation of a Python function computed every row of its table; each other row is answered now,
-    /// at the same asof, from that table (the runtime replays its reads), so the whole table is stored by the one
-    /// evaluation. A row that cannot be stored is not an error here: the row asked for is already answered.
-    fn store_python_rows(&self, mesh: &Mesh, target: &datumesh_http::call::Target, rows: &[datumesh_core::Args]) {
-        let (ns, fn_name) = (&target.cell.ns, &target.cell.fn_name);
-        for args in rows.iter().filter(|a| **a != target.cell.args) {
-            let rest = call_form_of(ns, fn_name, args, None, target.asof());
-            let _ = fetch::with_eval_at(target.asof().map(str::to_string), || {
-                self.shared.evaluating(|| mesh.cell(&rest, None))
-            });
-        }
-    }
-
     fn forward(&self, target: &datumesh_http::call::Target, why: String) -> Result<Reply, Error> {
         let s = &self.shared;
         let Some(mesh) = s.config.forward_mesh.clone() else {

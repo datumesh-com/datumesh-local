@@ -2,11 +2,12 @@
 //!
 //! The engine asks for one cell at a time; a Python function computes its whole table at once. So `evaluate` keeps the
 //! table an evaluation of the body made (in memory, per function hash) and answers each cell from it: the first cell asked
-//! runs the body, and `get` then asks for every other row at the same asof (see `Resolver::store_python_rows`), so one
-//! evaluation computes and stores all of them. Each cell's `inputs` are the reads the body made: for every other row
-//! they are made again through the engine's `Inputs` (the table's recorded reads are replayed, and the table is used only
-//! when each read still gives what it gave), so every row's receipt lists the lineage and a changed input makes the whole
-//! table stale.
+//! runs the body and tells the engine the table's other rows (`datumesh_engine::also_computed`), which the engine then answers in
+//! the same request, at the same asof, each from the table: one run of the body stores every row (0.7.1; before, each
+//! other row was a request of its own, which read every slice again). Each cell's `inputs` are the reads the body made:
+//! for every other row they are made again through the engine's `Inputs` (the table's recorded reads are replayed, and
+//! the table is used only when each read still gives what it gave; in the one request they are read once), so every
+//! row's receipt lists the lineage and a changed input makes the whole table stale.
 //!
 //! A fault (a property of the function and its inputs) is kept the same way, in a file beside the store, so it is
 //! answered again, with the same reads replayed, with no component and no run. A failure (trap, fuel) is kept nowhere.
@@ -271,8 +272,8 @@ impl Runtime for PythonRuntime {
         let entry = Arc::new(self.compute(&plan, &mut gate, descriptor)?);
         self.keep(&cell.fn_hash, &entry);
         if let Outcome::Table { rows, .. } = &entry.outcome {
-            let all: Vec<Args> = rows.iter().map(|(a, _)| a.clone()).collect();
-            note(|c| c.py_rows = all);
+            // Every other row of the table: the engine answers them in this request, from this entry.
+            datumesh_engine::also_computed(rows.iter().map(|(a, _)| a.clone()).filter(|a| *a != cell.args).collect());
         }
         answer(&entry, cell)
     }
@@ -500,7 +501,7 @@ impl Gate<'_> {
             self.asof = Some(a.clone());
         }
         for r in &entry.reads {
-            match self.exec(&r.kind, &r.name, &r.args) {
+            match self.exec_for(&r.kind, &r.name, &r.args, false) {
                 Ok((_, digest)) if digest == r.digest => {}
                 _ => {
                     if let Some(e) = self.pending.take() {
@@ -534,6 +535,11 @@ impl Gate<'_> {
 
     /// One gate call, and the digest of what it gave (what a replay compares).
     fn exec(&mut self, kind: &str, name: &str, args_json: &str) -> Result<(Out, String), Fail> {
+        self.exec_for(kind, name, args_json, true)
+    }
+
+    /// [`Gate::exec`]; with `text` false (a replay, which compares the digest only) a slice's table is not written out.
+    fn exec_for(&mut self, kind: &str, name: &str, args_json: &str, text: bool) -> Result<(Out, String), Fail> {
         if kind == "asof" {
             let a = self.inputs.asof();
             return Ok((Out::Text(a.clone()), a));
@@ -577,6 +583,14 @@ impl Gate<'_> {
                 pattern.insert(k.clone(), p);
             }
             let members = self.inputs.read_slice(&full, &pattern).map_err(|e| self.engine_error(&what, e))?;
+            if !text {
+                let mut digest = String::new();
+                for m in &members {
+                    digest.push_str(&m.input.receipt_hash);
+                    digest.push('\n');
+                }
+                return Ok((Out::Text(String::new()), sha256_hex(digest.as_bytes())));
+            }
             let cols: Vec<Value> = order.iter().cloned().chain(["value".to_string()]).map(Value::String).collect();
             let mut digest = String::new();
             let mut rows = Vec::new();

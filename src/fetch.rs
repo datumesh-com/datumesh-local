@@ -4,7 +4,7 @@
 //! and every input receipt shown to the licence gate before its value is used.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -309,8 +309,9 @@ pub(crate) struct Ctx {
     /// What a Python function's evaluation says about its answer: the fault's or the failure's detail (the engine's
     /// answer carries only the code).
     pub(crate) py_detail: Option<String>,
-    /// The cells of a Python function's table that an evaluation just computed: `get` stores every one of them.
-    pub(crate) py_rows: Vec<Args>,
+    /// The inputs the gate let this evaluation compute over, as `<function> <receipt hash>`: asked once each (a
+    /// function's table answers every row from the same slices, and a row's reads are the table's).
+    pub(crate) gated: HashSet<String>,
 }
 
 /// A listed name's refusal (spec-0.7.1 S3): the mesh that lists it (as its describe names it) and the detail a client
@@ -772,9 +773,17 @@ impl Shared {
         if receipt_hash.starts_with("slice:") {
             return Ok(());
         }
+        let key = format!("{function} {receipt_hash}");
+        if noted(|c| c.gated.contains(&key)) == Some(true) {
+            return Ok(());
+        }
         let Some(bytes) = self.store.receipt(receipt_hash) else { return Ok(()) };
         let Ok(r) = Receipt::from_json(&bytes) else { return Ok(()) };
-        self.gate_receipt(function, &r)
+        self.gate_receipt(function, &r)?;
+        note(|c| {
+            c.gated.insert(key);
+        });
+        Ok(())
     }
 
     /// Keeps the members an evaluation fetched (datumesh-local 0.5.2, item 12), as a prefetch

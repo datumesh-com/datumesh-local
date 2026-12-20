@@ -45,6 +45,26 @@ Tests first: `tests/accounting_071.rs`.
   every input of the answer, however many past computed figures it reads (a box reading several sums). Nothing more
   is stored. Also tested in `tests/calc_asof_071.rs` (two past computed inputs).
 
+### A Python function runs once for a table (item 3)
+
+Tests first: `tests/python_table_071.rs`. On 0.7.0 `run` over 200 positions (a script reading three slices) took 177 s
+and about 1.7 GB, and memory grew about 16 MB a row at 3,000 positions until it was killed; a `calc` over the rows
+after one input changed took 104 s.
+
+- **The cause.** The script itself ran once: each other row was then asked as a request of its own, and every such
+  request read the function's slices again, each member checked by the licence gate (its receipt read from the store
+  and parsed) and the slices' member sets written again. The cost of a row grew with the size of the slices, so a
+  table cost rows times members, and each row's answer in the engine's memory held its own copy of the slices it read
+  (the 16 MB a row at 3,000 positions, 75,000 legs).
+- **One request answers the table.** The evaluation that runs the script tells the engine the table's other rows
+  (`datumesh_engine::also_computed`, engine 0.8.1); the engine answers and stores each in the same request, at the
+  same asof, from the table the runtime holds: the slices are read once, and every row's receipt cites the reads made,
+  as before. Within one evaluation the licence gate decides each input receipt once. A later read with no input change
+  answers from the stored rows; after an input changes, the next read runs the script once for the table. 50 rows: from
+  13.6 s to about one run's time.
+- **Memory.** The rows share the request's slice reads, so nothing grows a row. The sandbox's instance and the guest's
+  thread are dropped at the end of each run (as in 0.7.0: they were not what grew).
+
 ## 0.7.0 (2026-12-19)
 
 Route 2 (a folder of plain files as a host: computed outputs, kept pages, rebinding) and Python functions, stage P1 (DRAFT-spec-python-p1.md section 17; CONTRACT-python-functions.md 1-3; ADDENDUM-python-files-and-route2.md 1). Tests first: `tests/files_070_*.rs`, `tests/python_p1.rs`, `tests/python_p1_nofeature.rs`. Needs datumesh-core 0.4.1 (`code.sandbox_checksum` and the `E_PY_` faults). The home index (an index of kept member pages) is not in this release.
