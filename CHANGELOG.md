@@ -27,6 +27,23 @@ stored result as fresh (the lineage check looked only for input versions recorde
   stored when that input was replaced meanwhile; a stored result whose direct inputs were replaced before it was
   computed is found stale on read and computed again, which mends a home where 0.7.0 stored one.
 
+### Accounting (items 2 and 4)
+
+Tests first: `tests/accounting_071.rs`.
+
+- **Text tables (item 2).** `import-table --value status:string` wrote the return in the number form and failed with
+  `E_CANON_UNIT`; a return that is not a number is now the bare type name (`"returns": "string"`). A `--value` with no
+  `:<type>` and no `--unit` whose values are not all numbers is taken as text and said on stderr; a numeric column with
+  no type and no unit is still refused. The type is read from every row (up to the row limit, or `--limit`) before the
+  import, chunked or not. The help shows `--licence`, `--summary` and the choice `--own | --relayed-from` as required,
+  and says a `--map` file may supply the licence and the summary; the import-table section of
+  `docs/publish-to-folder.md` has a text-table example.
+- **`calc --asof` over a formula that reads a formula (item 4).** It failed with `store: the input receipt <hash> is not
+  held` (a read as of a past instant stores no receipt). The lineage now asks again, as of that instant, the reads of
+  the formula whose arguments are literals; a computed receipt carries its issue time, so the match is by the single
+  missing input and the single answer that matches none, else the error stays. A slice's manifest is rebuilt as of the
+  instant. `store_past_reads` is unchanged.
+
 ## 0.7.0 (2026-12-19)
 
 Route 2 (a folder of plain files as a host: computed outputs, kept pages, rebinding) and Python functions, stage P1 (DRAFT-spec-python-p1.md section 17; CONTRACT-python-functions.md 1-3; ADDENDUM-python-files-and-route2.md 1). Tests first: `tests/files_070_*.rs`, `tests/python_p1.rs`, `tests/python_p1_nofeature.rs`. Needs datumesh-core 0.4.1 (`code.sandbox_checksum` and the `E_PY_` faults). The home index (an index of kept member pages) is not in this release.

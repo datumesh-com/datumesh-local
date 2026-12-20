@@ -121,7 +121,12 @@ fn st(e: impl std::fmt::Display) -> Error {
 /// The manifest of the slice `entry` as the engine rebuilds it as of `asof` (the bytes a stored
 /// manifest would hold; nothing is stored). The engine is built once per export. A rebuild that
 /// fails, or finds nothing, is an error naming the entry: the bundle would not carry the slice.
-fn rebuild_manifest(s: &Shared, engine: &mut Option<Engine>, entry: &str, asof: &str) -> Result<Vec<u8>, Error> {
+pub(crate) fn rebuild_manifest(
+    s: &Shared,
+    engine: &mut Option<Engine>,
+    entry: &str,
+    asof: &str,
+) -> Result<Vec<u8>, Error> {
     let unavailable = |why: String| Error::Store(format!("the manifest of {entry} cannot be rebuilt: {why}"));
     if engine.is_none() {
         let built = Engine::builder(s.store.clone(), s.config.host.clone())

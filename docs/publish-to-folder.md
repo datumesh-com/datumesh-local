@@ -83,6 +83,17 @@ your own data, a table of the area of woodland planted each year, with a year as
 datumesh import-table sqlite:woodland.db --query "SELECT district, year, planted_ha FROM planting" --own --function data.example.org/woodland/planted_area --key district=district:string --key year=year:year --value planted_ha --unit ha --licence CC-BY-4.0 --summary "Woodland planted each year, in hectares, by example.org." --to-folder data-site
 ```
 
+A text table imports the same way (the return is the type name `string`, not a number): one line,
+
+```
+datumesh import-table status.csv --own --function example.org/tickets/status --key id=id:integer --value status:string --licence CC-BY-4.0 --summary "Ticket status." --publish
+```
+
+`--licence`, `--summary` and the choice `--own | --relayed-from <name> <url>` are required (a `--map` mapping file may
+supply the licence and the summary). A `--value` with no `:<type>` and no `--unit` whose values are not all numbers is
+taken as text, and the command says so on stderr; a numeric column with no unit is still refused. That reading takes
+every row (up to the row limit, or `--limit`) before the import starts, chunked or not.
+
 A `--key` with no type (`--key year=year`) is inferred from the column's values (a month, a date, a year, an integer,
 else a string), and the command says on stderr which type it took; write the type to set it. The folder's receipts are
 checked after writing (the `checked ...` line of stderr, step 5). `datumesh import-table --help` lists every flag.

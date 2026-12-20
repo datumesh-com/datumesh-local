@@ -39,14 +39,18 @@ const BYTES_A_ROW: u64 = 8 * 1024;
 /// The usage text of `import-table --help` (stdout, exit 0): every flag of T1, T2b and T2c.
 pub(crate) const IMPORT_USAGE: &str =
     "usage: datumesh import-table <source> [--query <SELECT>] [--password-file <file>]
+                      --licence <id> --summary <text>
                       (--own | --relayed-from <name> <url> --retrieved <instant|date|now>)
                       [--map <mapping.json>] [--function <name>] [--key <arg>=<column>[:<type>]]...
-                      [--value <column>[:<type>]] [--unit <unit>] [--licence <id>] [--summary <text>]
+                      [--value <column>[:<type>]] [--unit <unit>]
                       [--attribution <text>] [--description <text>] [--label <text>]
                       [--asof <column|instant>] [--bound <instant>]
                       [--out <file.jsonl> | --publish | --to-folder <dir> [--signing-key <file>]]
                       [--where <filter>] [--limit <n>] [--skip-bad] [--allow-chunks] [--dry-run]
   <source>: a .csv, .tsv or .jsonl file; sqlite:<path> or postgres://... with --query (a read-only SELECT).
+  --licence and --summary are required, from the flags or from a --map mapping file (its \"licence\" and \"summary\").
+  --value <column>:string imports a text column (the return is the type name); with no :<type> and no --unit, a
+  column whose values are not all numbers is taken as text and said on stderr (a numeric column still needs --unit).
   --key <arg>=<column>: with no :<type> the type is inferred (month, date, year, integer, else string) and said on stderr.
   --own: the data is the publisher's own. --relayed-from <name> <url>: it was taken from another body (its DNS name
   and the https:// address); exactly one of --own and --relayed-from is required. The name is the DNS name of the body
@@ -610,11 +614,17 @@ impl Plan {
                 .collect(),
         );
         let order = Value::Array(self.args.iter().map(|a| s(a.name.clone())).collect());
-        let mut returns = vec![("type", s(self.returns_ty.clone()))];
-        if let Some(u) = &self.unit {
-            returns.push(("unit", s(u.clone())));
-        }
-        obj(vec![("args", args), ("order", order), ("returns", obj(returns))])
+        // A number return is an object (type, unit); any other return is the bare type name.
+        let returns = if self.returns_ty == "number" {
+            let mut r = vec![("type", s(self.returns_ty.clone()))];
+            if let Some(u) = &self.unit {
+                r.push(("unit", s(u.clone())));
+            }
+            obj(r)
+        } else {
+            s(self.returns_ty.clone())
+        };
+        obj(vec![("args", args), ("order", order), ("returns", returns)])
     }
 
     fn typed(ty: &str, v: &str) -> Value {
@@ -831,6 +841,31 @@ fn infer_key_types(
         .map_err(io_refused)?;
     }
     Ok(())
+}
+
+/// Whether a value column with no type and no unit holds text: some value (empty ones left out) is not a number. Reads
+/// the rows once more, as the key inference does (all rows up to the row cap, or the first `--limit`).
+fn column_is_text(driver: &Driver, a: &Args, idx: usize) -> Res<bool> {
+    let limit = if a.dry_run { Some(a.limit.map_or(DRY_ROWS, |l| l.min(DRY_ROWS))) } else { a.limit };
+    let cap = if a.limit.is_none() { DEFAULT_MAX_ROWS } else { u64::MAX };
+    let mut seen = 0u64;
+    let mut text = false;
+    let read = driver.for_each(a.where_.as_deref(), limit, &mut |_, raw| {
+        seen += 1;
+        if seen > cap {
+            return Ok(false);
+        }
+        let v = raw_text(raw.get(idx).unwrap_or(&Raw::Null));
+        if !v.trim().is_empty() && parse_dec(&v).is_none() {
+            text = true;
+            return Ok(false);
+        }
+        Ok(true)
+    });
+    if let Err(u) = read {
+        return refused(unavailable_text(u.detail, &u.message));
+    }
+    Ok(text)
 }
 
 /// The source's driver, from its name and the flags (T1). The password is read from `--password-file` (0600) or
@@ -1432,7 +1467,8 @@ pub(crate) fn run(
         },
         None => (None, None),
     };
-    let returns_ty =
+    let typed_value = value_flag_ty.is_some() || mapping_string(ret.and_then(|r| r.get("type"))).is_some();
+    let mut returns_ty =
         value_flag_ty.or_else(|| mapping_string(ret.and_then(|r| r.get("type")))).unwrap_or_else(|| "number".into());
     if !matches!(returns_ty.as_str(), "number" | "string") {
         return refused(format!("value type {returns_ty} is not in this version (number or string)"));
@@ -1449,6 +1485,14 @@ pub(crate) fn run(
         None => return usage("no value column: give --value <column> or --map <file>"),
     };
     let Some(value_idx) = col_of(&value_name) else { return Err(missing_col(&value_name)) };
+    if !typed_value && unit.is_none() && column_is_text(&driver, a, value_idx)? {
+        returns_ty = "string".into();
+        writeln!(
+            err,
+            "import-table: --value {value_name} has no type and no --unit, and its values are not numbers: taken as text (string); write --value {value_name}:string to set it"
+        )
+        .map_err(io_refused)?;
+    }
     let scale = match mv.and_then(|v| v.get("scale")) {
         None => parse_dec("1").expect("one"),
         Some(Value::String(t)) => match parse_dec(t) {
