@@ -231,7 +231,7 @@ impl Resolver {
             .store
             .descriptor(&fn_hash)
             .ok_or_else(|| Error::Store(format!("descriptor {fn_hash} is not stored")))?;
-        let d = datumesh_core::FunctionDescriptor::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?;
+        let d = crate::fetch::parse_signature_of(&bytes).map_err(|e| Error::Store(e.to_string()))?;
         Ok((call.cell, fn_hash, d.signature.returns.ty))
     }
 

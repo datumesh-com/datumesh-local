@@ -2039,7 +2039,15 @@ impl Resolver {
         let withdrawal = parsed.as_ref().is_some_and(|v| v.get("withdrawn").is_some());
         let no_inputs =
             parsed.as_ref().and_then(|v| v.get("inputs")).is_none_or(|i| matches!(i, Value::Array(a) if a.is_empty()));
-        let v = self.mesh().verify(receipt, withdrawal || no_inputs, None);
+        // 0.7.1 item 8: a computed receipt of a Python function this build cannot run (no `python` feature) cannot be
+        // recomputed (step 7 parses its descriptor): it is checked by its signature, at `signed`, and never said to be
+        // recomputed.
+        let unrunnable = parsed
+            .as_ref()
+            .and_then(|v| v.get("cell")?.get("fn_hash")?.as_str().map(str::to_string))
+            .and_then(|h| self.shared.store.descriptor(&h))
+            .is_some_and(|d| crate::files_read::unparsed_python_hash(&d).is_some());
+        let v = self.mesh().verify(receipt, withdrawal || no_inputs || unrunnable, None);
         json::parse(&v.body).unwrap_or(Value::Null)
     }
 

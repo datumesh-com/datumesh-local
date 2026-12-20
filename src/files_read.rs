@@ -62,6 +62,24 @@ fn instant_seconds(at: &str) -> Option<i64> {
 /// blocking client; there is no async runtime.
 pub(crate) const MAX_CONNECTIONS_A_HOST: usize = 8;
 
+/// The function hash (SHA-256 of the JCS form) of descriptor bytes that are JSON with `code.lang` `"python"`, when this
+/// build cannot parse such a descriptor (no `python` feature); `None` otherwise (the usual parse applies). No schema
+/// check is made: the caller only compares the hash with the one it asked for.
+#[cfg(not(feature = "python"))]
+pub(crate) fn unparsed_python_hash(bytes: &[u8]) -> Option<String> {
+    let v = json::parse(bytes).ok()?;
+    if v.get("code")?.get("lang")?.as_str() != Some("python") {
+        return None;
+    }
+    Some(datumesh_core::sha256_hex(&v.to_jcs()))
+}
+
+/// With the `python` feature the core parses Python descriptors: the usual path applies.
+#[cfg(feature = "python")]
+pub(crate) fn unparsed_python_hash(_bytes: &[u8]) -> Option<String> {
+    None
+}
+
 /// A failure of a files host: the code the reader reports, and why.
 #[derive(Debug, Clone)]
 pub(crate) struct FilesErr {
@@ -493,6 +511,18 @@ impl Shared {
         }
         let url = files.url("descriptor", &[("hash", fn_hash)]).map_err(client_err)?;
         let bytes = self.listed_file(&url).map_err(client_err)?;
+        // A Python function's descriptor in a build without the `python` feature: core refuses to parse it, so its hash
+        // is checked on the JCS form of the JSON, and the store keeps it by that hash (item 8 of 0.7.1).
+        if let Some(got) = unparsed_python_hash(&bytes) {
+            if got != fn_hash {
+                return Err(client_err(FilesErr {
+                    code: "E_FILES_DOC",
+                    detail: format!("{url}: a descriptor of {got}"),
+                }));
+            }
+            self.store.put_descriptor_hashed(&bytes, fn_hash).map_err(store_err)?;
+            return Ok(());
+        }
         let got = datumesh_core::function_hash(&bytes).map_err(|e| ClientError {
             code: ErrorCode::InputUnavailable,
             detail: format!("E_FILES_DOC: {url}: {e}"),

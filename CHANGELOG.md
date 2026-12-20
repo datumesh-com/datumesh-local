@@ -2,7 +2,7 @@
 
 ## 0.7.1 (Unreleased)
 
-Needs datumesh-engine 0.8.1.
+Needs datumesh-engine 0.8.1, datumesh-http 0.7.1 and datumesh-store 0.8.2.
 
 ### The stale read (item 1)
 
@@ -64,6 +64,23 @@ after one input changed took 104 s.
   13.6 s to about one run's time.
 - **Memory.** The rows share the request's slice reads, so nothing grows a row. The sandbox's instance and the guest's
   thread are dropped at the end of each run (as in 0.7.0: they were not what grew).
+
+### A default build reads a Python function's published cell (item 8)
+
+Tests first: `tests/python_cell_read_071.rs` (a files host) and `tests/python_cell_read_071_mesh.rs` (a mesh). A build
+without the cargo feature `python` could not read any cell of a Python function: core refuses `lang: python` in every
+parse of a descriptor, so the name was never bound and `get` failed with `this build does not take Python functions`.
+
+- **The descriptor is kept by its hash.** From a files host or a mesh, a Python function's descriptor is checked by the
+  SHA-256 of its JCS form and stored without the schema parse (`Store::put_descriptor_hashed`, store 0.8.2); from a mesh
+  the client checks the hash (datumesh-http 0.7.1). A descriptor under another hash is `E_FILES_DOC` (files host) or
+  `E_FN_HASH_MISMATCH` (mesh) and names the hash it has; nothing is bound.
+- **Its cells are read as a stored function's.** The published cells answer `ok` with the publisher's receipt, and a
+  second read offline answers from the store; a cell nobody published is not computed.
+- **Verify.** A leaf receipt is checked by its signature, at `signed`; a computed one (with inputs) also at `signed`,
+  since the recompute needs the descriptor parsed: it is never said to be `recomputed`.
+- **Unchanged.** `define` of a Python descriptor, `define --python` and `run` are refused as before, naming the feature.
+  With the feature on, nothing changes.
 
 ## 0.7.0 (2026-12-19)
 

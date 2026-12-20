@@ -52,9 +52,11 @@ datumesh-core = "0.4.1"
 datumesh-formula = { version = "0.8.0", default-features = false }
 # SQLite explicitly (the store's `sqlite` feature), not through the store's defaults; the
 # PostgreSQL backend (a postgres:// store URL) is always in datumesh-store 0.4.0.
-datumesh-store = { version = "0.8.1", default-features = false, features = ["sqlite"], optional = true }
+# 0.8.2: `put_descriptor_hashed`, a Python function's descriptor kept by its hash in a build without the `python` feature.
+datumesh-store = { version = "0.8.2", default-features = false, features = ["sqlite"], optional = true }
 datumesh-engine = { version = "0.8.1", default-features = false, optional = true }
-datumesh-http = { version = "0.7.0", optional = true }
+# 0.7.1: its client and mesh read a Python function's descriptor in a build without core's `python` feature.
+datumesh-http = { version = "0.7.1", optional = true }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"], optional = true }
 tower = { version = "0.5.3", features = ["util"], optional = true }
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "signal", "sync"], optional = true }

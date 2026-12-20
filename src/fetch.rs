@@ -656,8 +656,14 @@ impl Shared {
         if let Some(files) = self.files_host(host).map_err(crate::files_read::client_err)? {
             return self.files_import_descriptor(&files, fn_hash);
         }
+        // The client checks the hash (datumesh-http 0.7.1: on the JCS form for a Python function's descriptor, which a
+        // build without the `python` feature does not parse); the store keeps such a one by that hash (store 0.8.2).
         let d = self.patient(host, || self.client.descriptor(host, fn_hash))?;
-        self.store.put_descriptor(&d).map_err(store_err)?;
+        if crate::files_read::unparsed_python_hash(&d).is_some() {
+            self.store.put_descriptor_hashed(&d, fn_hash).map_err(store_err)?;
+        } else {
+            self.store.put_descriptor(&d).map_err(store_err)?;
+        }
         Ok(())
     }
 
@@ -1553,6 +1559,29 @@ pub(crate) fn stored_descriptor(signature: &Value) -> Value {
         ("inputs".into(), Value::Array(vec![])),
         ("signature".into(), signature.clone()),
     ])
+}
+
+/// A stored function's descriptor for its signature and inputs. A Python function's descriptor, in a build without the
+/// `python` feature (core refuses to parse one), is read with a stand-in `code` of a stored function: the signature, the
+/// inputs and the rest are the descriptor's own, but its `hash()` is not the function's (use the stored hash for that).
+pub(crate) fn parse_signature_of(bytes: &[u8]) -> datumesh_core::Result<datumesh_core::FunctionDescriptor> {
+    let err = match datumesh_core::FunctionDescriptor::from_json(bytes) {
+        Ok(d) => return Ok(d),
+        Err(e) => e,
+    };
+    if cfg!(feature = "python") || crate::files_read::unparsed_python_hash(bytes).is_none() {
+        return Err(err);
+    }
+    let Ok(Value::Object(members)) = json::parse(bytes) else { return Err(err) };
+    let signature = members.iter().find(|(k, _)| k == "signature").map(|(_, v)| v.clone());
+    let inputs = members.iter().find(|(k, _)| k == "inputs").map(|(_, v)| v.clone());
+    let (Some(signature), Some(inputs)) = (signature, inputs) else { return Err(err) };
+    let mut stand_in = stored_descriptor(&signature);
+    if let Value::Object(m) = &mut stand_in {
+        m.retain(|(k, _)| k != "inputs");
+        m.push(("inputs".into(), inputs));
+    }
+    datumesh_core::FunctionDescriptor::from_value(&stand_in).map_err(|_| err)
 }
 
 #[cfg(test)]

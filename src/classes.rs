@@ -145,7 +145,7 @@ impl CallEnv for Env<'_> {
                 if let Some(cd) = self.bound_class(class, asof)? {
                     if let Some(h) = cd.methods.get(method) {
                         let bytes = s.store.descriptor(h).ok_or_else(|| format!("descriptor {h} is not stored"))?;
-                        return FunctionDescriptor::from_json(&bytes).map(Some).map_err(|e| e.to_string());
+                        return crate::fetch::parse_signature_of(&bytes).map(Some).map_err(|e| e.to_string());
                     }
                 }
             }
@@ -160,7 +160,7 @@ impl CallEnv for Env<'_> {
             Some(b) => {
                 let bytes =
                     s.store.descriptor(&b.fn_hash).ok_or_else(|| format!("descriptor {} is not stored", b.fn_hash))?;
-                FunctionDescriptor::from_json(&bytes).map(Some).map_err(|e| e.to_string())
+                crate::fetch::parse_signature_of(&bytes).map(Some).map_err(|e| e.to_string())
             }
             None => Ok(None),
         }
@@ -205,7 +205,7 @@ impl CallEnv for Env<'_> {
 
     fn pinned(&self, fn_hash: &str) -> Result<Option<FunctionDescriptor>, String> {
         match self.shared().store.descriptor(fn_hash) {
-            Some(b) => FunctionDescriptor::from_json(&b).map(Some).map_err(|e| e.to_string()),
+            Some(b) => crate::fetch::parse_signature_of(&b).map(Some).map_err(|e| e.to_string()),
             None => Ok(None),
         }
     }
