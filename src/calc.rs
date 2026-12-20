@@ -149,7 +149,9 @@ fn answer_failure(reply: &Reply) -> Error {
         // The engine names no fault for a read of an absent cell: the formula's own code for it.
         return Error::Client {
             code: "E_FORMULA_ABSENT".into(),
-            detail: "a cell the formula reads has no value as of the instant".into(),
+            detail: "a cell the formula reads has no value as of the instant (otherwise does not catch a read of one cell \
+                     with no value; read it as a lookup, otherwise(at(f(k: *), key), fallback))"
+                .into(),
         };
     }
     let detail = reply.detail.clone().unwrap_or_else(|| code.clone());

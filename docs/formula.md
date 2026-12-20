@@ -165,7 +165,7 @@ A fault gives the cell no value; it is a property of the cell, not a failure of 
 | `E_FORMULA_ABSENT` | a lookup with no qualifying member |
 | `E_FORMULA_FUTURE` | `asof(c, T)` or `versions(c, f, T)` with `T` after the evaluation's asof |
 
-`otherwise(x, fallback)` catches `E_FORMULA_EMPTY` and `E_FORMULA_ABSENT`.
+`otherwise(x, fallback)` catches `E_FORMULA_EMPTY` and `E_FORMULA_ABSENT`. It does not catch a read of one cell that has no value: `otherwise(local/slot(set: "a", k: 6), 0)` stops with no value (the command line reports it as `E_FORMULA_ABSENT`, with a note), because a receipt cannot list an absence (SPEC 15.11). Read the cell as a lookup in a slice instead, which the slice's lineage proves: `otherwise(at(local/slot(set: "a", k: *), 6), 0)`.
 
 ## Rounding
 
