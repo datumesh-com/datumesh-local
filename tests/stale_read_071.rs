@@ -10,6 +10,7 @@
 //!   2. a result is not stored if an input it read is no longer that input's latest version (T4: not testable, see there);
 //!   3. a stored computed result whose input receipt is no longer that input's latest version is stale on read, whatever
 //!      the times say (T3).
+//!
 //! T1 to T3 read through the resolver (`Resolver::get`); T5 reads through the MCP server's `get` tool.
 
 mod common;
@@ -125,7 +126,8 @@ fn t5_the_mcp_get_tool_is_not_stale_after_another_process_published() {
     let get = |request: &str| {
         let v = tool(&srv, "get", &format!(r#"{{"request":"{request}"}}"#));
         let shown = everything(&v);
-        let value = structured(&v).get("value").and_then(|x| x.get("value")).and_then(Value::as_str).map(str::to_string);
+        let value =
+            structured(&v).get("value").and_then(|x| x.get("value")).and_then(Value::as_str).map(str::to_string);
         (value.unwrap_or_else(|| panic!("a value in {shown}")), shown)
     };
     assert_eq!(get(DFC).0, "10");
@@ -148,7 +150,7 @@ fn copy_key(from: &Path, to: &Path) {
 #[test]
 fn t3_a_stale_stored_result_is_repaired_on_read() {
     let dir = home(); // dfc = 10 at T1
-    // The scratch home: same key, same definitions, same dfc = 10; total is read there, at dfc = 10.
+                      // The scratch home: same key, same definitions, same dfc = 10; total is read there, at dfc = 10.
     let scratch = TempDir::new("stale-scratch");
     drop(open(&dir));
     copy_key(dir.path(), scratch.path());
