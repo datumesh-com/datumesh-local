@@ -13,7 +13,7 @@ publish to. The `datumesh` command is in the crate [`datumesh`](https://crates.i
   a forwarded request, `find --remote`, and nothing else; only to the hosts of the
   allowlist; every fetched receipt checked against its publisher's key document and kept with
   its signature.
-- **`local/` is `local.invalid`.** Your own functions and cells, signed with this machine's
+- **`local/` is `local.invalid`** (by default; see [`local.invalid`](#localinvalid)). Your own functions and cells, signed with this machine's
   key, verifiable here and wherever its key document is trusted.
 - **A licence gate.** The engine's licence inheritance (spec-0.4.3 8.5): a function evaluates
   here over open and local inputs (the result carrying the inherited licence); over a
@@ -47,6 +47,7 @@ $ datumesh serve        # http://127.0.0.1:7733, the mesh's endpoints over the l
 | `help <command>`, `<command> --help`, `help formula` | the usage of a command; `help formula` prints the formula language's reference page (`docs/formula.md`) |
 | `define <name> --class <file>` | a class (16.1: keys, methods, order, steward), under `local/` only (owner `local.invalid`) |
 | `publish <file.jsonl>` | `define` plus `put_version` for stored cells, under `local/` only (the `publish-stored` format); class lines too |
+| `import-table <source> ...` | a CSV, TSV or JSONL file, or a database table, as one signed cell a row; see [Import a table](#import-a-table) and `docs/publish-to-folder.md` |
 | `describe <id>` | a class name, a key encoding, an object id, a short id or a cell id (16.8): the answer on stdout, exit 0 for 200, 3 for anything else; a function's tests after it, read from its page `https://<host>/fn/<full name>?format=json` |
 | `licence accept <licence>`, `licence list`, `licence revoke <licence>` | accept a restricted licence on this machine (see [Licence acceptance](#licence-acceptance)); the register's clauses and licence hash are shown first |
 | `explain <request> [--depth n]` | the lineage, as nested envelopes |
@@ -131,7 +132,140 @@ A function under a rooted namespace may not read a local one: `define` refuses i
 (`Error::UnrootedInput`, code `E_UNROOTED_INPUT`; SPEC 2.5).
 
 The host is configurable (`host` in `config.json`, default `local.invalid`; it must be a name
-under `.invalid`). `local/` means `<host>/`, and receipts say `computed_by` `<host>#<key id>`.
+under `.invalid`), and receipts say `computed_by` `<host>#<key id>`. What `local/` means once `host` is set
+depends on where it is written (from the source, `src/alias.rs`, `src/calc.rs`, `src/python/runtime.rs`):
+
+- In a function name (`define local/f`, `get 'local/f(...)'`, `@local/f` in a formula) it means `<host>/`: the
+  alias map's `local/` entry is rewritten to the host when the home opens.
+- In a formula body, in `define` and in `calc`, a bare `local/f(` is rewritten to the literal `local.invalid/f(`,
+  whatever `host` is. With a host set, write `@local/f(...)` or the full `<host>/f(...)` in a body.
+- In a Python script's names (`datumesh.slice("local/ledger", ...)`) it means `<host>/`.
+- `calc` keeps its result as `local.invalid/calc_<h>` whatever the host.
+
+## Two machines
+
+Set `host` before you build a home that another machine should trust. With the default host (`local.invalid`) two
+machines cannot trust each other: `trust add` refuses a key document for this machine's own host
+(`<host> is this machine's own host`), and both machines have the same host. Give each machine its own name under
+`.invalid` in `config.json` (for example `"host": "laptop.invalid"`) before it makes cells; cells made earlier are
+signed `local.invalid#...` and stay so. Then exchange key documents (`datumesh key` prints one, `datumesh trust add
+<file>` keeps one).
+
+## One process a home, and long-lived processes (0.7.1)
+
+0.7.0 needed one process a home: a long-lived process (`serve`, `mcp`) that had read an input could answer a formula
+over it from its memory after another process published a new version. Since 0.7.1 that is not required. Before each
+request that reaches the engine (`get`, `calc`, `explain`, `verify`, `whatif`, `describe`, `prefetch`, every MCP tool
+that reads, every route of `serve`), the process checks whether another process wrote to the store, and clears its
+memory if one did. The cost is one SQL statement a request (`SELECT max(seq)` on an index). The process's own writes
+do not clear its memory. See the 0.7.1 section of `CHANGELOG.md`.
+
+## Results are re-checked against the store
+
+After any new stored version, each computed cell a read touches has its inputs checked against the store: users
+measured about 0.2 ms a cell on 0.7.0. In 0.7.1 this still holds for results that are not below the change as well
+(they are checked and found fresh). A later release is planned to stop checking the results that are not below a
+change; 0.7.1 does not do that.
+
+## Python functions
+
+Python functions need a build with the cargo feature `python`; the `datumesh` command of 0.7.0 and later has it.
+Define one with `datumesh define <name> --python <script.py> --signature <json> --input <name>...`, and run its job
+with `datumesh run <name>`. Every function the script reads must be named with `--input` (a read of one that is not
+declared is the fault `E_PY_INPUT_UNDECLARED`).
+
+- **Where the sandbox comes from.** The script runs in a WebAssembly component (the sandbox) whose SHA-256 is compiled
+  into the tool (`8ef324df54fce56ccc53f49e99481917a2634f579856b4004f24c49dc6ceb79c` in 0.7.1). It is looked for at
+  `<data dir>/components/<sha256>.wasm` and checked by its hash. When it is not there and the home is not offline, it
+  is downloaded once from
+  `https://github.com/datumesh-com/datumesh-python-sandbox/releases/download/sha256-<hex>/sandbox.wasm`: an address
+  compiled in, which nothing from a descriptor, the configuration or a peer can change. It is checked against the
+  function's `sandbox_checksum` before it is kept (`E_PY_SANDBOX_CHECKSUM` if not). **An offline home** (or one with no
+  network to GitHub) places the file itself: fetch that asset on another machine, check that its sha256 is the one
+  above, and copy it to `<data dir>/components/<sha256>.wasm`. The error names the path. The first run compiles the
+  sandbox for the machine, once (about a minute).
+- **A script's interface.** The script defines `f()` and returns the table. Inside it,
+  `datumesh.slice("local/ledger", account="*", date="*")` reads a slice of a declared input and gives a pandas
+  DataFrame, one column for each argument and a `value` column; numbers are `Decimal` (the script imports
+  `from decimal import Decimal`). Every argument of the slice is given, a value or `"*"`. `f()` returns one row for each cell
+  of the function: a list of dicts with a key for each argument of the signature and `value`, as in
+  `[{"pos": 1, "value": Decimal(5)}]`. Values are `Decimal`, `int` or `Fraction` only; a float is refused (the
+  sandbox says "floats come in a later version"). A table with a column the signature does not declare, a repeated row or a row
+  that does not fit is `E_PY_OUTPUT`. Versions in the sandbox: CPython 3.14.0, pandas 3.0.2 and numpy 2.4.6, from the
+  pins of the sandbox repository (`datumesh-python-sandbox/PINS.md`); this repository does not state them.
+- **Cost (0.7.1).** One run of the script answers the whole table: the slices are read once and every row is stored
+  with its receipt. On 0.7.0 each other row was a request of its own that read the slices again (200 positions took
+  177 s and about 1.7 GB). A later read with no input change answers from the stored rows; after an input changes,
+  the next read runs the script once.
+- **A fault is kept until an input changes.** A fault of the script (`E_PY_RAISED`, `E_PY_VALUE`, `E_PY_OUTPUT`,
+  `E_PY_INPUT_UNDECLARED`) is kept in `<data dir>/python-faults/<function hash>.json` with the reads it rests on, and
+  answered again with no run while those reads give what they gave. After you fix the script, define the function again
+  with the new script (`datumesh define <name> --python fixed.py ...`): the body is part of the function's hash, so
+  the new function has no kept fault, and its first read runs it. A fault also ends when an input changes. (A
+  failure, `E_PY_TRAP` or `E_PY_BUDGET`, is kept nowhere and is tried again at the next read; the fuel is the config
+  member `python_fuel`.) There is no command that clears a fault.
+- **A Python job cannot slice another computed function.** A slice of a function defined by a formula or by Python
+  needs an extent, and a script cannot give one: such a read is `E_FORMULA_UNBOUNDED`. Read stored functions (the
+  tables you publish or import). This is the rule of [`docs/formula.md`](docs/formula.md) (Extent); the Python runtime
+  of this crate does not state it separately.
+
+## The store, and the MCP answer
+
+- **The store** is `<data dir>/store.sqlite`, or the `store` member of `config.json` (a SQLite path, or a
+  `postgres://` URL), or `DATUMESH_STORE`. A SQLite store is opened with datumesh-store's defaults: WAL mode and
+  durable commits (`synchronous = FULL`). datumesh-local 0.7.1 has no member that changes that, and it does not treat
+  the path `:memory:` specially.
+- **An MCP tool's answer** has two parts: `content` (text items: the short answer first, for `get` the value and its
+  unit, the call, the as-of, the signer and the receipt's hash) and `structuredContent`, the answer block. For `get` it
+  is `{status, outcome, call, uri, trust, signer, signer_label, licence, value, receipt_hash, resolved, envelope}`; the
+  `envelope` is the answer `get` prints on the command line, with the receipt. A failed call has `isError: true`, the text
+  `<code>: <detail>` and `structuredContent` `{error, detail}` (for a failed `get`, the answer block). A text value
+  adds `blob_checked` (and `text` in the full profile).
+
+## Examples
+
+A sum of the rows with one label over a date range (dates are not quoted; a range has both ends):
+
+```text
+$ datumesh calc 'sum(local/ledger(account: "4000", date: [2026-01-01..2026-03-31], line: *))'
+```
+
+A figure as it stood at an earlier time: `get` with `?asof=` on the call, and `calc` with `--asof`. Since 0.7.1 both work
+over a formula that reads other formulas, however many past figures it reads.
+
+```text
+$ datumesh get 'local/q1()?asof=2026-04-02T00:00:00.000000Z'
+$ datumesh calc --asof 2026-04-02T00:00:00.000000Z 'sum(local/ledger(account: "4000", date: [2026-01-01..2026-03-31], line: *))'
+```
+
+## Import a table
+
+`datumesh import-table <source> --function <name> --key <arg>=<column>[:<type>]... --value <column>[:<type>] ...` reads a
+`.csv`, `.tsv` or `.jsonl` file (or `sqlite:<file>` or `postgres://...` with `--query`) and writes one cell a row. Three
+flags are required: `--licence <id>`, `--summary <text>` (both may come from a `--map` file) and exactly one of `--own`
+and `--relayed-from <name> <https url>` (the latter with `--retrieved`). `datumesh import-table --help` lists the rest.
+
+- **Text columns.** `--value status:string` imports a text column; the function's return is the type name `string`.
+  Since 0.7.1 a `--value` with no `:<type>` and no `--unit` whose values are not all numbers is taken as text, and the
+  command says so on stderr. A numeric column with no unit is still refused.
+- **Numbers are canonical.** `publish` refuses a number such as `0.0210` or `12.0` (`E_CANON_NUMBER`); `import-table`
+  writes the canonical form (`0.021`, `12`) for you.
+
+```text
+$ cat status.csv
+id,status
+1,open
+2,closed
+$ datumesh import-table status.csv --own --function example.org/tickets/status --key id=id:integer --value status:string --licence CC-BY-4.0 --summary "Ticket status." --publish
+```
+
+## A refused publish changes nothing
+
+A command that is refused exits 1 and writes nothing (the command line's rule for a refusal), so the answers that
+stood before it keep answering. For `publish --to-folder` this is stated for each refusal (`E_ORIGIN_UNDECLARED`,
+`E_KEY_IN_FOLDER`, a refused rebind): nothing is written to the folder. For `publish <file.jsonl>` into the local store
+this repository's source does not state whether a file refused part way leaves its earlier lines written; check with
+`get` after a refusal.
 
 ## Key rotation and trusted machines
 

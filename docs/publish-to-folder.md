@@ -89,6 +89,15 @@ A text table imports the same way (the return is the type name `string`, not a n
 datumesh import-table status.csv --own --function example.org/tickets/status --key id=id:integer --value status:string --licence CC-BY-4.0 --summary "Ticket status." --publish
 ```
 
+A text table has a text column as its value: `--value status:string`, or `--value status` with no type and no `--unit`
+when the values are not all numbers (since 0.7.1). The input is a CSV file whose first line names the columns:
+
+```
+id,status
+1,open
+2,closed
+```
+
 `--licence`, `--summary` and the choice `--own | --relayed-from <name> <url>` are required (a `--map` mapping file may
 supply the licence and the summary). A `--value` with no `:<type>` and no `--unit` whose values are not all numbers is
 taken as text, and the command says so on stderr; a numeric column with no unit is still refused. That reading takes
@@ -109,7 +118,7 @@ Each argument of a function has a type, and a `--key` or a signature writes it:
 - `year`: four digits, `0001` to `9999`: `2021`.
 - `month`: `YYYY-MM`, for example `2024-03`.
 
-A number is written in its canonical spelling (`12`, not `12.0`: `E_CANON_NUMBER`); `import-table` does that for you.
+A number is written in its canonical spelling (`12`, not `12.0`, and `0.021`, not `0.0210`: `E_CANON_NUMBER`, which `publish` raises); `import-table` writes the canonical form for you.
 
 ## 4. Write the publish lines yourself
 
@@ -144,6 +153,8 @@ datumesh publish --to-folder site --host example.org --own lines.jsonl
 made a key for example.org...
 checked site: 3 of 3 receipts verify against its key document
 ```
+
+A refused publish leaves the previous state answering: it exits 1 and writes nothing to the folder, so a reader keeps getting the cells of the last good run.
 
 The first run made your key. The next run uses it again, and reads the folder back to add to it: give it only your new
 lines. It never changes a file it wrote before except the index files, which only grow. Both commands check the folder

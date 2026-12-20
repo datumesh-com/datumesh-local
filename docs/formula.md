@@ -174,6 +174,34 @@ intermediate, not only the last. The canonical form of a result has at most 128 
 `E_FORMULA_RANGE`. There is no exponent form, no infinity, no NaN and no negative zero. `round`, `round_up` and `round_down`
 are Excel's (half away from zero); `abs`, `floor`, `ceiling` and unary `-` are exact.
 
+### Rounding half to even
+
+`round` is half away from zero: `round(2.5)` is `3` and `round(-2.5)` is `-3`. There is no built-in for half to even. For a
+dimensionless number `x` and no digits, write it with `floor` and `mod` (not run for this page):
+
+```text
+let f = floor(x) in if x - f < 0.5 then f else if x - f > 0.5 then f + 1 else if mod(f, 2) = 0 then f else f + 1
+```
+
+## Limits and refusals
+
+Each of these is refused when the function is defined (or a `calc` is checked), from datumesh-formula 0.8.0:
+
+- **No cell read inside a lambda** (`E_FORMULA_LAMBDA_READ`). The body of `map` and `filter` may use the lambda's
+  parameters, the function's arguments and built-ins, not another cell. Read the slice as the first argument instead:
+  `map(local/prices(item: *), x -> x * 2)`, not `map(local/items(item: *), x -> local/prices(item: x))`. (The error
+  message says "join instead"; there is no join in the language.)
+- **No join of slices.** An operator over two slices needs the same open arguments with the same types
+  (`E_FORMULA_JOIN` otherwise).
+- **Nesting is limited to 256 levels** (`E_FORMULA_LIMIT`); a body over 1 MiB or over 65,536 nodes is the same fault.
+- **`let` does not shadow** (`E_FORMULA_SHADOW`): a name that is already an argument or an enclosing `let` or lambda
+  parameter cannot be bound again. Use a new name.
+- **A lambda's key parameter is named after the open argument.** In `(x, k) -> e` the first name is the member's value,
+  and each other name must be an open argument of the slice, written with that argument's name
+  (`E_FORMULA_LAMBDA_PARAM` otherwise). For `local/prices(item: *, day: *)`, write `(x, day) -> ...`.
+- **Stored functions with no arguments work**, as formula functions do (`"args": {}, "order": []`): read them as
+  `local/total()`.
+
 ## Recursion
 
 A function may read itself with other arguments: define it, and its body reads its own name. `local/fact` is
@@ -225,10 +253,13 @@ other units do not convert.
 
 ## Names
 
-A function of this machine is written the same way everywhere a function name is written: in `define`'s name, in a
+With the default host, a function of this machine is written the same way everywhere a function name is written: in `define`'s name, in a
 `define` body and in `calc`. The three spellings `local/f`, `@local/f` and `local.invalid/f` all name `local.invalid/f`, and
 one body has one hash whichever is used. The tool prints `local.invalid/f` (and writes `local.invalid/f`) in every output, never another spelling; the other two are accepted as input only. A bare `f` is never a function name: `f(...)` is `E_FORMULA_UNKNOWN_FUNCTION`
-unless `f` is a built-in. A function of another host is written by its full name (`datumesh.com/std/...`) or with an alias
+unless `f` is a built-in. If `host` is set in `config.json`, the name is `<host>/f`, not `local.invalid/f`: `define local/f` and `@local/f` give
+`<host>/f`, but a bare `local/f(` in a body or a `calc` is still read as `local.invalid/f(`, so write `@local/f(` or
+`<host>/f(` there (see the README, `local.invalid`).
+A function of another host is written by its full name (`datumesh.com/std/...`) or with an alias
 (`@ecb/fx_rate`).
 
 The alias map of the specification is exact: a short name stands for a full name from an instant on. The prefix entries
@@ -237,6 +268,18 @@ ending in `/`. An alias that resolves to nothing, because the entry's expansion 
 the alias, the entry and the expansion. A full name with no binding is `E_FORMULA_UNRESOLVED`. In a body,
 `local/f(...)` is a datumesh-local reading of a call (an argument named `local` keeps the division: write
 `local / f(x)` with spaces to divide).
+
+## Worked example: a sum of rows by a label and a date range
+
+A stored `local/ledger` with the arguments `account`, `date` and `line`. The label is a quoted string, the dates are not
+quoted, a range has both ends, and `line: *` is open:
+
+```text
+datumesh calc 'sum(local/ledger(account: "4000", date: [2026-01-01..2026-03-31], line: *))'
+```
+
+A figure as it stood at an earlier time: `datumesh get 'local/q1()?asof=2026-04-02T00:00:00.000000Z'`, or
+`datumesh calc --asof 2026-04-02T00:00:00.000000Z '<formula>'`. Since 0.7.1 both work over formulas that read formulas.
 
 ## Worked example: a loan schedule
 
