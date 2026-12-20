@@ -39,10 +39,11 @@ Tests first: `tests/accounting_071.rs`.
   and says a `--map` file may supply the licence and the summary; the import-table section of
   `docs/publish-to-folder.md` has a text-table example.
 - **`calc --asof` over a formula that reads a formula (item 4).** It failed with `store: the input receipt <hash> is not
-  held` (a read as of a past instant stores no receipt). The lineage now asks again, as of that instant, the reads of
-  the formula whose arguments are literals; a computed receipt carries its issue time, so the match is by the single
-  missing input and the single answer that matches none, else the error stays. A slice's manifest is rebuilt as of the
-  instant. `store_past_reads` is unchanged.
+  held`: a read as of a past instant stores nothing (`store_past_reads` off, unchanged), and a computed receipt
+  carries its issue time, so asking again gives another hash. The lineage now takes the receipts and slice manifests
+  the evaluation itself made, in memory (datumesh-engine 0.8.1 `keep_unstored`), when the store does not hold them:
+  every input of the answer, however many past computed figures it reads (a box reading several sums). Nothing more
+  is stored. Also tested in `tests/calc_asof_071.rs` (two past computed inputs).
 
 ## 0.7.0 (2026-12-19)
 

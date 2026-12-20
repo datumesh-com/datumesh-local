@@ -384,7 +384,15 @@ impl Resolver {
             Some(a) => format!("{pinned}?asof={a}"),
             None => pinned,
         };
-        let reply = self.get(&request)?;
+        // A read as of a past instant stores nothing: the receipts and manifests it made are kept here, in memory,
+        // for its lineage (engine 0.8.1 `keep_unstored`; the evaluation runs on this thread).
+        let (reply, unstored) = match asof {
+            Some(_) => {
+                let (reply, kept) = datumesh_engine::keep_unstored(|| self.get(&request));
+                (reply?, kept)
+            }
+            None => (self.get(&request)?, datumesh_engine::Unstored::default()),
+        };
         let receipt = match reply.receipt() {
             Some(r) if reply.status == 200 => r,
             _ => return Err(answer_failure(&reply)),
@@ -404,7 +412,7 @@ impl Resolver {
         members.push(("formula", js(formula)));
         members.push(("canonical", js(&canonical)));
         members.push(("asof", js(asof.unwrap_or(&now))));
-        let lineage = self.calc_lineage(&receipt, asof.map(|a| (a, canonical.as_str())))?;
+        let lineage = self.calc_lineage(&receipt, &unstored)?;
         // An input read from a host of plain files says so (9.10): the answer's source, as the origin of that host.
         let files = lineage.iter().filter_map(|l| l.get("publisher").and_then(Value::as_str)).find_map(|h| {
             let origin = s.files_host(h).ok().flatten().map(|f| f.origin())?;
@@ -516,11 +524,10 @@ impl Resolver {
     /// The lineage of an answer (C1): the cells its receipt reads, each with its call, receipt
     /// hash, publisher (the namespace's host) and trust, as `explain` gives them.
     ///
-    /// For an answer as of a past instant (`past`: the instant and the formula), the receipts of the formulas it read
-    /// are not stored (the mesh does not keep a past read), so a missing input receipt is computed again from the
-    /// formula's own reads as of that instant; a receipt is deterministic, so the one whose hash the answer cites is
-    /// the one found.
-    fn calc_lineage(&self, receipt: &Receipt, past: Option<(&str, &str)>) -> Result<Vec<Value>, Error> {
+    /// An answer as of a past instant is not stored, nor are the receipts of the formulas it read and the manifests of
+    /// the slices it read fresh (the mesh does not keep a past read): those are the ones the evaluation made, from
+    /// `unstored` (engine 0.8.1 `keep_unstored`), when the store does not hold them.
+    fn calc_lineage(&self, receipt: &Receipt, unstored: &datumesh_engine::Unstored) -> Result<Vec<Value>, Error> {
         let store = &self.shared.store;
         let mut out = Vec::new();
         for input in receipt.inputs() {
@@ -539,10 +546,9 @@ impl Resolver {
                     ]));
                     continue;
                 }
-                // A read as of a past instant keeps no manifest: the engine rebuilds it as of that instant.
-                let bytes = match (store.manifest(input), past) {
+                let bytes = match (store.manifest(input), unstored.manifests.get(input)) {
                     (Some(b), _) => b.into_owned(),
-                    (None, Some((asof, _))) => crate::bundle::rebuild_manifest(&self.shared, &mut None, input, asof)?,
+                    (None, Some(b)) => b.clone(),
                     (None, None) => return Err(Error::Store(format!("the slice {input} is not held"))),
                 };
                 let m = Manifest::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?;
@@ -554,12 +560,12 @@ impl Resolver {
                 ]));
                 continue;
             }
-            let r = match store.receipt(input).map(|b| b.into_owned()) {
-                Some(bytes) => Receipt::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?,
-                None => past
-                    .and_then(|(asof, formula)| self.recompute_input(input, receipt.inputs(), asof, formula))
-                    .ok_or_else(|| Error::Store(format!("the input receipt {input} is not held")))?,
+            let bytes = match (store.receipt(input), unstored.receipts.get(input)) {
+                (Some(b), _) => b.into_owned(),
+                (None, Some(b)) => b.clone(),
+                (None, None) => return Err(Error::Store(format!("the input receipt {input} is not held"))),
             };
+            let r = Receipt::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?;
             out.push(obj(vec![
                 ("call", js(call_form(r.cell()))),
                 ("receipt", js(input)),
@@ -568,72 +574,6 @@ impl Resolver {
             ]));
         }
         Ok(out)
-    }
-
-    /// The receipt `hash` that a formula read as of `asof`, answered again: each read in the formula whose arguments are
-    /// all literals is asked as of `asof`. An answer with the hash is it (a stored cell's receipt is the publisher's).
-    /// A computed receipt carries the time it was issued, so asking again gives another hash: then, when exactly one
-    /// of the answer's `inputs` is held by no one and exactly one answer matches none, that answer stands for it
-    /// (same call and value; the hash is the one the answer cites). Otherwise none: the engine does not give the
-    /// receipts of a past read, and the mapping would be a guess.
-    fn recompute_input(&self, hash: &str, inputs: &[String], asof: &str, formula: &str) -> Option<Receipt> {
-        let ast = datumesh_formula::canonical_ast(formula, None).ok()?;
-        let literal = |id| -> Option<String> {
-            match ast.node(id) {
-                Node::Num { value, unit } => Some(match unit {
-                    Some(u) => format!("{value} {u}"),
-                    None => value.clone(),
-                }),
-                Node::Str(t) => Some(format!("\"{}\"", t.replace('"', "\"\""))),
-                Node::Bool(b) => Some(b.to_string()),
-                Node::Date(d) => Some(d.clone()),
-                Node::Instant(i) => Some(i.clone()),
-                _ => None,
-            }
-        };
-        let mut requests = BTreeSet::new();
-        let mut stack = vec![ast.root()];
-        while let Some(id) = stack.pop() {
-            match ast.node(id) {
-                Node::Read { fn_name, args, .. } => {
-                    let parts: Option<Vec<String>> = args
-                        .iter()
-                        .map(|(name, arg)| match arg {
-                            ReadArg::Expr(n) => literal(*n).map(|l| format!("{name}: {l}")),
-                            _ => None,
-                        })
-                        .collect();
-                    if let Some(parts) = parts {
-                        requests.insert(format!("{fn_name}({})?asof={asof}", parts.join(", ")));
-                    }
-                }
-                Node::Op { args, .. } => stack.extend(args.iter().copied()),
-                Node::If { cond, then, els } => stack.extend([*cond, *then, *els]),
-                Node::Let { value, body, .. } => stack.extend([*value, *body]),
-                Node::Call { args, named, .. } => {
-                    stack.extend(args.iter().copied());
-                    stack.extend(named.iter().map(|(_, n)| *n));
-                }
-                Node::Lambda { body, .. } => stack.push(*body),
-                _ => {}
-            }
-        }
-        let answers: Vec<Receipt> = requests.iter().filter_map(|req| self.get(req).ok()?.receipt()).collect();
-        if let Some(r) = answers.iter().find(|r| r.hash() == hash) {
-            return Some(r.clone());
-        }
-        let store = &self.shared.store;
-        let missing = inputs
-            .iter()
-            .filter(|i| {
-                !i.starts_with("slice:") && store.receipt(i).is_none() && !answers.iter().any(|r| r.hash() == *i)
-            })
-            .count();
-        let mut unmatched = answers.iter().filter(|r| !inputs.iter().any(|i| i == r.hash()));
-        match (missing, unmatched.next(), unmatched.next()) {
-            (1, Some(r), None) => Some(r.clone()),
-            _ => None,
-        }
     }
 
     /// The forward mesh's `x_calc` (C3, D27): the answer as the mesh gives it, memoised nowhere.
