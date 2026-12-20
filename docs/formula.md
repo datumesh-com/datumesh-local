@@ -177,7 +177,7 @@ are Excel's (half away from zero); `abs`, `floor`, `ceiling` and unary `-` are e
 ### Rounding half to even
 
 `round` is half away from zero: `round(2.5)` is `3` and `round(-2.5)` is `-3`. There is no built-in for half to even. For a
-dimensionless number `x` and no digits, write it with `floor` and `mod` (not run for this page):
+dimensionless number `x` and no digits, write it with `floor` and `mod` (checked: 2.5 gives 2, 3.5 gives 4, -2.5 gives -2, 0.5 gives 0):
 
 ```text
 let f = floor(x) in if x - f < 0.5 then f else if x - f > 0.5 then f + 1 else if mod(f, 2) = 0 then f else f + 1
