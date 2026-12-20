@@ -152,7 +152,7 @@ pub fn build_folder(dir: &Path) -> PyFolder {
     let leaf_fn = py_fn(LEAF, LEAF_BODY, &[]);
     let leaf_cell = py_cell(&leaf_fn, "C1", "42", &[]);
     let tot_fn = py_fn(TOT, TOT_BODY, &[SRC]);
-    let tot_cell = py_cell(&tot_fn, "C1", "52", &[src_receipt.clone()]);
+    let tot_cell = py_cell(&tot_fn, "C1", "52", std::slice::from_ref(&src_receipt));
     let f = PyFolder { folder, src_receipt, src_hash, leaf: (leaf_fn, leaf_cell), tot: (tot_fn, tot_cell) };
     for (func, cell) in [&f.leaf, &f.tot] {
         f.write(func, cell);
