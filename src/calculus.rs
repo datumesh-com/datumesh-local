@@ -273,6 +273,8 @@ impl Resolver {
                     for c in remove {
                         gone.push(self.resolve_cell(c, asof)?);
                     }
+                    members.sort_by_key(|(r, _)| r.cell.id());
+                    gone.sort_by_key(|r| r.cell.id());
                     Ov::Slice { slice: SliceRef { reference, fn_hash }, id, add: members, remove: gone }
                 }
             });

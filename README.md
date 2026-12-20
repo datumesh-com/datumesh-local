@@ -323,10 +323,8 @@ with a plain `get`.
 - **A value is a bare canonical number** (a string or `true`/`false` for those types): `"value": "0.07"` or
   `"value": 0.07`. A typed form such as `{"type": "number", "value": "0.07"}` is refused with `E_CANON_TYPE`, as is a
   value of the wrong type or not canonical (`1.50`).
-- **The `add` and `remove` lists must be sorted by cell id** (the SHA-256, lowercase hex, of the cell's canonical JSON
-  `{args, fn, fn_hash, ns}`), each cell once; an unsorted list is refused with `E_ENVELOPE`. In 0.7.1 no command and no
-  answer field prints a cell's id (not `get`, nor the scenario's answer); a client computes it from the cell, which a
-  receipt carries. One added and one removed cell need no order.
+- **The `add` and `remove` lists may be in any order**; each cell may appear once (a repeat is refused with
+  `E_CANON_ARG_DUPLICATE`).
 
 ## The localhost endpoint
 
