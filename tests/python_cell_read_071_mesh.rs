@@ -35,7 +35,6 @@ mod python_cell;
 
 use common::TempDir;
 use datumesh_core::json::{self, Value};
-use datumesh_core::Resolver;
 use datumesh_store::Store;
 use files_host::*;
 use python_cell::*;
