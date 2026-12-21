@@ -161,6 +161,13 @@ fn snapshot() -> Value {
     json::parse(&std::fs::read(data("mcp/full-profile-0.5.2.json")).unwrap()).unwrap()
 }
 
+/// The full profile as 0.7.1 gives it over the production fake: 0.5.2's but for `explain` (pages,
+/// 0.5.3), `get` (0.5.5) and `whatif`'s description (0.7.1: what a slice override reaches; add and
+/// remove in any order). Recorded from ff6a274; the 0.5.2 snapshot stays as a record.
+fn snapshot_071() -> Value {
+    json::parse(&std::fs::read(data("mcp/full-profile-0.7.1.json")).unwrap()).unwrap()
+}
+
 /// The full profile as 0.5.1 gave it (item 18's baseline).
 fn snapshot_051() -> Value {
     json::parse(&std::fs::read(data("mcp/full-profile-0.5.1.json")).unwrap()).unwrap()
@@ -260,20 +267,53 @@ fn assert_paged_explain(got: &Value, was: &Value) {
 
 #[test]
 fn the_full_profile_is_today_s_surface_and_the_default() {
-    // 0.5.3: 0.5.2's surface but for explain, which pages (the guard patch's A3).
+    // 0.7.1: the snapshot is whole (every description pinned, so a later change shows as an approved
+    // diff), with the test's existing set-asides only: explain's paging (0.5.3, the guard patch's
+    // A3) and get's description (0.5.5).
     let (_prod, dir) = world();
-    let want = snapshot();
+    let want = snapshot_071();
     let (want_rest, want_explain) = without_explain(&want);
+    // explain pages relative to 0.5.2's, which stays the baseline of that check; 0.7.1's is the live one.
+    let (_, explain_052) = without_explain(&snapshot());
     let (code, lines, err) = mcp_cli(&dir, &[]);
     assert_eq!(code, 0, "{err}");
     let default = surface(&lines);
     let (rest, explain) = without_explain(&default);
-    assert_eq!(rest, want_rest, "the default is 0.5.2's full surface but for explain");
-    assert_paged_explain(&explain, &want_explain);
+    assert_eq!(rest, want_rest, "the default is 0.7.1's full surface but for explain and get's description");
+    assert_paged_explain(&explain, &explain_052);
+    assert_eq!(jcs(&explain), jcs(&want_explain), "explain is the 0.7.1 snapshot's");
     let (code, lines, err) = mcp_cli(&dir, &["--profile", "full"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(jcs(&surface(&lines)), jcs(&default), "--profile full is the default's surface");
     assert_eq!(tools_of(&want).len(), 12);
+}
+
+#[test]
+fn the_0_7_1_snapshot_differs_from_0_5_2_s_only_in_whatif_s_description() {
+    // Through the same set-asides as the default's test (explain, get's description): the
+    // instructions, the tools, their names, order and schemas, and every other description are equal.
+    let (old, new) = (snapshot(), snapshot_071());
+    let (a, b) = (without_explain(&old).1, without_explain(&new).1);
+    assert_ne!(jcs(&a), jcs(&b), "explain pages in 0.7.1");
+    let (old, new) = (without_explain(&old).0, without_explain(&new).0);
+    let (old, new) = (json::parse(old.as_bytes()).unwrap(), json::parse(new.as_bytes()).unwrap());
+    assert_eq!(s(&old, "instructions"), s(&new, "instructions"));
+    let (x, y) = (tools_of(&old), tools_of(&new));
+    assert_eq!(x.len(), y.len());
+    for (p, q) in x.iter().zip(y) {
+        if matches!(p, Value::String(_)) {
+            assert_eq!(jcs(p), jcs(q), "explain's slot");
+            continue;
+        }
+        let name = s(p, "name");
+        assert_eq!(name, s(q, "name"), "the same tools in the same order");
+        if name == "whatif" {
+            assert_ne!(s(p, "description"), s(q, "description"), "whatif's description changed in 0.7.1");
+            assert_eq!(jcs(p.get("inputSchema").unwrap()), jcs(q.get("inputSchema").unwrap()), "whatif: its schema");
+        } else {
+            assert_eq!(jcs(p), jcs(q), "{name}");
+        }
+    }
 }
 
 #[test]
