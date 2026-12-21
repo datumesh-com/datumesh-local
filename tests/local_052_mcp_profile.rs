@@ -267,21 +267,17 @@ fn assert_paged_explain(got: &Value, was: &Value) {
 
 #[test]
 fn the_full_profile_is_today_s_surface_and_the_default() {
-    // 0.7.1: the snapshot is whole (every description pinned, so a later change shows as an approved
-    // diff), with the test's existing set-asides only: explain's paging (0.5.3, the guard patch's
-    // A3) and get's description (0.5.5).
+    // 0.7.1: the live full profile is compared whole with the 0.7.1 snapshot, with no set-aside:
+    // every tool's name, order, schema and description (get's and explain's too), and the
+    // instructions. Only the paging check keeps 0.5.2's unpaged explain as its baseline.
     let (_prod, dir) = world();
     let want = snapshot_071();
-    let (want_rest, want_explain) = without_explain(&want);
-    // explain pages relative to 0.5.2's, which stays the baseline of that check; 0.7.1's is the live one.
     let (_, explain_052) = without_explain(&snapshot());
     let (code, lines, err) = mcp_cli(&dir, &[]);
     assert_eq!(code, 0, "{err}");
     let default = surface(&lines);
-    let (rest, explain) = without_explain(&default);
-    assert_eq!(rest, want_rest, "the default is 0.7.1's full surface but for explain and get's description");
-    assert_paged_explain(&explain, &explain_052);
-    assert_eq!(jcs(&explain), jcs(&want_explain), "explain is the 0.7.1 snapshot's");
+    assert_eq!(jcs(&default), jcs(&want), "the default is the 0.7.1 snapshot, whole");
+    assert_paged_explain(&without_explain(&default).1, &explain_052);
     let (code, lines, err) = mcp_cli(&dir, &["--profile", "full"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(jcs(&surface(&lines)), jcs(&default), "--profile full is the default's surface");
