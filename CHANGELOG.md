@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.1 (Unreleased)
+## 0.7.1 (2026-12-23)
 
 Needs datumesh-engine 0.8.1, datumesh-http 0.7.1 and datumesh-store 0.8.2.
 
