@@ -629,7 +629,7 @@ impl Resolver {
     }
 
     /// The mesh (the handlers over the local store), its memo first caught up with the store: when another
-    /// process wrote since the last request, the memo is cleared (0.7.1, see [`Resolver::catch_up`]). Every
+    /// process wrote since the last request, the memo is cleared (0.7.1, see `Resolver::catch_up`). Every
     /// read that reaches the engine takes the mesh here.
     pub fn mesh(&self) -> Mesh {
         self.sync_acceptance();
