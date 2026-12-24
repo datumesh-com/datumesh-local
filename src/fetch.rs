@@ -1383,21 +1383,39 @@ impl Through<'_> {
 
     /// A foreign stored cell not held: fetched when allowed.
     fn cell(&mut self, fn_name: &str, args: &Args) -> Result<(), EvalError> {
+        self.cell_of(fn_name, None, args)
+    }
+
+    /// A foreign stored cell not held: fetched when allowed. `pinned` is the function hash of a pinned read
+    /// (`super`, 16.3), whose cell is that function's, whatever the name is bound to now: the descriptor is the
+    /// store's by that hash (one that is not stored is the engine's to refuse), no binding is looked at or
+    /// imported, and a receipt of another function hash is refused.
+    fn cell_of(&mut self, fn_name: &str, pinned: Option<&str>, args: &Args) -> Result<(), EvalError> {
         let host = host_of(fn_name).to_string();
         if is_unrooted(&host) {
             return Ok(());
         }
-        self.name(fn_name)?;
+        if pinned.is_none() {
+            self.name(fn_name)?;
+        }
         let at = eval_at();
         let (ns, f) = fn_name.rsplit_once('/').unwrap_or((fn_name, ""));
         let mut rechecked = false;
         let cell = loop {
-            let Some(b) = self.inner.binding_peek(fn_name, None)? else { return Ok(()) };
-            if b.descriptor.lang != "stored" {
+            let (fn_hash, stored) = match pinned {
+                Some(h) => {
+                    let Some(bytes) = self.shared.store.descriptor(h) else { return Ok(()) };
+                    (h.to_string(), is_stored_descriptor(&bytes))
+                }
+                None => {
+                    let Some(b) = self.inner.binding_peek(fn_name, None)? else { return Ok(()) };
+                    (b.fn_hash.clone(), b.descriptor.lang == "stored")
+                }
+            };
+            if !stored {
                 return Ok(());
             }
-            let cell =
-                Cell { ns: ns.to_string(), fn_name: f.to_string(), fn_hash: b.fn_hash.clone(), args: args.clone() };
+            let cell = Cell { ns: ns.to_string(), fn_name: f.to_string(), fn_hash, args: args.clone() };
             let held = match &at {
                 Some(t) => self
                     .shared
@@ -1412,7 +1430,7 @@ impl Through<'_> {
             }
             // A read with no asof the home does not answer checks the name's binding at a files host, once in a process,
             // and takes a newer one as `refresh` does: the cell is then the new function's.
-            if rechecked || at.is_some() || self.shared.files_host(&host).ok().flatten().is_none() {
+            if rechecked || pinned.is_some() || at.is_some() || self.shared.files_host(&host).ok().flatten().is_none() {
                 break cell;
             }
             rechecked = true;
@@ -1423,9 +1441,21 @@ impl Through<'_> {
         let mut reference = Reference::new(cell.ns.clone(), cell.fn_name.clone(), cell.args.clone());
         let at_of_read = at.is_some();
         reference.asof = at;
+        reference.fn_hash = pinned.map(str::to_string);
         // A files host's versions are stored by the files reader itself (no namespace step here).
         let files = self.shared.files_host(&host).ok().flatten().is_some();
         let fetched = self.shared.fetch_cell(&host, &reference).and_then(|f| {
+            if let (Some(want), Some(r)) = (pinned, f.answer.receipt.as_ref()) {
+                if r.cell().fn_hash != want {
+                    return Err(ce(
+                        ErrorCode::FnHashMismatch,
+                        format!(
+                            "{fn_name}: the receipt is for the function {}, not the pinned {want}",
+                            r.cell().fn_hash
+                        ),
+                    ));
+                }
+            }
             if let Some(r) = f.answer.receipt.as_ref().filter(|_| !files) {
                 self.shared.import_receipt(r, true, None)?;
                 // Content for text_of; a failure here is the blob's, at evaluation.
@@ -1463,6 +1493,13 @@ impl Inputs for Through<'_> {
     fn read_cell(&mut self, fn_name: &str, args: &Args) -> Result<Input, EvalError> {
         self.cell(fn_name, args)?;
         let i = self.inner.read_cell(fn_name, args)?;
+        self.shared.gate_check(&self.function, &i.receipt_hash)?;
+        Ok(i)
+    }
+
+    fn read_pinned(&mut self, fn_name: &str, fn_hash: &str, args: &Args) -> Result<Input, EvalError> {
+        self.cell_of(fn_name, Some(fn_hash), args)?;
+        let i = self.inner.read_pinned(fn_name, fn_hash, args)?;
         self.shared.gate_check(&self.function, &i.receipt_hash)?;
         Ok(i)
     }
@@ -1544,6 +1581,14 @@ impl Inputs for Through<'_> {
     fn read_blob(&mut self, sha256: &str, length: u64) -> Result<Vec<u8>, EvalError> {
         self.inner.read_blob(sha256, length)
     }
+}
+
+/// Whether a stored descriptor's `code.lang` is `stored`: read from the JSON, so that a Python function's, which a
+/// build without the `python` feature does not parse, is not taken for a stored one.
+fn is_stored_descriptor(bytes: &[u8]) -> bool {
+    json::parse(bytes)
+        .ok()
+        .is_some_and(|d| d.get("code").and_then(|c| c.get("lang")).and_then(Value::as_str) == Some("stored"))
 }
 
 /// The descriptor value of a stored function with `signature`.

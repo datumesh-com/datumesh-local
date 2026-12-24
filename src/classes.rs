@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use datumesh_core::json::{self, Value};
 use datumesh_core::{
-    check_describe_with, Arg, ClassDescriptor, ErrorCode, FunctionDescriptor, Resolution, ResolutionKind, Resolved,
-    Scalar,
+    check_describe_with, Arg, CellRef, ClassDescriptor, ErrorCode, FunctionDescriptor, Resolution, ResolutionKind,
+    Resolved, Scalar,
 };
 use datumesh_formula::call::{parse_call, CallEnv};
 use datumesh_http::client::{pct, ClientError};
@@ -217,6 +217,60 @@ impl CallEnv for Env<'_> {
 
     fn now(&self) -> Result<Option<String>, String> {
         Ok(Some(self.shared().now()))
+    }
+
+    /// The first name the store binds the class hash to as of `asof` (K5: an inherited method is read from the class that
+    /// defines it, found through the parent hashes).
+    fn class_name_of(&self, class_hash: &str, asof: Option<&str>) -> Result<Option<String>, String> {
+        let names = self.shared().store.class_names_bound_to(class_hash, asof.unwrap_or(END)).map_err(store)?;
+        Ok(names.into_iter().next())
+    }
+
+    /// The class the store holds under the hash, bound or not (K5).
+    fn class_descriptor_of(&self, class_hash: &str, _asof: Option<&str>) -> Result<Option<ClassDescriptor>, String> {
+        match self.shared().store.class(class_hash).map_err(store)? {
+            Some(bytes) => ClassDescriptor::from_json(&bytes).map(Some).map_err(|e| e.to_string()),
+            None => Ok(None),
+        }
+    }
+
+    /// A chain link's cell as of `asof`, read as the answer of the cell path (fetched, evaluated and gated as any request):
+    /// the key encoding it holds. A cell with no value is `None` (as the mesh's chain answers). An answer that is not the
+    /// cell's (unavailable, a licence refusal, payment, the mesh's own failures) is the answer of the whole request: it is
+    /// recorded as `unavailable` is, so the parse stops and the request gives that reply.
+    fn chain(&self, cell: &CellRef, asof: &str) -> Result<Option<String>, String> {
+        let mut at = cell.clone();
+        at.asof = Some(asof.to_string());
+        let uri = datumesh_core::format_uri(&at);
+        let rest = uri.strip_prefix("cell://").unwrap_or(&uri);
+        let reply = self.resolver.answer(rest, &self.fetched, crate::calc::PAGE).map_err(|e| e.to_string())?;
+        if let Some(r) = reply.receipt() {
+            return Ok(match r.value() {
+                Scalar::String(k) => Some(k.clone()),
+                _ => None,
+            });
+        }
+        let outcome = reply.outcome();
+        let carried = reply.status == FOREIGN_UNAVAILABLE_STATUS
+            || matches!(outcome.as_deref(), Some("unlicensed" | "payment_required"))
+            || (outcome.as_deref() == Some("error")
+                && matches!(
+                    reply
+                        .envelope()
+                        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+                        .as_deref(),
+                    Some(
+                        "E_INPUT_UNAVAILABLE"
+                            | "E_KEY_UNAVAILABLE"
+                            | "E_MESH_DOC"
+                            | "E_EVAL_UNAVAILABLE"
+                            | "E_RATE_LIMITED"
+                    )
+                ));
+        if carried {
+            return Err(self.unavailable(reply));
+        }
+        Ok(None)
     }
 
     /// The lookup method's cell at the label, read as the answer of the cell path (so a stored cell
