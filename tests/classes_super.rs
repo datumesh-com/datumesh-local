@@ -69,7 +69,9 @@ fn sub_line(name: &str, parent: &str, methods: &[(&str, &str)]) -> String {
 fn world(what: &str) -> (TempDir, datumesh_local::Resolver, Upstream) {
     let up = upstream();
     let dir = TempDir::new(what);
-    let r = resolver(&dir, &up);
+    // A clock later than `ASOF`: a computed receipt is never signed for an instant after the clock (E_TIME_ORDER).
+    let clock = ManualClock::new(BOUND_BASE);
+    let r = resolver_at(&dir, &up, &clock);
     r.publish(&write(&dir, "base.jsonl", &base_lines("CC0-1.0"))).unwrap_or_else(|e| panic!("base: {e:?}"));
     let parent = r.store().resolve_class_binding("local.invalid/base", END).unwrap().expect("bound").class_hash;
     let lines = [
@@ -77,6 +79,7 @@ fn world(what: &str) -> (TempDir, datumesh_local::Resolver, Upstream) {
         sub_line("local/sub2", &parent, &[("a", "super.a() + 1")]),
     ];
     r.publish(&write(&dir, "subs.jsonl", &lines)).unwrap_or_else(|e| panic!("subclasses: {e:?}"));
+    clock.set(LATER);
     (dir, r, up)
 }
 
