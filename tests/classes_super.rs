@@ -9,10 +9,13 @@ mod common;
 
 use common::*;
 use datumesh_core::json::{self, Value};
+use datumesh_local::Source;
 
 const BOUND_BASE: &str = "2099-03-01T00:00:00.000000Z";
 const BOUND_SUB: &str = "2099-03-01T00:00:01.000000Z";
 const CELL_AT: &str = "2099-03-02T16:00:00.000000Z";
+/// The clock once everything is published: after `ASOF`.
+const LATER: &str = "2099-04-01T00:00:00.000000Z";
 const ASOF: &str = "2099-03-03T00:00:00.000000Z";
 
 fn sig() -> &'static str {
@@ -148,7 +151,7 @@ fn a_pinned_read_is_shown_to_the_licence_gate() {
     );
     r.publish(&write(&dir, "gpair.jsonl", &[line, plain_fn]))
         .unwrap_or_else(|e| panic!("a local subclass of a foreign parent: {e:?}"));
-    // The restricted cell is held first (a read that names an asof stores nothing, so a prefetch), and the rest is offline,
+    // The restricted cell is held first (by a prefetch), and the rest is offline,
     // as `inheritance.rs` has it.
     r.prefetch(&format!(r#"{PAIR_CLASS}/rate(base: "EUR", quote: "NOK", date: {DAY})"#), None, false).unwrap();
     r.set_offline(true);
@@ -210,4 +213,183 @@ fn super_over_a_foreign_parent_fetches_online_and_refuses_as_a_plain_read_offlin
     let got = r.get(&again).unwrap();
     assert_eq!(got.status, 200, "{}", String::from_utf8_lossy(&got.body));
     assert_eq!(s(&receipt(&got.body), "value"), "1.2", "{}", String::from_utf8_lossy(&got.body));
+}
+
+// ---------------------------------------------------------------------------------------------
+// A local subclass of a foreign class, called through its object form, without `super`. The request parser (`Env` in
+// `src/classes.rs`) must answer the class hooks of formula's `CallEnv` (`class_name_of`, `class_descriptor_of`, `chain`):
+// without them the parse of an object call on a subclass fails, and the read falls back to the raw path, with no fetch,
+// no licence reason and no offline reason.
+
+const RATE_SIG: &str = r#"{"args": {"base": {"type": "string", "valid": false}, "date": {"type": "date", "valid": true}, "quote": {"type": "string", "valid": false}}, "order": ["base", "quote", "date"], "returns": {"type": "number", "unit": {"of": {"arg": "quote"}, "per": {"arg": "base"}}}}"#;
+
+/// A home on a clock after `ASOF`, holding the foreign class `PAIR_CLASS` (one read of its EUR/GBP cell) and the local
+/// subclass `local/xsub` of it, whose own methods are `methods` (JSON members).
+fn subclass_home(what: &str, up: &Upstream, methods: &str, cells: &[String]) -> (TempDir, datumesh_local::Resolver) {
+    let dir = TempDir::new(what);
+    let clock = ManualClock::new(BOUND_BASE);
+    let r = resolver_at(&dir, up, &clock);
+    let held = r.get(&format!("{PAIR_CLASS}(EUR, GBP).rate({DAY})?asof={ASOF}")).unwrap();
+    assert_eq!(held.status, 200, "{}", String::from_utf8_lossy(&held.body));
+    let parent =
+        r.store().resolve_class_binding(PAIR_CLASS, END).unwrap().expect("the parent class is held").class_hash;
+    let line = format!(
+        r#"{{"class": "local/xsub", "bound": "{BOUND_SUB}", "descriptor": {{"keys": {{}}, "methods": {{{methods}}}, "order": [], "parent": "{parent}", "steward": {}}}}}"#,
+        steward()
+    );
+    let mut lines = vec![line];
+    lines.extend(cells.iter().cloned());
+    r.publish(&write(&dir, "x.jsonl", &lines))
+        .unwrap_or_else(|e| panic!("a local subclass of a foreign parent: {e:?}"));
+    clock.set(LATER);
+    (dir, r)
+}
+
+/// An inherited stored method, through the object form of the subclass, over a cell that is not held: online it is fetched
+/// (source `Fetched`) and answers; offline the refusal is the plain read's of the defining class's cell.
+#[test]
+fn an_inherited_stored_method_of_a_local_subclass_is_fetched_or_refused_as_a_plain_read() {
+    let up = upstream_classes();
+    let (_dir, r) = subclass_home("sub-inherited", &up, "", &[]);
+    let object = format!("local/xsub(EUR, USD).rate({DAY})?asof={ASOF}");
+    let plain = format!(r#"{PAIR_CLASS}/rate(base: "EUR", quote: "USD", date: {DAY})?asof={ASOF}"#);
+    r.set_offline(true);
+    let want = r.get(&plain).unwrap();
+    assert_eq!(want.status, 502, "{}", String::from_utf8_lossy(&want.body));
+    let got = r.get(&object).unwrap();
+    assert_eq!(got.status, 502, "{}", String::from_utf8_lossy(&got.body));
+    assert_eq!(
+        s(&envelope(&got.body), "error"),
+        datumesh_local::FOREIGN_UNAVAILABLE,
+        "{}",
+        String::from_utf8_lossy(&got.body)
+    );
+    r.set_offline(false);
+    let got = r.get(&object).unwrap();
+    assert_eq!(got.status, 200, "{}", String::from_utf8_lossy(&got.body));
+    assert_eq!(got.source, Source::Fetched);
+    assert_eq!(s(&receipt(&got.body), "value"), "1.2");
+    assert_eq!(s(receipt(&got.body).get("cell").unwrap(), "ns"), PAIR_CLASS, "the defining class's cell");
+}
+
+/// A subclass's own formula method over a restricted foreign cell: the object form is refused `unlicensed` (403) as the
+/// function form is, and the function form of the method, `local/xsub/m(base: ..)`, gives the same answer.
+#[test]
+fn a_local_subclasss_own_method_is_refused_by_the_licence_gate_in_both_forms() {
+    let up = upstream_classes();
+    up.publish_lines(&[json::parse(
+        format!(
+            r#"{{"cell": {{"fn": "{PAIR_CLASS}/rate", "args": {{"base": {{"type": "string", "value": "EUR"}}, "date": {{"type": "date", "value": "{DAY}"}}, "quote": {{"type": "string", "value": "NOK"}}}}}}, "value": {{"type": "number", "value": "11.5"}}, "tx": "{TV}", "asof": "{TV}", "licence": "{RESTRICTED}", "summary": "A restricted test cell."}}"#
+        )
+        .as_bytes(),
+    )
+    .unwrap()]);
+    let m = format!(
+        r#""m": {{"formula": "{PAIR_CLASS}/rate(base: base, quote: quote, date: date)", "signature": {RATE_SIG}}}"#
+    );
+    let (_dir, r) = subclass_home("sub-gate", &up, &m, &[]);
+    r.prefetch(&format!(r#"{PAIR_CLASS}/rate(base: "EUR", quote: "NOK", date: {DAY})"#), None, false).unwrap();
+    r.set_offline(true);
+    let function_form = r.get(&format!(r#"local/xsub/m(base: "EUR", quote: "NOK", date: {DAY})?asof={ASOF}"#)).unwrap();
+    assert_eq!(function_form.status, 403, "{}", String::from_utf8_lossy(&function_form.body));
+    assert_eq!(s(&envelope(&function_form.body), "outcome"), "unlicensed");
+    let object = r.get(&format!("local/xsub(EUR, NOK).m({DAY})?asof={ASOF}")).unwrap();
+    assert_eq!(object.status, 403, "{}", String::from_utf8_lossy(&object.body));
+    assert_eq!(s(&envelope(&object.body), "outcome"), "unlicensed", "{}", String::from_utf8_lossy(&object.body));
+    assert_eq!(object.detail, function_form.detail);
+}
+
+/// A chain `x(..).link().rate(..)`: `link` is the subclass's own stored method returning the key of a pair, held here; the
+/// last cell, the foreign pair's `rate`, is not held. Online it is fetched and answers; offline it is the 502 refusal.
+#[test]
+fn a_chain_over_a_local_subclass_fetches_its_last_cell_or_refuses_offline() {
+    let up = upstream_classes();
+    let link_sig = r#"{"args": {"base": {"type": "string", "valid": false}, "quote": {"type": "string", "valid": false}}, "order": ["base", "quote"], "returns": {"classes": ["mesh-test.datumesh.com/ecb/fx_pair"], "type": "string"}}"#;
+    let key = format!(r#"{PAIR_CLASS}(base:\"EUR\",quote:\"USD\")"#);
+    let cell = format!(
+        r#"{{"cell": {{"fn": "local/xsub/link", "args": {{"base": {{"type": "string", "value": "EUR"}}, "quote": {{"type": "string", "value": "USD"}}}}}}, "value": {{"type": "string", "value": "{key}"}}, "tx": "{CELL_AT}", "asof": "{CELL_AT}", "licence": "CC0-1.0", "summary": "A link."}}"#
+    );
+    let (_dir, r) = subclass_home("sub-chain", &up, &format!(r#""link": {{"stored": {link_sig}}}"#), &[cell]);
+    let chain = format!("local/xsub(EUR, USD).link().rate({DAY})?asof={ASOF}");
+    r.set_offline(true);
+    let got = r.get(&chain).unwrap();
+    assert_eq!(got.status, 502, "{}", String::from_utf8_lossy(&got.body));
+    assert_eq!(
+        s(&envelope(&got.body), "error"),
+        datumesh_local::FOREIGN_UNAVAILABLE,
+        "{}",
+        String::from_utf8_lossy(&got.body)
+    );
+    r.set_offline(false);
+    let got = r.get(&chain).unwrap();
+    assert_eq!(got.status, 200, "{}", String::from_utf8_lossy(&got.body));
+    assert_eq!(got.source, Source::Fetched);
+    assert_eq!(s(&receipt(&got.body), "value"), "1.2");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Chains whose link is a foreign cell: `fx_link(EUR, USD).link().rate(DAY)`. `fx_link` is a class the test upstream gets here
+// (keys base and quote, one stored method `link` returning a key of `PAIR_CLASS`).
+
+const LINK_CLASS: &str = "mesh-test.datumesh.com/ecb/fx_link";
+/// A clock after every binding and cell of the test mesh's classes world.
+const MESH_CLOCK: &str = "2026-06-01T00:00:00.000000Z";
+
+/// The test upstream with `fx_link` and two link cells: EUR/USD holds a key of `PAIR_CLASS`, EUR/GBP one of the verse class,
+/// which `link` does not declare.
+fn upstream_with_links() -> Upstream {
+    let up = upstream_classes();
+    let key = r#"{"key_normalisation": "none", "type": "string"}"#;
+    let link_sig = r#"{"args": {"base": {"type": "string", "valid": false}, "quote": {"type": "string", "valid": false}}, "order": ["base", "quote"], "returns": {"classes": ["mesh-test.datumesh.com/ecb/fx_pair"], "type": "string"}}"#;
+    let class = format!(
+        r#"{{"class": "{LINK_CLASS}", "bound": "{CLASSES_AT}", "descriptor": {{"keys": {{"base": {key}, "quote": {key}}}, "methods": {{"link": {{"stored": {link_sig}}}}}, "order": ["base", "quote"], "steward": {{"namespace": "{HOST}", "process": "https://{HOST}/classes/change"}}}}}}"#
+    );
+    let cell = |quote: &str, value: &str| {
+        format!(
+            r#"{{"cell": {{"fn": "{LINK_CLASS}/link", "args": {{"base": {{"type": "string", "value": "EUR"}}, "quote": {{"type": "string", "value": "{quote}"}}}}}}, "value": {{"type": "string", "value": {}}}, "tx": "{TV}", "asof": "{TV}", "licence": "CC0-1.0", "summary": "A link."}}"#,
+            String::from_utf8(Value::String(value.into()).to_jcs()).unwrap()
+        )
+    };
+    let lines = [
+        class,
+        cell("USD", &format!(r#"{PAIR_CLASS}(base:"EUR",quote:"USD")"#)),
+        cell("GBP", &format!(r#"{VERSE_CLASS}(book:"1",chapter:1,corpus:"quran",verse:2)"#)),
+    ];
+    up.publish_lines(&lines.iter().map(|l| json::parse(l.as_bytes()).unwrap()).collect::<Vec<_>>());
+    up
+}
+
+fn chain_home(what: &str, up: &Upstream) -> (TempDir, datumesh_local::Resolver) {
+    let dir = TempDir::new(what);
+    let r = resolver_at(&dir, up, &ManualClock::new(MESH_CLOCK));
+    (dir, r)
+}
+
+/// A chain that names no asof keeps what it fetches: online it answers 200, and offline, again, the same call answers 200
+/// from what is held (the link's cell too).
+#[test]
+fn a_chain_without_an_asof_keeps_the_foreign_link_it_fetched() {
+    let up = upstream_with_links();
+    let (_dir, r) = chain_home("chain-no-asof", &up);
+    let chain = format!("{LINK_CLASS}(EUR, USD).link().rate({DAY})");
+    let first = r.get(&chain).unwrap();
+    assert_eq!(first.status, 200, "{}", String::from_utf8_lossy(&first.body));
+    assert_eq!(s(&receipt(&first.body), "value"), "1.2");
+    r.set_offline(true);
+    let again = r.get(&chain).unwrap();
+    assert_eq!(again.status, 200, "offline, from what is held: {}", String::from_utf8_lossy(&again.body));
+    assert_eq!(s(&receipt(&again.body), "value"), "1.2");
+}
+
+/// Guard: a link holding a key outside the classes the method declares is the formula fault `E_FORMULA_DISPATCH_KEY`, a
+/// fault of the cell (`not_covered`), as the mesh's own chain gives it.
+#[test]
+fn a_key_outside_the_declared_classes_is_a_fault() {
+    let up = upstream_with_links();
+    let (_dir, r) = chain_home("chain-outside", &up);
+    let got = r.get(&format!("{LINK_CLASS}(EUR, GBP).link().rate({DAY})")).unwrap();
+    assert_eq!(got.status, 404, "{}", String::from_utf8_lossy(&got.body));
+    let e = envelope(&got.body);
+    assert_eq!(s(&e, "outcome"), "not_covered", "{}", String::from_utf8_lossy(&got.body));
+    assert_eq!(s(&e, "fault"), "E_FORMULA_DISPATCH_KEY", "{}", String::from_utf8_lossy(&got.body));
 }
