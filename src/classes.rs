@@ -21,7 +21,7 @@ use datumesh_core::{
     check_describe_with, Arg, CellRef, ClassDescriptor, ErrorCode, FunctionDescriptor, Resolution, ResolutionKind,
     Resolved, Scalar,
 };
-use datumesh_formula::call::{parse_call, CallEnv};
+use datumesh_formula::call::{parse_call, CallEnv, CallError};
 use datumesh_http::client::{pct, ClientError};
 
 use crate::alias::{request_asof, request_head, AliasMap};
@@ -537,7 +537,13 @@ impl Resolver {
                     }
                     return Err(Error::ForeignUnavailable(reply.detail.unwrap_or_else(|| request.to_string())));
                 }
-                Err(Error::Request(format!("{request}: {}", e.code())))
+                Err(match e {
+                    // Nothing is wrong with the call: this home could not be read, and the text says how.
+                    CallError::Env(why) => {
+                        Error::Store(format!("{request}: {}", why.strip_prefix("store: ").unwrap_or(&why)))
+                    }
+                    e => Error::Request(format!("{request}: {}", e.code())),
+                })
             }
         }
     }

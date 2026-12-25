@@ -369,8 +369,9 @@ impl Resolver {
                         })?;
                         let mut kept = Vec::new();
                         for (mk, mv) in members {
-                            let mcall = self.call_of(mk, Some((name, d))).map_err(|_| {
-                                Error::Request(format!("{p}.inputs: member {mk} is not a cell of {key}"))
+                            let mcall = self.call_of(mk, Some((name, d))).map_err(|e| match e {
+                                Error::Store(_) => e,
+                                _ => Error::Request(format!("{p}.inputs: member {mk} is not a cell of {key}")),
                             })?;
                             let same = mcall.cell.ns == kcall.cell.ns
                                 && mcall.cell.fn_name == kcall.cell.fn_name

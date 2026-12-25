@@ -20,6 +20,8 @@
 - **A test's `inputs` take `{"withdrawn": "<reason>"}`** for a cell, in the mesh's form and with its checks: the cell has no value in
   that test. So a function that reads itself and never lacks a value, such as a factorial, can have the test of its absent case that
   a public mesh asks for, and be rooted and imported. An input may name the function itself at its first definition.
+- **A home that cannot be read is told as that** in `define` with tests, `whatif` and the other places that take a call:
+  `store: <call>: <what the store says>`, where the text was `<call>: env`.
 - **The check before a public publish counts a computed cell that comes to nothing as absent**, as the mesh does: a balance whose
   earlier day has no value was listed as missing its test.
 
@@ -59,6 +61,8 @@
   and 15.12 have it, and beside the envelope the answer now names the limit (`E_FORMULA_BUDGET`, 10,000,000 steps)
   and what to do: ask it in parts, whose figures are kept. The command line says it on stderr, the MCP tools in the error's
   text, `serve` in the `Datumesh-Detail` header; `calc` and `whatif` say it too. The limit is as it was.
+- **A `solve` the limit ended says so.** Its fault is `E_WHATIF_NO_SOLUTION` either way (SPEC 5.9); the words now tell a
+  search that found nothing from one that was stopped, with the limit.
 - The MCP `get` no longer works a failed question out a second time to look for a note about it.
 
 ## Unreleased: a value is of its function's type (SPEC 8.1; provisional)
