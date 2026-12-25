@@ -99,4 +99,4 @@ datumesh-core = { git = "https://github.com/datumesh-com/datumesh-core", rev = "
 datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "9edcfa5d87c818a76d47a1de5360b90818a717f9" }
 datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "86da065ff2ecc7ed554bc7bb71f2854de5af295a" }
 datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "2b21dabef181c7ea661849cba75beb02f42c4406" }
-datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "2ead062ef1e385ecd590f435c644fba7e12b3b7c" }
+datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "6dd76a1ab4dc88a3f9f631935d76ffbc6ad3af7a" }
