@@ -97,6 +97,21 @@ fn only_members(v: &Value, allowed: &[&str], what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The same value, a number by its canonical text (1, 1.0 and 1.00 are one value).
+fn same_value(a: &str, b: &str) -> bool {
+    let canon = |t: &str| -> String {
+        let numeric = !t.is_empty()
+            && t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+            && t.matches('.').count() <= 1;
+        if numeric && t.contains('.') {
+            t.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            t.to_string()
+        }
+    };
+    a == b || canon(a) == canon(b)
+}
+
 /// A list of strings, each one told if it is not a string.
 fn string_list(v: &[Value], what: &str) -> Result<Vec<String>, String> {
     v.iter()
@@ -208,8 +223,13 @@ impl Resolver {
             };
             for m in members {
                 let call = m.get("call").and_then(Value::as_str).unwrap_or("");
-                let value =
-                    m.get("value").and_then(|x| x.get("value")).and_then(Value::as_str).unwrap_or("").to_string();
+                // The value as text: a string as it is, a boolean as true or false, a number as written.
+                let value = match m.get("value").and_then(|x| x.get("value")) {
+                    Some(Value::String(t)) => t.clone(),
+                    Some(Value::Bool(b)) => b.to_string(),
+                    Some(other) => other.as_number_text().unwrap_or("").to_string(),
+                    None => String::new(),
+                };
                 // The arguments as the resolver's own parse of the call gives them.
                 let parsed = self.call_of(call, None).map_err(|e| format!("{call}: {e}"))?;
                 let args = parsed
@@ -448,7 +468,7 @@ impl Resolver {
                     } else if let (Some(Value::String(w)), Some(is)) = (o.get("where"), o.get("is")) {
                         let want = key_text(is)?;
                         for member in self.warm_members(&aliases.expand(w), &fixed_keys)? {
-                            if member.value == want {
+                            if same_value(&member.value, &want) {
                                 objects.extend(last_keys(&member.args));
                             }
                         }
@@ -499,7 +519,14 @@ impl Resolver {
                                 .signature
                                 .args
                                 .iter()
-                                .filter(|(k, d)| d.ty == Type::Date && !class.order.contains(k) && !fixed_args.iter().any(|(f, _)| f == *k))
+                                .filter(|(k, d)| {
+                                    // An argument with a declared default need not be given: it is not the one the rule is for.
+                                    let defaulted = fd.arg_extras.get(*k).is_some_and(|x| x.default_literal.is_some() || x.default_asof);
+                                    d.ty == Type::Date
+                                        && !class.order.contains(k)
+                                        && !defaulted
+                                        && !fixed_args.iter().any(|(f, _)| f == *k)
+                                })
                                 .map(|(k, _)| k)
                                 .collect();
                             (c.len() == 1).then(|| c[0].clone())
@@ -600,6 +627,7 @@ impl Resolver {
                 .iter()
                 .map(|k| (k.clone(), fd.signature.args.get(k).map_or(Type::String, |d| d.ty)))
                 .collect();
+            args.sort_by(|a, b| a.0.cmp(&b.0));
             entries.push(Entry {
                 key_ty,
                 name,
@@ -617,7 +645,7 @@ impl Resolver {
         }
         for (k, _) in &keys {
             if !entries.iter().any(|e| e.key_ty.contains_key(k)) {
-                notes.push(format!("keys: {k} is a key of no entry's class, so it is not used"));
+                notes.push(format!("keys: {k} is a key of no entry's class"));
             }
         }
         let entries = self.warm_order(entries, only, &mut notes)?;
@@ -756,7 +784,7 @@ impl Resolver {
                     let left: Vec<&str> =
                         (0..n).filter(|i| !done.contains(i)).map(|i| entries[i].name.as_str()).collect();
                     return Err(format!(
-                        "the entries read each other in a circle (by after or by their formulas): {}",
+                        "the entries read each other in a cycle (by after or by their formulas): {}",
                         left.join(", ")
                     ));
                 }
@@ -807,26 +835,45 @@ impl Plan {
                     [(_, d)] => strings(d),
                     many => Value::Object(many.iter().map(|(k, v)| (k.clone(), strings(v))).collect()),
                 };
-                let mut args: Vec<(String, Value)> = Vec::new();
-                for (k, lit) in &e.fixed {
-                    args.push((k.clone(), strings(&[plain(lit)])));
-                }
-                for (k, v) in &e.args {
-                    args.push((k.clone(), strings(&v.iter().map(|x| plain(x)).collect::<Vec<_>>())));
-                }
-                if let Some((names, values)) = &e.pairs {
-                    for (i, n) in names.iter().enumerate() {
-                        let column: Vec<String> = values.iter().filter_map(|p| p.get(i).map(|x| plain(x))).collect();
-                        args.push((n.clone(), strings(&column)));
-                    }
-                }
-                obj(vec![
+                // The arguments, one list for each, all of one length and paired by position: each position is one combination
+                // (the lists of `args` as a product, the first argument slowest, the period pairs innermost).
+                let lists: Vec<Vec<String>> =
+                    e.args.iter().map(|(_, v)| v.iter().map(|x| plain(x)).collect()).collect();
+                let pair_rows: Vec<Vec<String>> = match &e.pairs {
+                    Some((_, v)) => v.iter().map(|p| p.iter().map(|x| plain(x)).collect()).collect(),
+                    None => vec![Vec::new()],
+                };
+                let names: Vec<String> = e
+                    .args
+                    .iter()
+                    .map(|(k, _)| k.clone())
+                    .chain(e.pairs.iter().flat_map(|(n, _)| n.iter().cloned()))
+                    .collect();
+                let rows: Vec<Vec<String>> = product(&lists)
+                    .into_iter()
+                    .flat_map(|c| pair_rows.iter().map(move |p| c.iter().chain(p.iter()).cloned().collect()))
+                    .collect();
+                let args: Vec<(String, Value)> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        (n.clone(), strings(&rows.iter().filter_map(|r| r.get(i).cloned()).collect::<Vec<_>>()))
+                    })
+                    .collect();
+                let mut entry: Vec<(&str, Value)> = vec![
                     ("name", s(e.name.clone())),
                     ("method", s(e.method.clone())),
                     ("objects", objects),
                     ("dates", dates),
                     ("args", Value::Object(args)),
-                ])
+                ];
+                if !e.fixed.is_empty() {
+                    entry.push((
+                        "fixed",
+                        Value::Object(e.fixed.iter().map(|(k, v)| (k.clone(), s(plain(v)))).collect()),
+                    ));
+                }
+                obj(entry)
             })
             .collect();
         let mut out = vec![("compute", Value::Array(entries))];

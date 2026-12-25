@@ -160,6 +160,10 @@ it needs.
   `warm` refuses it. Say a day in `fixed` for a pack that declares no default.
 - **Objects `"all"`** are the class's own list (`extent.from`); only a class with no list is taken by its extent's function or its
   first stored method with exactly its keys, and the end line says which.
+- **`peak_memory_mb`** is read from `/proc/self/status`: on a system without it (macOS, Windows) it is `null`.
+- **`--list` arguments** are one list for each argument, all of one length and paired by position: each position is one
+  combination (the lists of `args` as a product, the first argument by name slowest, the two period arguments innermost). A view
+  argument fixed once is the entry's `fixed` member, not an argument list.
 - The `fuel` member of config.json, which lowers the limit, exists only in a build with the cargo feature `test-switches`.
 
 ## Two machines
