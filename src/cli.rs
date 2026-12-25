@@ -147,10 +147,11 @@ served wrong for whatever reason. Nothing is written, and nothing is fetched: ce
                        one many figures up; a fifth is drawn by lot from the rest
   --all                every figure: this can take long, as each is worked out from the start
   --seed <s>           the seed of the draw; the same seed over the same home gives the same sample
-  --seconds <t>        begin no further figures after t seconds
+  --seconds <t>        begin no further figures after t seconds (the one begun is finished)
   --json               one line of JSON
 
 A difference names the figure, both values, when it was made, and the lowest figure below it where the difference begins.
+A figure made in several questions is worked out in as many, up to ten times the limit of steps.
 Figures that cannot be compared are counted with the reason. A figure held from before a change that nobody asked for again is
 no difference: asked today, it would be worked out again.
 
