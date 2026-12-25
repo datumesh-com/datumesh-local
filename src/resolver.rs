@@ -1292,9 +1292,10 @@ impl Resolver {
         let s = &self.shared;
         // Evaluated here (or a local stored cell): foreign inputs fetched, inputs gated, and the slices a
         // read needs fetched first and kept when the evaluation answers (item 12).
-        let (reply, ctx) = match crate::fetch::with_eval_at(target.asof().map(str::to_string), || {
-            s.evaluating(|| mesh.cell(rest, None))
-        }) {
+        let (answered, kept) = datumesh_engine::kept_at_limit(|| {
+            crate::fetch::with_eval_at(target.asof().map(str::to_string), || s.evaluating(|| mesh.cell(rest, None)))
+        });
+        let (reply, ctx) = match answered {
             Ok(answered) => answered,
             Err(stop) => return Ok(stop.into_reply()),
         };
@@ -1362,7 +1363,11 @@ impl Resolver {
         }
         // A Python function (stage P1): the fault's or the failure's detail. (Every other row of the table the evaluation
         // computed was answered and stored by the same engine request: `datumesh_engine::also_computed`, 0.7.1.)
-        if let Some(d) = ctx.limit.filter(|_| engine_refusal).map(fetch::over_the_limit).or(ctx.py_detail) {
+        let over = |fuel| match target.asof() {
+            Some(_) => fetch::past_over_the_limit(fuel),
+            None => fetch::over_the_limit(fuel, kept),
+        };
+        if let Some(d) = ctx.limit.filter(|_| engine_refusal).map(over).or(ctx.py_detail) {
             reply.detail = Some(d);
         }
         Ok(reply)
@@ -2884,6 +2889,7 @@ pub(crate) fn build_mesh(shared: &Arc<Shared>, aliases: &AliasMap, base_url: Opt
     let builder = Mesh::builder(c, shared.store.clone())
         .without_formula()
         .kept_megabytes(shared.config.kept_mb)
+        .keep_at_limit(true)
         .clock(shared.clock.clone())
         .runtime(rt);
     // Python functions (stage P1): behind the cargo feature, with the same reads in front of them.

@@ -949,13 +949,38 @@ impl Gated {
     }
 }
 
-/// What an answer says when its evaluation reached the fuel of one question (15.12). The envelope's code is
-/// `E_EVAL_UNAVAILABLE` and it has no member for more (5.5); the formula's own code for it is `E_FORMULA_BUDGET` (15.11).
-/// A figure already worked out is an input held, whose own reads are not counted again, so asking in parts helps.
-pub(crate) fn over_the_limit(fuel: u64) -> String {
+/// What a question says when it reached the limit of steps, having kept `kept` figures it had finished
+/// (`datumesh_engine::kept_at_limit`). Asked again it goes on from those; with none it stops at the same place, so only a
+/// part asked first helps.
+pub(crate) fn over_the_limit(fuel: u64, kept: Option<u64>) -> String {
+    let fuel = thousands(fuel);
+    match kept {
+        Some(n) if n > 0 => {
+            let figures =
+                if n == 1 { "The one figure".to_string() } else { format!("The {} figures", thousands(n)) };
+            let are = if n == 1 { "is" } else { "are" };
+            format!(
+                "E_FORMULA_BUDGET: one question may take {fuel} steps, and this one needs more. {figures} it had finished \
+                 {are} kept and not counted again: ask the same question again, and it goes on from there."
+            )
+        }
+        Some(_) => format!(
+            "E_FORMULA_BUDGET: one question may take {fuel} steps, and this one needs more. It had finished no figure on \
+             the way, so asking the same again stops at the same place. Ask it in parts first (a shorter range of dates, \
+             fewer rows): what a part works out is kept and not counted again."
+        ),
+        None => format!(
+            "E_FORMULA_BUDGET: one question may take {fuel} steps, and this one needs more. Ask it in parts first (a \
+             shorter range of dates, fewer rows): what a part works out is kept and not counted again."
+        ),
+    }
+}
+
+/// What a question as of a named time says when it reached the limit: such a question keeps nothing.
+pub(crate) fn past_over_the_limit(fuel: u64) -> String {
     format!(
-        "E_FORMULA_BUDGET: one question may take {} steps, and this one needs more. Ask it in parts first (a shorter \
-         range of dates, fewer rows): what a part works out is kept and not counted again.",
+        "E_FORMULA_BUDGET: one question may take {} steps, and this one needs more. A question with an asof keeps nothing, \
+         so asking the same again does the same work: ask for a part of it (a shorter range of dates, fewer rows).",
         thousands(fuel)
     )
 }

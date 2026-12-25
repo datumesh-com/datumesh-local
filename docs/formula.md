@@ -211,6 +211,16 @@ Each of these is refused when the function is defined (or a `calc` is checked), 
 - **Stored functions with no arguments work**, as formula functions do (`"args": {}, "order": []`): read them as
   `local/total()`.
 
+**One question may take 10,000,000 steps** (`E_FORMULA_BUDGET`). A step is about one row read or one operation on it. What
+the question had finished when it stopped is kept, at most 10,000 new figures each time, so a long chain of days gets to its
+end by asking the same question again; the message says how many were kept. Three cases do not get further that way, and the
+message then says to ask for a part first:
+
+- one figure that needs more steps than the limit by itself;
+- a figure that does its own work before it reads the figure below it: read the day before first, as
+  `local/balance(day: day - 1d) + local/movement(day: day)` does, with the day's rows in a figure of their own;
+- a question with an `asof`, and a what-if: they keep nothing.
+
 ## Classes: methods, groups and links
 
 Provisional (the class layer); SPEC.md 15.13 and 16.3 are the authority. A read of a class's method is written on an
