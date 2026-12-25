@@ -5,8 +5,8 @@
 //! (`limit_named.rs` stays as it is). The world of `limit_named.rs`.
 //!
 //! 1. the single `whatif` through the MCP tool, the command line and `serve`; 2. `requests` with one figure over the limit among two good
-//! ones, first and last: only that item has the error, with this text, and the good ones have their values; 3. `get` of the same
-//! figure keeps the old text; 4. `solve` keeps its own (limit_solve.rs).
+//!    ones, first and last: only that item has the error, with this text, and the good ones have their values; 3. `get` of the same
+//!    figure keeps the old text; 4. `solve` keeps its own (limit_solve.rs).
 
 #![cfg(unix)]
 
@@ -156,7 +156,7 @@ fn serve_whatif_over_the_limit_has_the_scenario_text_in_the_detail() {
 }
 
 /// 2. `requests` with one figure over the limit among two good ones, first and last: only that item has the error, with this text, and
-/// the good ones have their values (each figure has the limit to itself).
+///    the good ones have their values (each figure has the limit to itself).
 #[test]
 fn requests_with_one_figure_over_the_limit_give_that_item_the_error_only() {
     let (_d, home) = home();
