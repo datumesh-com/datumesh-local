@@ -18,7 +18,7 @@ use datumesh_core::json::Value;
 use datumesh_core::{Cell, Manifest, Receipt};
 use datumesh_engine::{Answer, Clock, Engine};
 use datumesh_formula::definition::{define_function, Callee, Callees};
-use datumesh_formula::{Node, NodeId, ReadArg};
+use datumesh_formula::{Node, ReadArg};
 use datumesh_store::Store;
 
 use crate::files::FixedClock;
@@ -49,27 +49,6 @@ struct StoreCallees(Arc<dyn Store + Send + Sync>);
 impl Callees for StoreCallees {
     fn callee(&self, name: &str, at: &str) -> Result<Option<Callee>, String> {
         (*self.0).callee(name, at)
-    }
-}
-
-/// The children of a node, for the walk of a body.
-fn kids(n: &Node) -> Vec<NodeId> {
-    match n {
-        Node::Op { args, .. } => args.clone(),
-        Node::If { cond, then, els } => vec![*cond, *then, *els],
-        Node::Let { value, body, .. } => vec![*value, *body],
-        Node::Read { args, .. } => args
-            .iter()
-            .flat_map(|(_, a)| match a {
-                ReadArg::Expr(e) => vec![*e],
-                ReadArg::Range(lo, hi) => vec![*lo, *hi],
-                ReadArg::Open => Vec::new(),
-            })
-            .collect(),
-        Node::Dispatch { on, args, .. } => std::iter::once(*on).chain(args.iter().map(|(_, n)| *n)).collect(),
-        Node::Call { args, named, .. } => args.iter().copied().chain(named.iter().map(|(_, n)| *n)).collect(),
-        Node::Lambda { body, .. } => vec![*body],
-        _ => Vec::new(),
     }
 }
 
@@ -105,7 +84,7 @@ fn reads_of(ast: &datumesh_formula::Ast, params: &BTreeSet<String>) -> Vec<ReadO
             }
             out.push(ReadOf { callee: fn_name.clone(), given });
         }
-        stack.extend(kids(node));
+        stack.extend(ast.children(id));
     }
     out
 }

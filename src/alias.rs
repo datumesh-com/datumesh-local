@@ -189,7 +189,7 @@ impl AliasMap {
 
     /// The full name of `name`: a full name as it is; a bare name's entry; the longest
     /// matching prefix replaced; otherwise unchanged. A call's keys are read the same way (see
-    /// [`AliasMap::expand_inside`]).
+    /// `expand_inside`).
     pub fn expand(&self, name: &str) -> String {
         match name.find('(') {
             Some(i) if !name.starts_with("cell://") => {

@@ -9,7 +9,16 @@
   (the text says "left out"; a mesh's `/slice` counts its page). There is no `calc` call when an id was left out: it would
   fail on it. An argument with no ids is refused with `E_FORMULA_UNBOUNDED` and what to do.
 - **`whatif` takes such a slice** of this machine's methods: a value for each member, no receipt.
-- **`prefetch` of another mesh's computed slice** holds the members' receipts, not as versions of stored cells.
+- **`prefetch` of another mesh's computed slice** holds the members' receipts, not as versions of stored cells, and says how
+  many ids the mesh left out (`omitted`, only when there are any). A page with no member and a `next` no longer ends the walk.
+- **A slice's `next` asks for the slice the request named.** For a slice of more than a page read with an `asof` or a pin,
+  `next` was the bare call, so the second page answered as of now, and by the name's present binding. It now carries both. A
+  request that names neither has the `next` it had. The `calc` call it suggests has the `asof` too (`{"formula", "asof"}`),
+  and is left out for a slice pinned to another function than the name is bound to, which a formula cannot name.
+- **A slice of this machine as of an instant** leaves out a member first published after it; it failed with
+  `E_FOREIGN_UNAVAILABLE`. For another mesh's slice, a cell is left out only when its host answers `not_covered`; any other
+  answer without a receipt (an error, `unlicensed`, `pending`) fails the read with its code and the cell.
+- `calc` and `publish --to-folder` find the reads inside an object value's keys (`Ast::children`, unreleased datumesh-formula).
 - Needs the unreleased datumesh-http (`/slice` of a computed method, for `serve`).
 
 ## 0.7.1 (2026-12-23)

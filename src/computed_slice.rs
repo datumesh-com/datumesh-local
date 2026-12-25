@@ -137,7 +137,7 @@ impl Resolver {
     }
 }
 
-/// The `next` of a computed slice's page: the slice's call, with the instant the request named and the page.
+/// The `next` of a slice's page: the slice's call, with the instant the request named and the page.
 pub(crate) fn next_page(call: &str, asof: Option<&str>, page: usize, per_page: usize, count: usize) -> Option<Value> {
     (page.saturating_mul(per_page) < count).then(|| {
         let at = asof.map(|a| format!("asof={a}&")).unwrap_or_default();

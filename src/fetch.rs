@@ -1342,7 +1342,15 @@ impl Shared {
                     );
                     url = Some(next.clone());
                 }
-                _ => break,
+                // A page with no member and a `next` (5.6): the list goes on, after the same member.
+                (Some(next), None) if *next != u => url = Some(next.clone()),
+                (Some(_), None) => {
+                    return Err(Stop::Remote(ClientError {
+                        code: ErrorCode::Envelope,
+                        detail: format!("{rest}: a page with no member names itself as the next"),
+                    }))
+                }
+                (None, _) => break,
             }
         }
         Ok(out)
