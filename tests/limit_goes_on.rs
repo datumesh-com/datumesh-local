@@ -347,3 +347,52 @@ fn g7_a_list_that_stops_does_not_work_its_days_out_again() {
     let total = rows(&home) - start;
     assert!((120..=125).contains(&total), "120 days (and the minimum) worked out once each: {total} rows");
 }
+
+// ---- 8 ---------------------------------------------------------------------------------------------------------------------
+
+/// 8. After a correction that changes no day (a row recorded again as -1: `v ^ 1024` is 1 again, so every day's receipt still cites the old list, and the
+///    old checks are not trusted), the stopped question says "kept" and "ask the same question again", not "no figure": the days it ran again got a
+///    trusted check, so asking on goes on and it answers. (SEEN on a real home: 365 balances, one corrected cell, `Some(0)` said, and false.)
+#[test]
+fn g8_a_correction_that_changes_no_day_still_says_what_was_kept_and_goes_on() {
+    let (_d, home) = home();
+    // Held: the 120 days, in the questions it takes.
+    for _ in 0..5 {
+        let (code, _, _) = dm(&home, &["--offline", "get", WHOLE]);
+        if code == 0 {
+            break;
+        }
+    }
+    let (code, out, err) = dm(&home, &["--offline", "get", WHOLE]);
+    assert_eq!(code, 0, "setup: the whole is held: {out}\n{err}");
+    // One row recorded again with the same value, later; the old marks are spoiled (as an older program's checks would be).
+    {
+        let mut c = Config::in_dir(&home).unwrap();
+        c.offline = true;
+        let at = "2026-12-02T10:00:00.000000Z";
+        let r = Resolver::open_with_clock(c, ManualClock::new(at)).unwrap();
+        let tmp = TempDir::new("limit-goes-on-correction");
+        // Recorded as -1: `v ^ 1024` gives 1 again, so the list changes and no day does (the same value again would change no member's value).
+        let line = row_line(1).replace(T_PUB, at).replace(r#""value": "1""#, r#""value": "-1""#);
+        r.publish(&jsonl(&tmp, "correction.jsonl", &[&line])).unwrap();
+    }
+    rusqlite::Connection::open(home.join("store.sqlite"))
+        .unwrap()
+        .execute("UPDATE computed_checks SET mark = ''", [])
+        .unwrap();
+    let mut answer = None;
+    let mut stops = 0;
+    for _ in 0..6 {
+        let (code, out, err) = dm(&home, &["--offline", "get", WHOLE]);
+        if code == 0 {
+            answer = Some(value_of(&out));
+            break;
+        }
+        stops += 1;
+        goes_on(&err);
+        assert!(!err.to_ascii_lowercase().contains("no figure"), "the days it ran again are kept: {err}");
+    }
+    eprintln!("limit_goes_on: g8: {stops} questions stopped after the correction");
+    assert!(stops >= 1, "the correction made the figures run again, so a question stops");
+    assert_eq!(answer.expect("asked on, it answers"), "100");
+}
