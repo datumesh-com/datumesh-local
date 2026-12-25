@@ -47,6 +47,14 @@ const TABLE: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Groups and links (provisional, the class layer)",
+        &[
+            ("`group(slice, by, aggregate)`", "Per value of `by`, the aggregate of the members of `slice` that have it, keyed by that value; a member with no `by` is `E_FORMULA_ABSENT` (15.13)."),
+            ("`via(link, target)`", "For each member of `link`, the value of `target` at the thing it names; `E_FORMULA_ABSENT` when there is none (15.13)."),
+            ("`recorded(link, target)`", "For each member of `link`, whether `target` has a member at the thing it names (15.13)."),
+        ],
+    ),
+    (
         "Time of the evaluation",
         &[
             ("`otherwise(x, fallback)`", "`x`, or `fallback` when `x` is `E_FORMULA_EMPTY` or `E_FORMULA_ABSENT`."),

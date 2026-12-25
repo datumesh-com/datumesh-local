@@ -824,6 +824,16 @@ impl Resolver {
         }
         let aliases = self.aliases_at(request_asof(request).as_deref());
         let text = aliases.expand_prefix(request);
+        // An object named inside a key of this machine that is no class bound here: the error names that part, not
+        // the whole request.
+        for inner in AliasMap::inner_calls(&text) {
+            if host_of(&inner) == s_host(self) && self.shared.store.resolve_class(&inner, END).ok().flatten().is_none()
+            {
+                return Err(Error::Request(format!(
+                    "{inner}: no class of that name is bound here (inside a key of {trimmed})"
+                )));
+            }
+        }
         // A page past the first of a slice (`<slice>?page=<n>`, datumesh-local 0.5.3, A3): the slice's own answer,
         // which cuts the page. The call's parse does not take the query, so the request is not parsed as a call.
         if is_slice_page(&text) {
@@ -2604,6 +2614,10 @@ fn args_of(line: &Value) -> datumesh_core::Args {
         }
     }
     args
+}
+
+fn s_host(r: &Resolver) -> &str {
+    r.shared.config.host.as_str()
 }
 
 /// Index rows written in one transaction (see `Resolver::publish_cells`).

@@ -193,7 +193,7 @@ fn http_get(addr: std::net::SocketAddr, path: &str) -> (u16, Vec<u8>) {
 }
 
 /// `serve`: the page's `next` pins the asof (SPEC 5.6) and its following page, asked on this server, is as of the same
-/// instant. (The link points at `https://local.invalid/...`, which cannot be followed: its path and query are.)
+/// instant. (`serve` rewrites the link onto its own address, `http://127.0.0.1:<port>/slice/...`: it is followed from `/slice/` on.)
 #[test]
 fn serve_next_keeps_the_asof() {
     let w = world("sn-serve", true, false);
@@ -213,7 +213,7 @@ fn serve_next_keeps_the_asof() {
     let one = json::parse(&body).unwrap();
     let next = one.get("next").and_then(Value::as_str).unwrap_or_else(|| panic!("a next: {}", jcs(&one))).to_string();
     assert!(next.contains(&format!("asof={ASOF}")), "{next}");
-    let rest = next.split_once("local.invalid").map(|x| x.1).unwrap_or(&next).to_string();
+    let rest = next[next.find("/slice/").expect("a /slice/ path")..].to_string();
     let (status, body) = http_get(addr, &rest);
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     let two = json::parse(&body).unwrap();
