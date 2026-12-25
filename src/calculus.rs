@@ -397,7 +397,13 @@ impl Resolver {
         if let Some(why) = ctx.unavailable {
             return Err(Error::ForeignUnavailable(why));
         }
-        let answer = answer.map_err(engine_error)?;
+        let answer = answer.map_err(|e| match (e, ctx.limit) {
+            // The engine's answer is the same for a search that found nothing and one the limit ended (5.9).
+            (EngineError::WhatifNoSolution, Some(fuel)) => {
+                Error::Client { code: "not_covered".into(), detail: crate::fetch::search_over_the_limit(fuel) }
+            }
+            (e, _) => engine_error(e),
+        })?;
         // This process's own writes: told, then accounted for (not caught up, which would clear the memo).
         let mesh = self.mesh_now();
         for c in &ctx.added {

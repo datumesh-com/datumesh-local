@@ -38,6 +38,8 @@ struct Setup {
     clock: Arc<ManualClock>,
     r: Resolver,
     key: PathBuf,
+    /// The resolver's home: declared last, so that the resolver is dropped before its home is removed.
+    _dir: TempDir,
 }
 
 fn setup() -> Setup {
@@ -49,7 +51,7 @@ fn setup() -> Setup {
     let key = tmp.path().join("namespace.key");
     std::fs::write(&key, format!("{}\n", hex(&[42u8; 32]))).unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    Setup { up, tmp, clock, r, key }
+    Setup { up, tmp, clock, r, key, _dir: dir }
 }
 
 fn plan(t: &Setup, names: &[&str], export: Option<PathBuf>) -> RootPlan {
@@ -96,6 +98,15 @@ fn a_test_with_a_withdrawn_input_defines_roots_and_imports() {
     let d = t.r.get(&format!("{NS}/fact(n: 3)")).unwrap();
     assert_eq!(d.status, 200, "{}", String::from_utf8_lossy(&d.body));
     assert_eq!(s(&receipt(&d.body), "value"), "6");
+}
+
+/// A plain value for the function's own cell as an input, at its first definition: `{"local/fact(n: 2)": "2"}`.
+#[test]
+fn a_plain_value_for_the_functions_own_cell_is_an_input_at_first_definition() {
+    let t = setup();
+    let extra = r#",{"call":"local/fact(n: 3)","inputs":{"local/fact(n: 2)":"2"},"expect":"6"}"#;
+    t.r.define_formula_with_tests("local/fact", FACT, &sig(), &tests(extra))
+        .unwrap_or_else(|e| panic!("a plain value as the input of the function's own cell: {e:?}"));
 }
 
 // (b) -------------------------------------------------------------------------------------------------------------------------

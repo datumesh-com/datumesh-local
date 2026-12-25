@@ -356,9 +356,10 @@ impl Resolver {
                 };
                 let mut typed = Vec::new();
                 for (key, v) in given {
-                    let kcall = self.call_of(key, None)?;
+                    // An input may name the function itself, which is not bound at its first definition.
+                    let kcall = self.call_of(key, Some((name, d)))?;
                     let iname = format!("{}/{}", kcall.cell.ns, kcall.cell.fn_name);
-                    let ty = self.returns_of(&iname)?;
+                    let ty = if iname == name { returns } else { self.returns_of(&iname)? };
                     if kcall.cell.args.values().any(|a| matches!(a, Arg::Slice)) {
                         // A slice (item 14): its members, each a cell of it with a plain literal value.
                         let members = members_of(v).ok_or_else(|| {
@@ -368,8 +369,9 @@ impl Resolver {
                         })?;
                         let mut kept = Vec::new();
                         for (mk, mv) in members {
-                            let mcall = self.call_of(mk, None).map_err(|_| {
-                                Error::Request(format!("{p}.inputs: member {mk} is not a cell of {key}"))
+                            let mcall = self.call_of(mk, Some((name, d))).map_err(|e| match e {
+                                Error::Store(_) => e,
+                                _ => Error::Request(format!("{p}.inputs: member {mk} is not a cell of {key}")),
                             })?;
                             let same = mcall.cell.ns == kcall.cell.ns
                                 && mcall.cell.fn_name == kcall.cell.fn_name

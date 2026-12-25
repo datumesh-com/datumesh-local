@@ -1332,7 +1332,11 @@ impl McpServer {
             Err(Error::Client { code, detail }) if code == "not_covered" => Err(ToolError {
                 code: Some("not_covered".into()),
                 detail: format!("not_covered: {detail}"),
-                body: Some(obj(vec![("error", s("not_covered")), ("fault", s(detail))])),
+                // The fault is its code; what more there is to say of it stands in the text.
+                body: Some(obj(vec![
+                    ("error", s("not_covered")),
+                    ("fault", s(detail.split(':').next().unwrap_or_default())),
+                ])),
             }),
             Err(e) => Err(e.into()),
         }
