@@ -96,7 +96,7 @@ features = ["resolver"]
 # THIS BRANCH ONLY, never in a release: the class-layer branches of the libraries, until they are on crates.io.
 [patch.crates-io]
 datumesh-core = { git = "https://github.com/datumesh-com/datumesh-core", rev = "058612812858cad869666947e3354747ac09c049" }
-datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "51a0d71b685700772e63188c80fb43a8be709b26" }
+datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "76f5456f66ebd881d3ba41230b3eb9ebfd6292fa" }
 datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "67d034689637a07bddc4d37ec7dbad8c9f68ad5d" }
-datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "80d2e212be9d2cc5d460b2112679eb2ffb731098" }
-datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "fca3f70c8af79f83907e2303ab3021d69f4bf262" }
+datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "822b477f44d3ffabc3cf3c1f8e241ecbe55a2269" }
+datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "651263e07b8ceb2bee70660dbe8b4d5821bde79d" }
