@@ -29,6 +29,8 @@
 - **A test's `inputs` take `{"withdrawn": "<reason>"}`** for a cell, in the mesh's form and with its checks: the cell has no value in
   that test. So a function that reads itself and never lacks a value, such as a factorial, can have the test of its absent case that
   a public mesh asks for, and be rooted and imported. An input may name the function itself at its first definition.
+- **A home that cannot be read is told as that** in `define` with tests, `whatif` and the other places that take a call:
+  `store: <call>: <what the store says>`, where the text was `<call>: env`.
 - **The check before a public publish counts a computed cell that comes to nothing as absent**, as the mesh does: a balance whose
   earlier day has no value was listed as missing its test.
 
