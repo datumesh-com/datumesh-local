@@ -43,10 +43,10 @@ $ datumesh serve        # http://127.0.0.1:7733, the mesh's endpoints over the l
 |---|---|
 | `get <request>...` | the envelope (SPEC 5.5) of each, on stdout; a line per answer on stderr (outcome, source, signer, label). A slice of more than 100 members gives a summary, its first 100 members and the `calc` call that aggregates it. A slice of a computed method is a list too, over the ids its definition lists (`extent`): an id with no value is left out, and `omitted` says how many of the whole list and why (provisional) |
 | `calc <formula> [--asof <instant>] [--remote]` | a formula over cells, answered in one call with its lineage, on stdout. Its result type is the body's: a text, date, instant or boolean result is answered with its type and value (since 0.5.2), a number with its unit. Here, the result is kept as the local function `local.invalid/calc_<h>` (`<h>` the first 16 hex digits of the SHA-256 of the canonical formula), so the same calculation is not run twice; with `--remote`, the forward mesh's `x_calc` evaluates it in a scope and nothing is kept |
-| `define <name> --formula <source> --signature <json> [--tests <json array>]` | a formula function (also `--stored`, `--descriptor <file>`). A test's `inputs` may give a slice as `{"<slice call>": {"members": {}}}` (empty) or with a members map of cell calls to plain literals (since 0.5.2) |
+| `define <name> --formula <source> --signature <json> [--tests <json array>]` | a formula function (also `--stored`, `--descriptor <file>`). A test's `inputs` may give a slice as `{"<slice call>": {"members": {}}}` (empty) or with a members map of cell calls to plain literals (since 0.5.2), and a cell as `{"withdrawn": "<reason>"}`: it has no value in the test, as when a function that reads itself finds no earlier step |
 | `help <command>`, `<command> --help`, `help formula` | the usage of a command; `help formula` prints the formula language's reference page (`docs/formula.md`) |
 | `define <name> --class <file>` | a class (16.1: keys, methods, order, steward), under `local/` only (owner `local.invalid`) |
-| `publish <file.jsonl>` | `define` plus `put_version` for stored cells, under `local/` only (the `publish-stored` format); class lines too |
+| `publish <file.jsonl>` | `define` plus `put_version` for stored cells, under `local/` only (the `publish-stored` format); class lines too. A member that is not read is told on standard error; a slip of a definition's member (`bonud` for `bound`) is refused |
 | `import-table <source> ...` | a CSV, TSV or JSONL file, or a database table, as one signed cell a row; see [Import a table](#import-a-table) and `docs/publish-to-folder.md` |
 | `describe <id>` | a class name, a key encoding, an object id, a short id or a cell id (16.8): the answer on stdout, exit 0 for 200, 3 for anything else; a function's tests after it, read from its page `https://<host>/fn/<full name>?format=json` |
 | `licence accept <licence>`, `licence list`, `licence revoke <licence>` | accept a restricted licence on this machine (see [Licence acceptance](#licence-acceptance)); the register's clauses and licence hash are shown first |
@@ -141,6 +141,26 @@ depends on where it is written (from the source, `src/alias.rs`, `src/calc.rs`, 
   whatever `host` is. With a host set, write `@local/f(...)` or the full `<host>/f(...)` in a body.
 - In a Python script's names (`datumesh.slice("local/ledger", ...)`) it means `<host>/`.
 - `calc` keeps its result as `local.invalid/calc_<h>` whatever the host.
+
+## Warming the regular figures (provisional)
+
+`datumesh warm <file> --day <date>` asks the figures a pack names in one file (`figures/1`: day rules, period rules and entries
+with a method, its objects, its days and arguments) so that a later question finds them worked out and kept. Each figure is an
+ordinary read, so nothing new is signed or stored; the command orders the entries by what their formulas read and by `after`,
+takes days oldest first, and says at the end how many figures it made, found and failed, and which entries hit the limit.
+`--list` prints the expanded list (every day and object written out) and asks nothing; `--only <entry>` asks one entry and what
+it needs.
+
+- **Questions and parts.** A figure is asked as one question. For an entry with `"ask": "last"` (a chain by day, where the
+  balance of a day reads the day before) only the last day of each object is asked, and a question that reaches the limit is cut
+  into ascending pieces. For every other entry the end line's `parts` is the number of questions, one for each figure, so it
+  says nothing about how a range was cut.
+- **A view argument left out** takes the default its method declares. A literal default (a far date for "everything entered so
+  far") is one name for the figure; a default of the asof is a new name every day, which a warm-up would lose each night, so
+  `warm` refuses it. Say a day in `fixed` for a pack that declares no default.
+- **Objects `"all"`** are the class's own list (`extent.from`); only a class with no list is taken by its extent's function or its
+  first stored method with exactly its keys, and the end line says which.
+- The `fuel` member of config.json, which lowers the limit, exists only in a build with the cargo feature `test-switches`.
 
 ## Two machines
 

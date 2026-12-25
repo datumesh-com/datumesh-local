@@ -182,6 +182,11 @@ pub(crate) fn code_name(e: &ClientError) -> &'static str {
     }
 }
 
+/// Whether the host's bindings resource answered `404`: it has no such name, which is its answer and no failure.
+pub(crate) fn no_such_binding(e: &ClientError) -> bool {
+    e.code == ErrorCode::InputUnavailable && e.detail.contains("?name=") && e.detail.ends_with(": status 404")
+}
+
 /// Records a failed read of the evaluation in progress.
 fn note_remote(c: &mut Ctx, e: &ClientError) {
     if is_rate_limited(e) {
@@ -1636,6 +1641,18 @@ impl Inputs for Through<'_> {
             members.push(Member::new(r.cell().args.clone(), input));
         }
         members.sort_by(|a, b| cmp_args(&a.args, &b.args));
+        Ok(members)
+    }
+
+    fn read_slice_at(
+        &mut self,
+        fn_name: &str,
+        pattern: &SlicePattern,
+        cells: &[Args],
+    ) -> Result<Vec<Member>, EvalError> {
+        self.name(fn_name)?;
+        let members = self.inner.read_slice_at(fn_name, pattern, cells)?;
+        self.shared.gate_check_all(&self.function, members.iter().map(|m| m.input.receipt_hash.as_str()))?;
         Ok(members)
     }
 

@@ -298,7 +298,7 @@ impl Resolver {
             }),
         };
         if target.cell.is_slice() {
-            if let Some(cells) = self.computed_cells(&target.cell)? {
+            if let Some(cells) = self.computed_cells(&target.cell, asof)? {
                 if solve.is_some() || !is_unrooted(host_of(&target.cell.ns)) {
                     let why = if solve.is_some() { "with solve" } else { "of another mesh's method" };
                     return Err(Error::Request(format!("whatif {why} takes one cell, not a slice: name one member")));
