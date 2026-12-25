@@ -136,6 +136,14 @@ pub(crate) fn publish_to_folder(
             }
         }
     }
+    // A definition line's member that is not read is refused; a cell line's is told, once for each name.
+    let mut unread = datumesh_http::publish::UnreadMembers::default();
+    for (l, at) in lines.iter().zip(&places) {
+        datumesh_http::publish::check_definition_line(l).map_err(|e| Error::Request(format!("{at}: {e}")))?;
+        if l.get("cell").is_some() {
+            unread.see(l, || at.clone());
+        }
+    }
     // Without --own, every cell line says where its data came from (a relay's `source`); checked before a key is made.
     if !own {
         let cells: Vec<&String> =
@@ -173,6 +181,7 @@ pub(crate) fn publish_to_folder(
     }
     // The notes (units, a key made) are said once the run's refusals have been judged: a refused run says its refusal first.
     let mut notes: Vec<String> = crate::units::publish_notes(&lines);
+    notes.extend(unread.warnings().iter().map(|w| format!("warning: {w}")));
 
     // The key: the one given, or this host's key in the configuration (made when absent, and said so on stderr).
     let key_path = match key_arg {

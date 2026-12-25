@@ -846,6 +846,7 @@ fn run_inner(
             };
             // The parent of a class file, when it was given by name: printed back with its hash.
             let mut parent = None;
+            let mut days = None;
             let d = if let Some(src) = a.value("--formula") {
                 let sig = sig.ok_or_else(|| Failure::Usage("--formula needs --signature".into()))?;
                 match &tests {
@@ -877,13 +878,18 @@ fn run_inner(
             } else if let Some(f) = a.value("--descriptor") {
                 r.define(name, &std::fs::read(f).map_err(io)?)?
             } else if let Some(f) = a.value("--class") {
-                let (d, p) = r.define_class_noting(name, &std::fs::read(f).map_err(io)?)?;
+                let text = std::fs::read(f).map_err(io)?;
+                let (d, p) = r.define_class_noting(name, &text)?;
                 parent = p;
+                days = json::parse(&text).ok().as_ref().and_then(crate::classes::days_of);
                 d
             } else {
                 return Err(Failure::Usage("define: --formula, --stored, --python, --descriptor or --class".into()));
             };
             let kept = r.tests_of(&d.fn_hash)?.len();
+            for w in &d.warnings {
+                writeln!(err, "warning: {w}").map_err(io)?;
+            }
             let mut members = vec![
                 ("bound".into(), Value::Bool(d.bound)),
                 ("fn_hash".into(), s(d.fn_hash)),
@@ -894,6 +900,7 @@ fn run_inner(
                 members
                     .push(("parent".into(), Value::Object(vec![("hash".into(), s(phash)), ("name".into(), s(pname))])));
             }
+            members.extend(days.map(|d| ("applies_from".into(), d)));
             jline(out, Value::Object(members))?;
             Ok(0)
         }
@@ -984,6 +991,9 @@ fn run_inner(
                 }
             }
             let p = r.publish(std::path::Path::new(file))?;
+            for w in &p.warnings {
+                writeln!(err, "warning: {w}").map_err(io)?;
+            }
             jline(
                 out,
                 Value::Object(vec![

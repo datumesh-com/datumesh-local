@@ -1,8 +1,8 @@
 //! The tests of a defined function (CONTRACT-build2-part3-calculus E5 and E6, the local side).
 //!
 //! A test is kept in the format of E5 with full names, as `define` normalises it:
-//! `{"test": <name>, "call": <call>, "asof"?: <instant>, "inputs"?: {<call>: {"type", "value"}},
-//! "expect": {"type", "value"} | {"fault": <code>}}`. The kept tests travel with the function: in
+//! `{"test": <name>, "call": <call>, "asof"?: <instant>, "inputs"?: {<call>: {"type", "value"} |
+//! {"withdrawn": <reason>}}, "expect": {"type", "value"} | {"fault": <code>}}`. The kept tests travel with the function: in
 //! the rooting bundle and the publish bundle, where their names are rewritten to the namespace
 //! ([`rooted_test`]).
 //!
@@ -10,7 +10,8 @@
 //! function's body is covered by a test, and every branch arm is taken by some test. The
 //! evaluation of the tests is the formula evaluator's own, with the arms recorded
 //! ([`datumesh_formula::coverage`]). A test's inputs are the ones it gives, or else the real cells
-//! at its asof, which are fetched when a read finds none.
+//! at its asof, which are fetched when a read finds none. A withdrawn input is a cell with no value in the test, whatever
+//! is recorded: it reaches the absent case of a function that reads itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -65,7 +66,28 @@ struct Spec {
     /// A slice input's members (datumesh-local 0.5.2, item 14): the slice's call, and each member's
     /// call with its value.
     slices: Vec<(String, Vec<(String, Scalar)>)>,
+    /// The calls of the cells the test withdraws.
+    withdrawn: Vec<String>,
     expect: Expect,
+}
+
+/// Checks a test input that withdraws a cell, `{"withdrawn": "<reason>"}`, as the mesh does (datumesh-http's tests): that
+/// member and no other, a non-empty string of at most 1,024 bytes without control characters.
+fn check_withdrawn(v: &Value) -> Result<(), &'static str> {
+    if !matches!(v, Value::Object(m) if m.len() == 1) {
+        return Err("a withdrawn input has the member withdrawn and no other");
+    }
+    match v.get("withdrawn") {
+        Some(Value::String(text)) if !text.is_empty() && text.len() <= 1024 && !text.chars().any(char::is_control) => {
+            Ok(())
+        }
+        _ => Err("withdrawn is a non-empty string of at most 1024 bytes without control characters"),
+    }
+}
+
+/// A cell of a function, as a test run tells one from another.
+fn cell_key(name: &str, args: &FormulaArgs) -> String {
+    format!("{name}{args:?}")
 }
 
 /// A slice input's members, when the input is `{"members": {<call>: <value>, ...}}` and nothing else
@@ -132,6 +154,8 @@ struct Probe<'a> {
     misses: BTreeSet<String>,
     /// The slices read with no members: their names.
     empty: BTreeSet<String>,
+    /// The cells the test withdraws ([`cell_key`]).
+    withdrawn: BTreeSet<String>,
 }
 
 impl Probe<'_> {
@@ -156,10 +180,20 @@ impl World for Probe<'_> {
     }
 
     fn read(&mut self, cell: &CellKey, at: Option<&str>) -> Result<Option<Version>, Stop<Infallible>> {
-        if let Some(v) = World::read(&mut self.world, cell, at)? {
-            return Ok(Some(v));
+        let key = cell_key(&cell.name, &cell.args);
+        if self.withdrawn.contains(&key) {
+            self.misses.insert(cell.name.clone());
+            return Ok(None);
         }
-        let key = format!("{}{:?}", cell.name, cell.args);
+        match World::read(&mut self.world, cell, at) {
+            Ok(None) => {}
+            // A computed cell that comes to nothing, an earlier step of the function itself too, is absent as a recorded one.
+            Err(Stop::Code(Code::Absent)) => {
+                self.misses.insert(cell.name.clone());
+                return Err(Stop::Code(Code::Absent));
+            }
+            done => return done,
+        }
         if self.tried.insert(key) {
             if let Some(receipt) = self.fetch(cell) {
                 if self.world.add_receipt(&receipt).is_ok() {
@@ -172,11 +206,20 @@ impl World for Probe<'_> {
     }
 
     fn members(&mut self, slice: &SliceKey) -> Result<Vec<(FormulaArgs, Version)>, Stop<Infallible>> {
-        let m = World::members(&mut self.world, slice)?;
+        let mut m = World::members(&mut self.world, slice)?;
+        m.retain(|(args, _)| !self.withdrawn.contains(&cell_key(&slice.name, args)));
         if m.is_empty() {
             self.empty.insert(slice.name.clone());
         }
         Ok(m)
+    }
+
+    fn members_at(
+        &mut self,
+        slice: &SliceKey,
+        cells: &[FormulaArgs],
+    ) -> Result<Vec<(FormulaArgs, Version)>, Stop<Infallible>> {
+        World::members_at(&mut self.world, slice, cells)
     }
 
     fn versions(&mut self, cell: &CellKey, from: &str, to: &str) -> Result<Vec<Version>, Stop<Infallible>> {
@@ -350,8 +393,14 @@ impl Resolver {
                         ));
                         continue;
                     }
-                    let text = literal_text(v)
-                        .ok_or_else(|| Error::Request(format!("{p}.inputs: {key} is a plain literal")))?;
+                    if v.get("withdrawn").is_some() {
+                        check_withdrawn(v).map_err(|e| Error::Request(format!("{p}.inputs: {key}: {e}")))?;
+                        typed.push((aliases.expand_prefix(key), v.clone()));
+                        continue;
+                    }
+                    let text = literal_text(v).ok_or_else(|| {
+                        Error::Request(format!("{p}.inputs: {key} is a plain literal, or {{\"withdrawn\": <reason>}}"))
+                    })?;
                     let scalar =
                         Scalar::from_lexical(ty, &text).map_err(|e| Error::Request(format!("{p}.inputs: {e}")))?;
                     typed.push((aliases.expand_prefix(key), scalar.to_value()));
@@ -450,6 +499,11 @@ impl Resolver {
                     world.add_receipt(&receipt).map_err(|e| Error::Define(e.to_string()))?;
                 }
             }
+            let mut withdrawn = BTreeSet::new();
+            for text in &spec.withdrawn {
+                let c = self.call_of(text, None)?.cell;
+                withdrawn.insert(cell_key(&format!("{}/{}", c.ns, c.fn_name), &scalar_args(&c.args)?));
+            }
             let mut probe = Probe {
                 world,
                 resolver: self,
@@ -457,6 +511,7 @@ impl Resolver {
                 tried: BTreeSet::new(),
                 misses: BTreeSet::new(),
                 empty: BTreeSet::new(),
+                withdrawn,
             };
             let _ = eval::evaluate_observed(
                 &compiled,
@@ -565,8 +620,13 @@ impl Resolver {
         };
         let mut inputs = Vec::new();
         let mut slices = Vec::new();
+        let mut withdrawn = Vec::new();
         if let Some(Value::Object(given)) = t.get("inputs") {
             for (k, typed) in given {
+                if typed.get("withdrawn").is_some() {
+                    withdrawn.push(k.clone());
+                    continue;
+                }
                 if let Some(members) = members_of(typed) {
                     let mut kept = Vec::new();
                     for (mk, mv) in members {
@@ -592,7 +652,7 @@ impl Resolver {
             }
         }
         let expect = expect_of(t.get("expect").ok_or_else(|| Error::Store("a kept test without an expect".into()))?)?;
-        Ok(Spec { call, asof, inputs, slices, expect })
+        Ok(Spec { call, asof, inputs, slices, withdrawn, expect })
     }
 }
 
