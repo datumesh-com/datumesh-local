@@ -26,6 +26,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal && rustup default ${{ matrix.toolchain }}
       - run: cargo test --locked --all-features
+      # The default features: a build without `test-switches` refuses the `fuel` member of config.json (the all-features run above
+      # has the switch and cannot test its refusal).
+      - run: cargo test --locked --test warm_run
 
   # Brief test 3's refresh against an upstream on PostgreSQL 16, as the test mesh runs.
   refresh-pg:

@@ -14,7 +14,7 @@ use datumesh_core::json::{self, Value};
 use datumesh_core::{ClassDescriptor, FunctionDescriptor, Type};
 
 use crate::fetch::END;
-use crate::resolver::{date_of_day, day_number, Resolver};
+use crate::resolver::{date_of_day, day_number, Callees, Resolver};
 
 /// One entry of the file, expanded.
 pub(crate) struct Entry {
@@ -36,11 +36,15 @@ pub(crate) struct Entry {
     pub(crate) fixed: Vec<(String, String)>,
     pub(crate) ask_last: bool,
     pub(crate) after: Vec<String>,
+    /// The type of each class key, for writing its value in a call.
+    pub(crate) key_ty: BTreeMap<String, Type>,
 }
 
 /// The expanded file.
 pub(crate) struct Plan {
     pub(crate) entries: Vec<Entry>,
+    /// What the expansion did that the file did not say: a list taken by guess, an entry with nothing to ask, a cut.
+    pub(crate) notes: Vec<String>,
 }
 
 /// What a run did, by entry and in all.
@@ -49,6 +53,9 @@ pub(crate) struct Report {
     pub(crate) entries: Vec<EntryReport>,
     pub(crate) failures: Vec<(String, String, String)>,
     pub(crate) hit_limit: Vec<String>,
+    /// What the expansion did that the file did not say (see [`Plan::notes`]).
+    pub(crate) notes: Vec<String>,
+    /// The questions asked, a halved one counted again.
     pub(crate) parts: usize,
     pub(crate) seconds: f64,
     pub(crate) peak_memory_mb: Option<u64>,
@@ -88,6 +95,14 @@ fn only_members(v: &Value, allowed: &[&str], what: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A list of strings, each one told if it is not a string.
+fn string_list(v: &[Value], what: &str) -> Result<Vec<String>, String> {
+    v.iter()
+        .enumerate()
+        .map(|(i, x)| x.as_str().map(str::to_string).ok_or_else(|| format!("{what}[{i}]: not a string")))
+        .collect()
 }
 
 fn is_leap(y: i64) -> bool {
@@ -131,6 +146,15 @@ fn back_start(day: &str, back: &str) -> Result<i64, String> {
     }
 }
 
+/// The text of a value as a call writes it, by the argument's type: a string is quoted (a quote inside written twice, which
+/// is also the canonical form of an object key held in a string), any other type is written as it is.
+fn lit_text(ty: Type, raw: &str) -> String {
+    match ty {
+        Type::String => format!("\"{}\"", raw.replace('"', "\"\"")),
+        _ => raw.to_string(),
+    }
+}
+
 /// A literal as a call writes it, by the argument's type.
 fn literal(ty: Type, v: &Value) -> Result<String, String> {
     let text = match v {
@@ -138,55 +162,7 @@ fn literal(ty: Type, v: &Value) -> Result<String, String> {
         Value::Bool(b) => b.to_string(),
         other => other.as_number_text().ok_or("a value is a string, a number or a boolean")?.to_string(),
     };
-    Ok(match ty {
-        Type::String => format!("\"{}\"", text.replace('"', "\"\"")),
-        _ => text,
-    })
-}
-
-/// The members of a slice read, as (arguments, value): the call's labelled arguments (strings unquoted) and the value's text.
-fn parse_call_args(call: &str) -> Vec<(String, String)> {
-    let Some(open) = call.find('(') else { return Vec::new() };
-    let inner = call[open + 1..].trim_end().trim_end_matches(')');
-    let (mut out, b) = (Vec::new(), inner.as_bytes());
-    let mut i = 0;
-    while i < b.len() {
-        let Some(colon) = inner[i..].find(':') else { break };
-        let key = inner[i..i + colon].trim().to_string();
-        i += colon + 1;
-        while i < b.len() && b[i] == b' ' {
-            i += 1;
-        }
-        let mut val = String::new();
-        if i < b.len() && b[i] == b'"' {
-            i += 1;
-            while i < b.len() {
-                if b[i] == b'"' {
-                    if i + 1 < b.len() && b[i + 1] == b'"' {
-                        val.push('"');
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                let ch = inner[i..].chars().next().unwrap_or(' ');
-                val.push(ch);
-                i += ch.len_utf8();
-            }
-        } else {
-            while i < b.len() && b[i] != b',' {
-                val.push(b[i] as char);
-                i += 1;
-            }
-            val = val.trim().to_string();
-        }
-        out.push((key, val));
-        while i < b.len() && (b[i] == b',' || b[i] == b' ') {
-            i += 1;
-        }
-    }
-    out
+    Ok(lit_text(ty, &text))
 }
 
 impl Resolver {
@@ -222,10 +198,7 @@ impl Resolver {
         let mut parts = Vec::new();
         for (k, ad) in &d.signature.args {
             match fixed.iter().find(|(n, _)| n == k) {
-                Some((_, v)) => {
-                    let lit = if ad.ty == Type::String { format!("\"{}\"", v.replace('"', "\"\"")) } else { v.clone() };
-                    parts.push(format!("{k}: {lit}"));
-                }
+                Some((_, v)) => parts.push(format!("{k}: {}", lit_text(ad.ty, v))),
                 None => parts.push(format!("{k}: *")),
             }
         }
@@ -241,7 +214,15 @@ impl Resolver {
                 let call = m.get("call").and_then(Value::as_str).unwrap_or("");
                 let value =
                     m.get("value").and_then(|x| x.get("value")).and_then(Value::as_str).unwrap_or("").to_string();
-                out.push((parse_call_args(call), value));
+                // The arguments as the resolver's own parse of the call gives them.
+                let parsed = self.call_of(call, None).map_err(|e| format!("{call}: {e}"))?;
+                let args = parsed
+                    .cell
+                    .args
+                    .iter()
+                    .filter_map(|(k, a)| a.scalar().map(|v| (k.clone(), v.lexical().to_string())))
+                    .collect();
+                out.push((args, value));
             }
             match v.get("next").and_then(|n| n.get("request")).and_then(Value::as_str) {
                 Some(next) => request = next.to_string(),
@@ -276,7 +257,7 @@ impl Resolver {
         let fixed = object_of(file.get("fixed"), "fixed")?;
         let view: Vec<String> = match file.get("view") {
             None => Vec::new(),
-            Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+            Some(Value::Array(a)) => string_list(a, "view")?,
             Some(_) => return Err("view: not a list of argument names".into()),
         };
         let key_text = |v: &Value| -> Result<String, String> {
@@ -304,10 +285,7 @@ impl Resolver {
                         .find(|(n, _)| n == k)
                         .map(|(_, v)| v.clone())
                         .ok_or_else(|| format!("not_before: {m} needs the key {k} in keys"))?;
-                    parts.push(format!(
-                        "{k}: {}",
-                        if ad.ty == Type::String { format!("\"{}\"", v.replace('"', "\"\"")) } else { v }
-                    ));
+                    parts.push(format!("{k}: {}", lit_text(ad.ty, &v)));
                 }
                 let reply = self.get(&format!("{m}({})", parts.join(", "))).map_err(|e| e.to_string())?;
                 let r = reply.receipt().ok_or_else(|| format!("not_before: {m} has no value"))?;
@@ -336,9 +314,20 @@ impl Resolver {
             } else if let Some(dm) = rule.get("day_of_month") {
                 let months: Vec<i64> = match rule.get("month_of_year") {
                     None => (1..=12).collect(),
-                    Some(Value::Array(a)) => {
-                        a.iter().filter_map(|x| x.as_number_text().and_then(|t| t.parse().ok())).collect()
-                    }
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .map(|x| {
+                            x.as_number_text()
+                                .and_then(|t| t.parse::<i64>().ok())
+                                .filter(|m| (1..=12).contains(m))
+                                .ok_or_else(|| {
+                                    format!(
+                                        "days.{name}: month_of_year holds {:?}, not a month 1 to 12",
+                                        String::from_utf8_lossy(&x.to_jcs())
+                                    )
+                                })
+                        })
+                        .collect::<Result<_, _>>()?,
                     Some(_) => return Err(format!("days.{name}: month_of_year is a list of 1 to 12")),
                 };
                 let (sy, ey) = (
@@ -395,9 +384,7 @@ impl Resolver {
             let start = floor.map_or(start, |f| start.max(f));
             let names: Vec<String> = match rule.get("args") {
                 None => vec!["from".into(), "to".into()],
-                Some(Value::Array(a)) if a.len() == 2 => {
-                    a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
-                }
+                Some(Value::Array(a)) if a.len() == 2 => string_list(a, &format!("periods.{name}.args"))?,
                 Some(_) => return Err(format!("periods.{name}: args are the two argument names")),
             };
             let (sy, ey) = (
@@ -423,6 +410,7 @@ impl Resolver {
         // Entries.
         let Some(Value::Array(list)) = file.get("compute") else { return Err("compute: a list of entries".into()) };
         let mut entries: Vec<Entry> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         for (i, e) in list.iter().enumerate() {
             only_members(e, &["name", "method", "objects", "dates", "args", "after", "ask"], &format!("compute[{i}]"))?;
             let method = aliases.expand(
@@ -447,9 +435,11 @@ impl Resolver {
             let mut objects: Vec<Vec<String>> = Vec::new();
             let spec = e.get("objects");
             match spec {
-                None => self.warm_all_objects(&name, class_name, &class, &fixed_keys, &last_keys, &mut objects)?,
+                None => {
+                    self.warm_all_objects(&name, class_name, &class, &fixed_keys, &last_keys, &mut objects, &mut notes)?
+                }
                 Some(Value::String(t)) if t == "all" => {
-                    self.warm_all_objects(&name, class_name, &class, &fixed_keys, &last_keys, &mut objects)?
+                    self.warm_all_objects(&name, class_name, &class, &fixed_keys, &last_keys, &mut objects, &mut notes)?
                 }
                 Some(Value::String(t)) => return Err(format!("{name}: objects {t:?} is not \"all\"")),
                 Some(o @ Value::Object(_)) => {
@@ -595,7 +585,7 @@ impl Resolver {
             }
             let after = match e.get("after") {
                 None => Vec::new(),
-                Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                Some(Value::Array(a)) => string_list(a, &format!("{name}: after"))?,
                 Some(_) => return Err(format!("{name}: after is a list of entry names")),
             };
             let ask_last = match e.get("ask").and_then(Value::as_str) {
@@ -603,7 +593,18 @@ impl Resolver {
                 Some("last") => true,
                 Some(other) => return Err(format!("{name}: ask is \"all\" or \"last\", not {other:?}")),
             };
+            if objects.is_empty() {
+                notes.push(format!("entry {name}: nothing to ask: {class_name} has no object to ask for"));
+            } else if dates.iter().any(|(_, d)| d.is_empty()) || (dates.is_empty() && e.get("dates").is_some()) {
+                notes.push(format!("entry {name}: nothing to ask: no day of its rule is in the range"));
+            }
+            let key_ty: BTreeMap<String, Type> = class
+                .order
+                .iter()
+                .map(|k| (k.clone(), fd.signature.args.get(k).map_or(Type::String, |d| d.ty)))
+                .collect();
             entries.push(Entry {
+                key_ty,
                 name,
                 method,
                 key_names,
@@ -617,12 +618,18 @@ impl Resolver {
                 after,
             });
         }
-        let entries = self.warm_order(entries, only)?;
-        Ok(Plan { entries })
+        for (k, _) in &keys {
+            if !entries.iter().any(|e| e.key_ty.contains_key(k)) {
+                notes.push(format!("keys: {k} is a key of no entry's class, so it is not used"));
+            }
+        }
+        let entries = self.warm_order(entries, only, &mut notes)?;
+        Ok(Plan { entries, notes })
     }
 
     /// The objects of a class by its recorded cells: the stored function its extent names, else the first stored method that
     /// has exactly the class's keys.
+    #[allow(clippy::too_many_arguments)]
     fn warm_all_objects(
         &self,
         name: &str,
@@ -631,42 +638,62 @@ impl Resolver {
         fixed_keys: &[(String, String)],
         last_keys: &dyn Fn(&[(String, String)]) -> Option<Vec<String>>,
         objects: &mut Vec<Vec<String>>,
+        notes: &mut Vec<String>,
     ) -> Result<(), String> {
-        let from = class
-            .extent
-            .as_ref()
-            .and_then(|x| x.keys.clone())
-            .and_then(|h| class.methods.iter().find(|(_, mh)| **mh == h).map(|(m, _)| format!("{class_name}/{m}")));
-        let from = match from {
-            Some(f) => f,
-            None => class
-                .methods
-                .keys()
-                .map(|m| format!("{class_name}/{m}"))
-                .find(|f| {
-                    self.warm_function(f).is_ok_and(|d| {
-                        d.lang == "stored"
-                            && d.signature.args.len() == class.order.len()
-                            && class.order.iter().all(|k| d.signature.args.contains_key(k))
-                    })
-                })
-                .ok_or_else(|| {
-                    format!("{name}: objects \"all\" needs a stored method of {class_name} that records its objects")
-                })?,
+        // The class's own list (16.1, `extent.from`), as the slice of a computed method takes it.
+        let now = self.shared.now();
+        let list = datumesh_formula::definition::object_list(class_name, &Callees::new(&self.shared), &now)?;
+        let from: Vec<String> = match list {
+            Some(l) => l.functions().map(|(n, _)| n.to_string()).collect(),
+            None => {
+                // Without a list: the function its extent names (`extent.keys`), else the first stored method that has exactly
+                // the class's keys, said in the report.
+                let named = class.extent.as_ref().and_then(|x| x.keys.clone()).and_then(|h| {
+                    class.methods.iter().find(|(_, mh)| **mh == h).map(|(m, _)| format!("{class_name}/{m}"))
+                });
+                let taken = match named {
+                    Some(f) => f,
+                    None => {
+                        let f = class
+                            .methods
+                            .keys()
+                            .map(|m| format!("{class_name}/{m}"))
+                            .find(|f| {
+                                self.warm_function(f).is_ok_and(|d| {
+                                    d.lang == "stored"
+                                        && d.signature.args.len() == class.order.len()
+                                        && class.order.iter().all(|k| d.signature.args.contains_key(k))
+                                })
+                            })
+                            .ok_or_else(|| {
+                                format!(
+                                    "{name}: objects \"all\": {class_name} names no list of its objects (extent.from) and has no stored method with exactly its keys"
+                                )
+                            })?;
+                        notes.push(format!(
+                            "entry {name}: {class_name} names no list of its objects (extent.from); took the objects of its stored method {f}"
+                        ));
+                        f
+                    }
+                };
+                vec![taken]
+            }
         };
-        for (call, _) in self.warm_members(&from, fixed_keys)? {
-            objects.extend(last_keys(&call));
+        for f in from {
+            for (call, _) in self.warm_members(&f, fixed_keys)? {
+                objects.extend(last_keys(&call));
+            }
         }
         Ok(())
     }
 
     /// The names a method reads, directly and through the functions it reads, bounded.
-    fn warm_reads(&self, method: &str) -> BTreeSet<String> {
+    fn warm_reads(&self, method: &str) -> (BTreeSet<String>, bool) {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut todo = vec![method.to_string()];
         while let Some(m) = todo.pop() {
             if seen.len() > 500 {
-                break;
+                return (seen, true);
             }
             if let Ok(d) = self.warm_function(&m) {
                 for i in d.inputs {
@@ -676,11 +703,16 @@ impl Resolver {
                 }
             }
         }
-        seen
+        (seen, false)
     }
 
     /// Entries by what their formulas read, then by `after`, then by file order; with `only`, that entry and what it needs.
-    fn warm_order(&self, entries: Vec<Entry>, only: Option<&str>) -> Result<Vec<Entry>, String> {
+    fn warm_order(
+        &self,
+        entries: Vec<Entry>,
+        only: Option<&str>,
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<Entry>, String> {
         let n = entries.len();
         let index = |name: &str| entries.iter().position(|e| e.name == name);
         let mut before: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
@@ -689,7 +721,13 @@ impl Resolver {
                 let j = index(a).ok_or_else(|| format!("{}: after names {a}, which is not an entry", e.name))?;
                 before[i].insert(j);
             }
-            let reads = self.warm_reads(&e.method);
+            let (reads, cut) = self.warm_reads(&e.method);
+            if cut {
+                notes.push(format!(
+                    "entry {}: its formulas read more than 500 names; the order by what they read may be incomplete",
+                    e.name
+                ));
+            }
             for (j, o) in entries.iter().enumerate() {
                 if j != i && o.method != e.method && reads.contains(&o.method) {
                     before[i].insert(j);
@@ -794,7 +832,11 @@ impl Plan {
                 ])
             })
             .collect();
-        obj(vec![("compute", Value::Array(entries))])
+        let mut out = vec![("compute", Value::Array(entries))];
+        if !self.notes.is_empty() {
+            out.push(("notes", strings(&self.notes)));
+        }
+        obj(out)
     }
 }
 
@@ -866,6 +908,10 @@ impl Resolver {
     pub(crate) fn warm_run(&self, plan: &Plan, first_part: usize, progress: &mut dyn FnMut(&str)) -> Report {
         let began = Instant::now();
         let mut report = Report::default();
+        for n in &plan.notes {
+            progress(n);
+        }
+        report.notes = plan.notes.clone();
         for e in &plan.entries {
             let t0 = Instant::now();
             let mut er = EntryReport { name: e.name.clone(), asked: 0, made: 0, found: 0, failed: 0, seconds: 0.0 };
@@ -878,16 +924,16 @@ impl Resolver {
             let pair_names: Vec<String> = e.pairs.as_ref().map(|(n, _)| n.clone()).unwrap_or_default();
             // The call of one figure: every argument labelled; key values are strings, a view argument fixed once is a literal.
             let call_of = |obj: &[String], rest: &[String], pair: &[String], dates: &[String]| -> String {
-                let q = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
+                let by_type = |k: &str, v: &str| lit_text(e.key_ty.get(k).copied().unwrap_or(Type::String), v);
                 let mut parts: Vec<String> = Vec::new();
                 for (k, v) in &e.keys {
-                    parts.push(format!("{k}: {}", q(v)));
+                    parts.push(format!("{k}: {}", by_type(k, v)));
                 }
                 for (k, lit) in &e.fixed {
                     parts.push(format!("{k}: {lit}"));
                 }
                 for (i, k) in e.key_names.iter().enumerate() {
-                    parts.push(format!("{k}: {}", q(&obj[i])));
+                    parts.push(format!("{k}: {}", by_type(k, &obj[i])));
                 }
                 for ((k, _), v) in e.args.iter().zip(rest) {
                     parts.push(format!("{k}: {v}"));
@@ -1011,8 +1057,11 @@ impl Report {
                 self.peak_memory_mb
                     .map_or(Value::Null, |m| json::parse(m.to_string().as_bytes()).unwrap_or(Value::Null)),
             ),
-            ("steps", Value::Null),
         ]);
-        obj(vec![("warm", warm), ("failures", Value::Array(failures))])
+        let mut end = vec![("warm", warm), ("failures", Value::Array(failures))];
+        if !self.notes.is_empty() {
+            end.push(("notes", strings(&self.notes)));
+        }
+        obj(end)
     }
 }

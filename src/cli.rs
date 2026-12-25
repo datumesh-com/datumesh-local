@@ -1213,6 +1213,9 @@ fn run_inner(
             let text = std::fs::read_to_string(file).map_err(|e| Failure::Usage(format!("{file}: {e}")))?;
             let plan = r.warm_plan(&text, day, a.value("--only")).map_err(Failure::Usage)?;
             if a.has("--list") {
+                for note in &plan.notes {
+                    let _ = writeln!(err, "{note}");
+                }
                 jline(out, plan.to_json())?;
                 return Ok(0);
             }

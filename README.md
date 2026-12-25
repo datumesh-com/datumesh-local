@@ -142,6 +142,26 @@ depends on where it is written (from the source, `src/alias.rs`, `src/calc.rs`, 
 - In a Python script's names (`datumesh.slice("local/ledger", ...)`) it means `<host>/`.
 - `calc` keeps its result as `local.invalid/calc_<h>` whatever the host.
 
+## Warming the regular figures (provisional)
+
+`datumesh warm <file> --day <date>` asks the figures a pack names in one file (`figures/1`: day rules, period rules and entries
+with a method, its objects, its days and arguments) so that a later question finds them worked out and kept. Each figure is an
+ordinary read, so nothing new is signed or stored; the command orders the entries by what their formulas read and by `after`,
+takes days oldest first, and says at the end how many figures it made, found and failed, and which entries hit the limit.
+`--list` prints the expanded list (every day and object written out) and asks nothing; `--only <entry>` asks one entry and what
+it needs.
+
+- **Questions and parts.** A figure is asked as one question. For an entry with `"ask": "last"` (a chain by day, where the
+  balance of a day reads the day before) only the last day of each object is asked, and a question that reaches the limit is cut
+  into ascending pieces. For every other entry the end line's `parts` is the number of questions, one for each figure, so it
+  says nothing about how a range was cut.
+- **A view argument left out** takes the default its method declares. A literal default (a far date for "everything entered so
+  far") is one name for the figure; a default of the asof is a new name every day, which a warm-up would lose each night, so
+  `warm` refuses it. Say a day in `fixed` for a pack that declares no default.
+- **Objects `"all"`** are the class's own list (`extent.from`); only a class with no list is taken by its extent's function or its
+  first stored method with exactly its keys, and the end line says which.
+- The `fuel` member of config.json, which lowers the limit, exists only in a build with the cargo feature `test-switches`.
+
 ## Two machines
 
 Set `host` before you build a home that another machine should trust. With the default host (`local.invalid`) two
