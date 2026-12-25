@@ -183,6 +183,16 @@ fn store(home: &Path) -> SqliteStore {
 }
 
 /// Hand-writes a computed version of `cell_json`'s cell: a receipt with `value`, citing `inputs`, put in with a check that names `fns`.
+/// `like`'s cell with another `id`.
+fn cell_with_id(like: &Receipt, id: &str) -> datumesh_core::Cell {
+    let mut c = like.cell().clone();
+    c.args.insert(
+        "id".to_string(),
+        datumesh_core::Arg::Value(datumesh_core::Scalar::from_lexical(datumesh_core::Type::String, id).unwrap()),
+    );
+    c
+}
+
 fn plant(
     home: &Path,
     like: &Receipt,
@@ -192,6 +202,9 @@ fn plant(
     fns: &[String],
     names: &[(&str, &String)],
 ) -> String {
+    let mut inputs = inputs;
+    // `inputs` must be strictly ascending.
+    inputs.sort();
     let receipt = ReceiptBuilder::new()
         .cell(cell.clone())
         .value(datumesh_core::Scalar::from_lexical(datumesh_core::Type::String, value).unwrap())
@@ -230,15 +243,22 @@ fn kept_over_the_move(home: &Path, id: &str, k: usize) {
     put(home, "local/linc", "kc", id, "10", &tx(k + 2));
     let (_, a1) = get(home, &format!(r#"local/lina(id: "{id}")"#));
     let (_, b) = get(home, &format!(r#"local/linb(kb: "{id}")"#));
-    let (_, honest) = get(home, &format!(r#"local/top(id: "{id}")"#));
+    // The receipt's shape comes from an honest figure of ANOTHER id (the figure planted is the one the store must not hold already: a second
+    // receipt at its key is a Conflict).
+    let shape = format!("{id}-shape");
+    put(home, "local/lina", "id", &shape, "1", &tx(k));
+    put(home, "local/linb", "kb", &shape, "10", &tx(k + 1));
+    put(home, "local/linc", "kc", &shape, "10", &tx(k + 2));
+    let (_, honest) = get(home, &format!(r#"local/top(id: "{shape}")"#));
     let like = receipt_of(&honest);
+    let cell = cell_with_id(&like, id);
     let (ra, rb) = (receipt_of(&a1), receipt_of(&b));
     // The figure was first worked out BEFORE a became 2 (born at the horizon then); only its check moves afterwards, by the store's own move
     // (which keeps the mark good).
     plant(
         home,
         &like,
-        like.cell().clone(),
+        cell.clone(),
         "10",
         vec![ra.hash().to_string(), rb.hash().to_string()],
         &[ra.cell().fn_hash.clone(), rb.cell().fn_hash.clone()],
@@ -247,7 +267,7 @@ fn kept_over_the_move(home: &Path, id: &str, k: usize) {
     put(home, "local/lina", "id", id, "2", &tx(k + 3));
     let s = store(home);
     let h2 = s.seq_horizon().unwrap();
-    s.record_checked(&like.cell().id(), like.tx(), like.tx(), h2, "2026-12-24T00:00:00.000000Z").unwrap();
+    s.record_checked(&cell.id(), like.tx(), like.tx(), h2, "2026-12-24T00:00:00.000000Z").unwrap();
     put(home, "local/linc", "kc", id, "99", &tx(k + 4));
 }
 
