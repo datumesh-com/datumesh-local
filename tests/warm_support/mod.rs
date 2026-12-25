@@ -250,15 +250,24 @@ pub fn day_n(i: usize) -> String {
 impl Home {
     /// Write `file` (a JSON text) and run `datumesh warm <file> --day <day> <extra...>`: (exit code, stdout, stderr).
     pub fn warm(&self, file: &str, day: &str, extra: &[&str]) -> (i32, String, String) {
+        self.warm_with(true, file, day, extra)
+    }
+
+    /// The same without `--offline`: for a case that must fetch from a peer (case 19; the home's config.json does not say
+    /// offline: it is the default, false, and the builder's offline flag is in memory only).
+    pub fn warm_online(&self, file: &str, day: &str, extra: &[&str]) -> (i32, String, String) {
+        self.warm_with(false, file, day, extra)
+    }
+
+    fn warm_with(&self, offline: bool, file: &str, day: &str, extra: &[&str]) -> (i32, String, String) {
         let p = self.tmp.path().join("warm_up.json");
         std::fs::write(&p, file).unwrap();
-        let mut all = vec![
-            "--home".to_string(),
-            self.path.to_string_lossy().into_owned(),
-            "--offline".to_string(),
-            "warm".to_string(),
-            p.to_string_lossy().into_owned(),
-        ];
+        let mut all = vec!["--home".to_string(), self.path.to_string_lossy().into_owned()];
+        if offline {
+            all.push("--offline".to_string());
+        }
+        all.push("warm".to_string());
+        all.push(p.to_string_lossy().into_owned());
         if !day.is_empty() {
             all.push("--day".to_string());
             all.push(day.to_string());

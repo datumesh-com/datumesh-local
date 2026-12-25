@@ -7,6 +7,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line numbers only: with full debug information the test programs together fill the Linux runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   test:

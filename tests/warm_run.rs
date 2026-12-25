@@ -240,7 +240,7 @@ fn peer_home(label: &str, up: &common::Upstream) -> Home {
     let p = h.path.join("config.json");
     let mut v = read_config(&p);
     if let Value::Object(m) = &mut v {
-        m.retain(|(k, _)| k != "peers");
+        m.retain(|(k, _)| k != "peers" && k != "offline");
         m.push((
             "peers".to_string(),
             datumesh_core::json::parse(format!(r#"{{"{}": "{}"}}"#, common::HOST, up.origin).as_bytes()).unwrap(),
@@ -260,8 +260,11 @@ fn fx_file(quotes: &str) -> String {
     )
 }
 
-/// A restricted-licence input: the entry is reported failed with the licence reason, the rest goes on. The cell EUR/NOK is
-/// restricted (`common::RESTRICTED`); EUR/GBP is open. OPEN: the words of the reason (looks for "licen").
+/// A restricted-licence input: the entry is reported failed with the licence reason, the rest goes on. A STORED restricted cell is
+/// delivered and held ("the licence binds computation, not delivery": the config's own comment), so asking it succeeds; what is
+/// refused is a COMPUTATION over it. So the entry asks a COMPUTED local method, `local/fxc/r`, `if rate > 0 then 1 else 0` over the foreign (unit-free, since the foreign rate's unit is per-base-in-quote and the method returns 1)
+/// `fx_pair/rate(base, date, quote)`; EUR/NOK is restricted (`common::RESTRICTED`), EUR/GBP is open. The gate refuses NOK's figure
+/// (unlicensed, or not accepted: the reason names the licence: the test looks for "licen"); GBP's is made; exit 1.
 #[test]
 fn case_19_a_restricted_licence_input_fails_its_entry_and_the_rest_goes_on() {
     let up = common::upstream_classes();
@@ -278,17 +281,43 @@ fn case_19_a_restricted_licence_input_fails_its_entry_and_the_rest_goes_on() {
     )
     .unwrap()]);
     let h = peer_home("warm-c19", &up);
-    let (code, out, _err) = h.warm(&fx_file(r#"["NOK", "GBP"]"#), common::DAY, &[]);
-    assert_eq!(code, 1, "{out}");
+    // a local class of the keys base and quote, one computed method reading the foreign stored cell
+    let ks = r#"{"type": "string", "valid": false}"#;
+    let class = format!(
+        r#"{{"keys": {{"base": {{"key_normalisation": "none", "type": "string"}}, "quote": {{"key_normalisation": "none", "type": "string"}}}}, "methods": {{"r": {{"formula": {}, "signature": {{"args": {{"base": {ks}, "quote": {ks}, "date": {{"type": "date", "valid": true, "view": true}}}}, "order": ["base", "quote", "date"], "returns": {{"type": "number", "unit": "1"}}}}}}}}, "order": ["base", "quote"], "steward": {STEWARD}}}"#,
+        q(&format!("if {}/rate(base: base, quote: quote, date: date) > 0 then 1 else 0", common::PAIR_CLASS))
+    );
+    let mut c = datumesh_local::Config::in_dir(&h.path).unwrap();
+    c.peers.insert(common::HOST.to_string(), up.origin.clone());
+    let clock = common::ManualClock::new("2026-03-01T00:00:00.000000Z");
+    let r = datumesh_local::Resolver::open_with_clock(c, clock).unwrap();
+    // define_class with inline methods reads only the store: hold the foreign function (its binding and descriptor) first, by
+    // one plain read of an open rate cell, through the same Resolver and its peer
+    let held = r
+        .get(&format!(
+            r#"{}/rate(base: "EUR", quote: "GBP", date: {})?asof={}"#,
+            common::PAIR_CLASS,
+            common::DAY,
+            common::ASOF
+        ))
+        .unwrap();
+    assert_eq!(held.status, 200, "{}", String::from_utf8_lossy(&held.body));
+    r.define_class("local/fxc", class.as_bytes())
+        .unwrap_or_else(|e| panic!("a local class over a foreign cell: {e:?}"));
+    drop(r);
+    let f = format!(
+        r#"{{"form": "figures/1", "keys": {{"base": "EUR"}}, "days": {{"d": {{"every": "day", "back": "1 day"}}}},
+        "compute": [{{"name": "fx", "method": "local.invalid/fxc/r", "objects": ["NOK", "GBP"], "dates": "d"}}]}}"#
+    );
+    // ONLINE: the cells are fetched from the test upstream through the `peers` of the home's config
+    let (code, out, err) = h.warm_online(&f, common::DAY, &[]);
+    assert_eq!(code, 1, "{out}{err}");
     let end = end_line(&out);
     let fs = failures(&end);
-    assert!(
-        fs.iter().any(
-            |x| text_of(x.get("cell")).contains("NOK") && text_of(x.get("reason")).to_lowercase().contains("licen")
-        ),
-        "{out}"
-    );
-    assert!(num(&end, "made") + num(&end, "found") >= 1, "the open cell went on: {out}");
+    assert_eq!(fs.len(), 1, "only NOK's figure fails: {out}");
+    assert!(text_of(fs[0].get("cell")).contains("NOK"), "{out}");
+    assert!(text_of(fs[0].get("reason")).to_lowercase().contains("licen"), "the reason names the licence: {out}");
+    assert_eq!(num(&end, "made"), 1, "GBP's figure went on: {out}");
 }
 
 /// An offline home with a foreign figure it does not hold: reported unavailable, not a crash (exit 1, a failure with a reason).
@@ -301,7 +330,10 @@ fn case_20_an_offline_home_with_a_foreign_figure_reports_it_unavailable() {
     let end = end_line(&out);
     let fs = failures(&end);
     assert_eq!(fs.len(), 1, "{out}");
-    assert!(text_of(fs[0].get("reason")).to_lowercase().contains("unavailable"), "{out}");
+    assert!(
+        text_of(fs[0].get("reason")).starts_with("unavailable:"),
+        "one failure whose reason begins \"unavailable:\": {out}"
+    );
 }
 
 // 21 -------------------------------------------------------------------------------------------------------------------------

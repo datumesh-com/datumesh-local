@@ -197,7 +197,10 @@ fn objects_of(h: &Home, objects: &str) -> (i32, Vec<String>, String) {
         r#""days": {{"d": {{"every": "day", "back": "1 day"}}}}, "compute": [{{"name": "e", "method": "{ACCT}/balance", "objects": {objects}, "dates": "d"}}]"#
     ));
     let (code, list, err) = h.list(&f, D, &[]);
-    (code, strings(entry(&entries(&list), "e").get("objects")), err)
+    // an error (exit 2) has no list: no objects, and the caller asserts the code and the text
+    let es = entries(&list);
+    let objects = if code == 0 && !es.is_empty() { strings(entry(&es, "e").get("objects")) } else { Vec::new() };
+    (code, objects, err)
 }
 
 /// The accounts: a1 (cat x, flag true, size 5), a2 (y, false, 7), a3 (x, false, no size cell).

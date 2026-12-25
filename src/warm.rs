@@ -13,7 +13,8 @@ use std::time::Instant;
 use datumesh_core::json::{self, Value};
 use datumesh_core::{ClassDescriptor, FunctionDescriptor, Type};
 
-use crate::fetch::END;
+use crate::fetch::{host_of, END};
+use crate::gate::is_unrooted;
 use crate::resolver::{date_of_day, day_number, Callees, Resolver};
 
 /// One entry of the file, expanded.
@@ -38,6 +39,9 @@ pub(crate) struct Entry {
     pub(crate) after: Vec<String>,
     /// The type of each class key, for writing its value in a call.
     pub(crate) key_ty: BTreeMap<String, Type>,
+    /// Why the method or its class could not be read here (a foreign host that is not allowed, offline or down): the entry is
+    /// one failure in the report, and the rest goes on.
+    pub(crate) unavailable: Option<String>,
 }
 
 /// The expanded file.
@@ -181,8 +185,8 @@ fn literal(ty: Type, v: &Value) -> Result<String, String> {
 }
 
 impl Resolver {
-    /// The descriptor of the function `name` is bound to now.
-    fn warm_function(&self, name: &str) -> Result<FunctionDescriptor, String> {
+    /// The descriptor of the function `name` is bound to now, in the store.
+    fn warm_function_held(&self, name: &str) -> Result<FunctionDescriptor, String> {
         let store = &self.shared.store;
         let b = store
             .resolve_binding(name, END)
@@ -192,8 +196,31 @@ impl Resolver {
         FunctionDescriptor::from_json(&bytes).map_err(|e| format!("{name}: {e}"))
     }
 
+    /// As [`Resolver::warm_function_held`], and a foreign name not held is fetched when its host is allowed, as a read would
+    /// do it. An error that begins "unavailable: " is the network's or the allowlist's, not the file's.
+    fn warm_function(&self, name: &str) -> Result<FunctionDescriptor, String> {
+        if self.shared.store.resolve_binding(name, END).map_err(|e| e.to_string())?.is_none() {
+            let host = host_of(name);
+            if !is_unrooted(host) {
+                self.shared.may_fetch(host).map_err(|why| format!("unavailable: {name}: {why}"))?;
+                self.shared.import_name(name).map_err(|e| format!("unavailable: {name}: {e}"))?;
+            }
+        }
+        self.warm_function_held(name)
+    }
+
+    /// The class `name`, in the store, else (a foreign class of an allowed host) fetched as a list of its objects is.
     fn warm_class(&self, name: &str) -> Result<ClassDescriptor, String> {
         let store = &self.shared.store;
+        if store.resolve_class(name, END).map_err(|e| e.to_string())?.is_none() {
+            let host = host_of(name);
+            if !is_unrooted(host) {
+                self.shared.may_fetch(host).map_err(|why| format!("unavailable: {name}: {why}"))?;
+                if let Some(d) = self.shared.hold_class(host, name).map_err(|e| format!("unavailable: {name}: {e}"))? {
+                    return Ok(d);
+                }
+            }
+        }
         let h = store
             .resolve_class(name, END)
             .map_err(|e| e.to_string())?
@@ -205,7 +232,7 @@ impl Resolver {
     /// The members of a slice read of `method` with the key values `fixed` (and every other argument open), pages
     /// followed: for each, its call's arguments and its value (the lexical text).
     fn warm_members(&self, method: &str, fixed: &[(String, String)]) -> Result<Vec<Member>, String> {
-        let d = self.warm_function(method)?;
+        let d = self.warm_function_held(method)?;
         let mut parts = Vec::new();
         for (k, ad) in &d.signature.args {
             match fixed.iter().find(|(n, _)| n == k) {
@@ -437,9 +464,32 @@ impl Resolver {
             if entries.iter().any(|x| x.name == name) {
                 return Err(format!("compute[{i}]: the name {name} is used twice"));
             }
-            let fd = self.warm_function(&method).map_err(|m| format!("{name}: {m}"))?;
             let (class_name, _) = method.rsplit_once('/').ok_or_else(|| format!("{name}: {method} is not a method"))?;
-            let class = self.warm_class(class_name).map_err(|m| format!("{name}: {m}"))?;
+            let read = self.warm_function(&method).and_then(|fd| self.warm_class(class_name).map(|c| (fd, c)));
+            let (fd, class) = match read {
+                Ok(both) => both,
+                // The network's or the allowlist's: one failure in the report, and the rest goes on.
+                Err(why) if why.starts_with("unavailable: ") => {
+                    notes.push(format!("entry {name}: {why}"));
+                    entries.push(Entry {
+                        name,
+                        method,
+                        key_names: Vec::new(),
+                        objects: Vec::new(),
+                        keys: Vec::new(),
+                        dates: Vec::new(),
+                        args: Vec::new(),
+                        pairs: None,
+                        fixed: Vec::new(),
+                        ask_last: false,
+                        after: Vec::new(),
+                        key_ty: BTreeMap::new(),
+                        unavailable: Some(why),
+                    });
+                    continue;
+                }
+                Err(why) => return Err(format!("{name}: {why}")),
+            };
             let fixed_keys: Vec<(String, String)> =
                 keys.iter().filter(|(k, _)| class.order.contains(k)).cloned().collect();
             let key_names: Vec<String> =
@@ -632,6 +682,7 @@ impl Resolver {
             args.sort_by(|a, b| a.0.cmp(&b.0));
             entries.push(Entry {
                 key_ty,
+                unavailable: None,
                 name,
                 method,
                 key_names,
@@ -645,7 +696,9 @@ impl Resolver {
                 after,
             });
         }
-        for (k, _) in &keys {
+        // An entry whose class could not be read says nothing about the keys.
+        let unread = entries.iter().any(|e| e.unavailable.is_some());
+        for (k, _) in keys.iter().filter(|_| !unread) {
             if !entries.iter().any(|e| e.key_ty.contains_key(k)) {
                 notes.push(format!("keys: {k} is a key of no entry's class"));
             }
@@ -686,7 +739,7 @@ impl Resolver {
                             .keys()
                             .map(|m| format!("{class_name}/{m}"))
                             .find(|f| {
-                                self.warm_function(f).is_ok_and(|d| {
+                                self.warm_function_held(f).is_ok_and(|d| {
                                     d.lang == "stored"
                                         && d.signature.args.len() == class.order.len()
                                         && class.order.iter().all(|k| d.signature.args.contains_key(k))
@@ -722,7 +775,7 @@ impl Resolver {
             if seen.len() > 500 {
                 return (seen, true);
             }
-            if let Ok(d) = self.warm_function(&m) {
+            if let Ok(d) = self.warm_function_held(&m) {
                 for i in d.inputs {
                     if seen.insert(i.clone()) {
                         todo.push(i);
@@ -817,6 +870,7 @@ impl Plan {
         let entries = self
             .entries
             .iter()
+            .filter(|e| e.unavailable.is_none())
             .map(|e| {
                 let objects = if e.key_names.len() == 1 {
                     strings(&e.objects.iter().filter_map(|o| o.first().cloned()).collect::<Vec<_>>())
@@ -863,8 +917,11 @@ impl Plan {
                         .iter()
                         .map(|p| {
                             let plain_p: Vec<String> = p.iter().map(|x| plain(x)).collect();
-                            let extra =
-                                names.iter().zip(&plain_p).map(|(n, v)| (n.clone(), strings(&[v.clone()]))).collect();
+                            let extra = names
+                                .iter()
+                                .zip(&plain_p)
+                                .map(|(n, v)| (n.clone(), strings(std::slice::from_ref(v))))
+                                .collect();
                             one(
                                 format!(
                                     "{}, {} to {}",
@@ -970,6 +1027,19 @@ impl Resolver {
         }
         report.notes = plan.notes.clone();
         for e in &plan.entries {
+            if let Some(why) = &e.unavailable {
+                report.failures.push((e.name.clone(), e.method.clone(), why.clone()));
+                progress(&format!("entry {}: asked 1, made 0, found 0, failed 1 (unavailable)", e.name));
+                report.entries.push(EntryReport {
+                    name: e.name.clone(),
+                    asked: 1,
+                    made: 0,
+                    found: 0,
+                    failed: 1,
+                    seconds: 0.0,
+                });
+                continue;
+            }
             let t0 = Instant::now();
             let mut er = EntryReport { name: e.name.clone(), asked: 0, made: 0, found: 0, failed: 0, seconds: 0.0 };
             let mut limit_hit = false;
