@@ -1721,13 +1721,23 @@ impl Resolver {
         let mut cells_only = true;
         let now = s.now();
         for (i, line) in text.lines().enumerate() {
+            // A line that is not kept leaves an empty one, so that the publish library counts the lines as the file does.
             if line.trim().is_empty() {
+                kept.push('\n');
                 continue;
             }
             let v = json::parse(line.as_bytes()).map_err(|e| Error::Request(format!("line {}: {e}", i + 1)))?;
             let Value::Object(mut m) = v else {
                 return Err(Error::Request(format!("line {}: not an object", i + 1)));
             };
+            // A line is a function or a formula, not both: with a formula it is a formula line.
+            if m.iter().any(|(k, _)| k == "formula") {
+                m.retain(|(k, _)| k != "function");
+            }
+            let v = Value::Object(m);
+            datumesh_http::publish::check_definition_line(&v)
+                .map_err(|e| Error::Request(format!("line {}: {e}", i + 1)))?;
+            let Value::Object(mut m) = v else { continue };
             let mut formula = None;
             for (k, x) in m.iter_mut() {
                 cells_only &= !matches!(k.as_str(), "function" | "formula" | "class");
@@ -1778,6 +1788,7 @@ impl Resolver {
                     return Err(Error::StartBeforeNow { name, start, now: now.clone() });
                 }
                 formulas.push((name, v, start));
+                kept.push('\n');
                 continue;
             }
             if v.get("cell").is_some() {

@@ -1152,6 +1152,11 @@ impl McpServer {
     }
 
     fn define(&self, args: &Value) -> ToolResult {
+        // Nothing given is passed over: a misspelt argument would define something else than was asked.
+        const KNOWN: [&str; 6] = ["name", "formula", "signature", "stored", "class", "tests"];
+        if let Some((k, _)) = args.as_object().into_iter().flatten().find(|(k, _)| !KNOWN.contains(&k.as_str())) {
+            return Err(ToolError::arg(format!("{k}: not an argument of define (it takes {})", KNOWN.join(", "))));
+        }
         let name = str_arg(args, "name")?;
         let formula = args.get("formula").and_then(Value::as_str);
         let stored = args.get("stored") == Some(&Value::Bool(true));
@@ -1177,6 +1182,9 @@ impl McpServer {
                 ("function", self.resolver.define_stored(name, sig)?)
             }
             (None, false, Some(descriptor)) => {
+                if signature.is_some() || tests.is_some() {
+                    return Err(ToolError::arg("a class takes no signature and no tests: its methods have their own"));
+                }
                 let (d, p) = self.resolver.define_class_noting(name, &descriptor.to_jcs())?;
                 parent = p;
                 days = crate::classes::days_of(descriptor);

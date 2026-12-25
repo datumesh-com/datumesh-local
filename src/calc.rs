@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 
 use datumesh_core::json::{self, Value};
 use datumesh_core::{lexical, Answer, AnswerOutcome, Arg, Cell, CellRef, ErrorCode, Manifest, Receipt, Slice, Type};
-use datumesh_formula::definition::{define_function, Callees as FormulaCallees, Definition};
+use datumesh_formula::definition::{add_object_lists, define_function, Callees as FormulaCallees, Definition};
 use datumesh_formula::{Ast, Code, DefineError, Env, Node, ReadArg, Signature};
 
 use crate::computed_slice::{next_page, omitted_text};
@@ -244,7 +244,10 @@ fn inferred_returns(
     name: &str,
     canonical: &str,
     functions: &[(String, Value)],
+    callees: &Callees<'_>,
+    now: &str,
 ) -> Result<(String, Option<String>), Error> {
+    let mut held: Option<Env> = None;
     for ty in RETURNS {
         let sig = obj(vec![
             ("args", Value::Object(Vec::new())),
@@ -252,11 +255,25 @@ fn inferred_returns(
             ("returns", obj(vec![("type", js(ty))])),
         ]);
         let signature = Signature::from_value(&sig).map_err(|e| Error::Define(e.0))?;
-        let mut env = Env::new(name, signature);
-        for (fn_name, descriptor) in functions {
-            env.add_function(fn_name, descriptor).map_err(|e| Error::Define(e.0))?;
-        }
-        match datumesh_formula::define(canonical, &env) {
+        let env = match &mut held {
+            Some(env) => {
+                env.signature = signature;
+                env
+            }
+            None => {
+                let mut env = Env::new(name, signature);
+                for (fn_name, descriptor) in functions {
+                    env.add_function(fn_name, descriptor).map_err(|e| Error::Define(e.0))?;
+                }
+                // How the objects of the classes read are listed, as a definition has it (15.13, 16.1).
+                add_object_lists(&mut env, callees, now).map_err(|e| match callees.untrusted.take() {
+                    Some(input) => Error::UntrustedInput { function: name.to_string(), input },
+                    None => define_error(e),
+                })?;
+                held.insert(env)
+            }
+        };
+        match datumesh_formula::define(canonical, env) {
             Ok(c) => return Ok((c.returns.ty.as_str().to_string(), c.returns.unit.clone())),
             Err(e) if e.code == Code::ReturnType => continue,
             Err(e) => return Err(formula_error(e)),
@@ -472,7 +489,7 @@ impl Resolver {
                 functions.push((fn_name, c.descriptor));
             }
         }
-        let (ty, unit) = inferred_returns(name, canonical, &functions)?;
+        let (ty, unit) = inferred_returns(name, canonical, &functions, &callees, now)?;
         // A number's returns is an object with its unit; any other type is written as its name (SPEC 7.1),
         // as the body's type is found (item 33).
         let returns = if ty == "number" {

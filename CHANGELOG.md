@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased: nothing written in a definition is passed over
+
+- **An inline method with a member it does not have is refused**, naming it and the ones there are (`{"stored": <signature>}` or
+  `{"formula", "signature", "applies_from"?}`), in `publish` and `define --class`. **A change for a file accepted until now:** 0.7.1 took
+  such a member in a `publish` file and ignored it, so a misspelt one defined something else without a word. Take it out.
+- **A class, function or formula line of a `publish` file with a member it does not have is refused**, with the line, the member and the
+  known ones (`bonud`: did you mean `bound`?), in `publish` and `publish --to-folder`. **A change for a file accepted until now:** it was
+  ignored, so a class with a misspelt `bound` began at once. Words about a function or a class go in a `catalog` line.
+- **A cell line is never refused for a member that is not read**; `publish` now warns, once for each such name, with how many lines
+  have it and the first (standard error, and `warnings` of the MCP tool). `valid` is one: it is worked out from the arguments.
+- **A refusal names the line of the file as it is**, blank lines and formula lines counted.
+- **`applies_from` where there is nothing to apply from is refused**: a class without a parent, a method the parent does not have, a
+  recorded method, a value that is no day.
+- **The MCP tool `define`** refuses an argument it does not have, and a signature or tests beside a class; it ignored them.
+
 ## Unreleased: a test may withdraw a cell
 
 - **A test's `inputs` take `{"withdrawn": "<reason>"}`** for a cell, in the mesh's form and with its checks: the cell has no value in
@@ -28,6 +43,8 @@
 - **`get` and `whatif` take a slice of a computed method over its class's keys** when the class names the recorded methods that
   list its objects (`extent.from`): the objects as recorded at the `asof`, or now, those of another host fetched as a slice of them
   is. A scenario's overrides add no object to the list. Another open argument needs its `extent`.
+- **`calc` ranges over a class's objects too** (`sum(<class>/m(k: *))`, `count`, a filter on the list), as a definition does; it
+  answered `E_FORMULA_UNBOUNDED`.
 - **An override may say the day it applies from** (`"applies_from"` beside its formula, SPEC 16.3), in `define` and `publish`: before
   that day of the books the parent's method answers. The answer of `define` gives the days back (`applies_from`, only when there is one).
 - **A warning, never a refusal, when a class is defined again and loses its list**: a method of `extent.from` is another function
