@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased: a test may withdraw a cell
+
+- **A test's `inputs` take `{"withdrawn": "<reason>"}`** for a cell, in the mesh's form and with its checks: the cell has no value in
+  that test. So a function that reads itself and never lacks a value, such as a factorial, can have the test of its absent case that
+  a public mesh asks for, and be rooted and imported.
+- **The check before a public publish counts a computed cell that comes to nothing as absent**, as the mesh does: a balance whose
+  earlier day has no value was listed as missing its test.
+
+## Unreleased: another mesh's subclass
+
+- **A subclass of another mesh that inherits a method can be read.** Its `describe` was refused (`E_DESCRIBE`, a fault of
+  datumesh-core), and every read through the class said `E_NAME_UNBOUND`. The class that defines the inherited methods is now held
+  with it; a subclass whose parent is not found that way is `E_INPUT_UNAVAILABLE`, naming the parent.
+- **A class or a name whose fetch failed says so** with its code, not `E_NAME_UNBOUND`.
+- **A method read by its cell URI or in a calculation first no longer locks its class out.** The home held the method's name by itself
+  and then could not hold the class, so `N(keys).m()` and `describe N` failed from then on; homes in that state are cured too.
+
 ## Unreleased: rooting a formula that reads itself
 
 - **`root` accepts a formula that reads itself** with other arguments (15.12), as a balance reads the day before. It answered that
