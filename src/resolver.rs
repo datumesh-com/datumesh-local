@@ -655,18 +655,21 @@ impl Resolver {
     /// ([`datumesh_engine::Engine::memo_known_through`]), so what the request computes is born no later than it,
     /// and a version written after this check is judged by the lineage check of later reads. This process's own
     /// writes tell the mesh of each version they add and are accounted for without a clear when they are the only
-    /// versions since ([`Resolver::own_writes_told`]). A horizon that cannot be read clears every time.
+    /// versions since ([`Resolver::own_writes_told`]). A horizon that cannot be read, or is 0
+    /// (PostgreSQL: a writer is in flight), clears every time.
     fn catch_up(&self, mesh: &Mesh) {
         let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
         match self.shared.store.seq_horizon() {
-            Ok(h) => {
+            Ok(h) if h > 0 => {
                 if *seen != Some(h) {
                     mesh.clear_memo();
                     *seen = Some(h);
                 }
                 mesh.engine().memo_known_through(h);
             }
-            Err(_) => {
+            // 0 says nothing (a writer of a PostgreSQL store is in flight, or the store is empty): two of them in a row
+            // are not "nothing moved".
+            Ok(_) | Err(_) => {
                 mesh.clear_memo();
                 *seen = None;
             }
@@ -705,7 +708,7 @@ impl Resolver {
     /// every version at or below it is behind the clear.
     pub(crate) fn clear_caught_up(&self, mesh: &Mesh) {
         let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
-        let h = self.shared.store.seq_horizon().ok();
+        let h = self.shared.store.seq_horizon().ok().filter(|h| *h > 0);
         mesh.clear_memo();
         *seen = h;
         if let Some(h) = h {
