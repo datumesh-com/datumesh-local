@@ -266,9 +266,9 @@ fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov]) -> Result<Value, Error> {
 
 /// A list the figure read that the overrides do not reach, though the cells named belong to it (provisional).
 fn not_reached_result(n: &NotReached) -> Value {
-    let calls = |cells: &[Cell]| Value::Array(cells.iter().map(|c| js(&call_form(c))).collect());
+    let calls = |cells: &[Cell]| Value::Array(cells.iter().map(|c| js(call_form(c))).collect());
     obj(vec![
-        ("list", js(&slice_form(&n.list.to_value()))),
+        ("list", js(slice_form(&n.list.to_value()))),
         ("not_added", calls(&n.not_added)),
         ("not_removed", calls(&n.not_removed)),
     ])

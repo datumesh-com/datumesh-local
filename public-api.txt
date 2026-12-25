@@ -684,6 +684,7 @@ pub fn datumesh_local::Resolver::revoke_licence(&self, &str) -> core::result::Re
 impl datumesh_local::Resolver
 pub fn datumesh_local::Resolver::aliases(&self) -> alloc::rcs::arc::Arc<datumesh_local::alias::AliasMap>
 pub fn datumesh_local::Resolver::blob_of(&self, &datumesh_local::Reply) -> core::result::Result<core::option::Option<datumesh_local::BlobAnswer>, datumesh_local::Error>
+pub fn datumesh_local::Resolver::check_figures(&self, datumesh_http::check_figures::Options, &[alloc::string::String]) -> core::result::Result<datumesh_http::check_figures::Report, datumesh_local::Error>
 pub fn datumesh_local::Resolver::config(&self) -> &datumesh_local::config::Config
 pub fn datumesh_local::Resolver::define(&self, &str, &[u8]) -> core::result::Result<datumesh_local::Defined, datumesh_local::Error>
 pub fn datumesh_local::Resolver::define_formula(&self, &str, &str, &datumesh_core::json::Value) -> core::result::Result<datumesh_local::Defined, datumesh_local::Error>
