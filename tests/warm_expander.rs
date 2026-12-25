@@ -9,8 +9,9 @@
 //!   with no day left has `"dates": []`;
 //! * an entry's `dates` is a day rule name (or an object, argument name to day rule name); `objects` is "all", {"has": m},
 //!   {"where": m, "is": v}, or a list of last keys;
-//! * period rules fill the arguments named in the rule's `args` (default "from" and "to"): in the list `args` has those two
-//!   names, each an ascending list, paired by position;
+//! * period rules fill the arguments named in the rule's `args` (default "from" and "to"): ONE ENTRY for each period, named
+//!   `<name>, <from> to <to>`, with `from` and `to` in its `args` as lists of one; a view argument fixed once (`fixed`) is an
+//!   `args` list of one;
 //! * an error (bad file, unknown member, unknown name, a cycle, a missing --day) is exit 2 with the names in standard error.
 
 #![cfg(unix)]
@@ -103,7 +104,8 @@ fn case_3_the_fifth_of_march_june_september_and_december() {
 
 /// OPEN: which periods a range holds: here, those whose last day lies in the range. Quarters of 3 months from February are
 /// Feb to Apr, May to Jul, Aug to Oct, Nov to Jan; back 1 year from 2024-12-31 holds the ones ending 2024-01-31 (Nov 2023 to
-/// Jan 2024), 2024-04-30, 2024-07-31 and 2024-10-31.
+/// Jan 2024), 2024-04-30, 2024-07-31 and 2024-10-31. `--list` is in the export's existing form: ONE ENTRY for each period, named
+/// `<name>, <from> to <to>`, with `from` and `to` in its `args` as lists of one (no pairing is needed).
 #[test]
 fn case_4_periods_of_three_months_from_february() {
     let h = home("warm-c4", &accounts(), 0);
@@ -112,10 +114,43 @@ fn case_4_periods_of_three_months_from_february() {
     ));
     let (code, list, err) = h.list(&f, D, &[]);
     assert_eq!(code, 0, "{err}");
-    let e = entries(&list);
-    let args = entry(&e, "e").get("args").cloned().unwrap_or(json_null());
-    assert_eq!(strings(args.get("from")), ["2023-11-01", "2024-02-01", "2024-05-01", "2024-08-01"], "{}", jcs(&list));
-    assert_eq!(strings(args.get("to")), ["2024-01-31", "2024-04-30", "2024-07-31", "2024-10-31"], "{}", jcs(&list));
+    let es = entries(&list);
+    let names: Vec<String> = es.iter().map(|e| text_of(e.get("name"))).collect();
+    assert_eq!(
+        names,
+        [
+            "e, 2023-11-01 to 2024-01-31",
+            "e, 2024-02-01 to 2024-04-30",
+            "e, 2024-05-01 to 2024-07-31",
+            "e, 2024-08-01 to 2024-10-31"
+        ],
+        "{}",
+        jcs(&list)
+    );
+    for (e, (from, to)) in es.iter().zip([
+        ("2023-11-01", "2024-01-31"),
+        ("2024-02-01", "2024-04-30"),
+        ("2024-05-01", "2024-07-31"),
+        ("2024-08-01", "2024-10-31"),
+    ]) {
+        let args = e.get("args").cloned().unwrap_or(json_null());
+        assert_eq!(strings(args.get("from")), [from], "{}", jcs(&list));
+        assert_eq!(strings(args.get("to")), [to], "{}", jcs(&list));
+    }
+}
+
+/// A period rule with no period in the range gives no entry and the note "entry X: nothing to ask: no period of its rule ends in
+/// the range": a rule of 12 months from December ends on 30 November, outside (2024-11-30, 2024-12-31].
+#[test]
+fn case_4b_a_period_rule_with_no_period_in_the_range_gives_no_entry_and_a_note() {
+    let h = home("warm-c4b", &accounts(), 0);
+    let f = bal(&format!(
+        r#""periods": {{"yr": {{"every_months": 12, "from_month": 12, "back": "1 month"}}}}, "compute": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"p": {{"periods": "yr"}}}}}}]"#
+    ));
+    let (code, list, err) = h.list(&f, D, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(entries(&list).is_empty(), "{}", jcs(&list));
+    assert!(err.contains("entry e: nothing to ask: no period of its rule ends in the range"), "{err}");
 }
 
 fn json_null() -> datumesh_core::json::Value {
@@ -192,10 +227,9 @@ fn case_8_args_make_the_product_of_the_lists_and_periods_fill_from_and_to() {
     assert_eq!(code, 0, "{err}");
     let e = entries(&list);
     let args = entry(&e, "e").get("args").cloned().unwrap();
-    // OPEN: the product is written out as the argument lists, one value for each combination, in a fixed order (sorted by
-    // argument name: factor, then offset): factor 2 2 3 3, offset 0 10 0 10
-    assert_eq!(strings(args.get("factor")), ["2", "2", "3", "3"], "{}", jcs(&list));
-    assert_eq!(strings(args.get("offset")), ["0", "10", "0", "10"], "{}", jcs(&list));
+    // the product keeps its meaning: the two lists as written in the file (names sorted), not expanded into columns
+    assert_eq!(strings(args.get("factor")), ["2", "3"], "{}", jcs(&list));
+    assert_eq!(strings(args.get("offset")), ["0", "10"], "{}", jcs(&list));
 }
 
 // 9 --------------------------------------------------------------------------------------------------------------------------
@@ -241,6 +275,9 @@ fn case_10_an_entry_whose_method_reads_another_entrys_method_comes_after_it() {
     assert_eq!(code, 0, "{err}");
     let names: Vec<String> = entries(&list).iter().map(|e| text_of(e.get("name"))).collect();
     assert_eq!(names, ["balance", "snapshot"]);
+    // the argument fixed once is an `args` list of one
+    let args = entry(&entries(&list), "snapshot").get("args").cloned().unwrap_or(json_null());
+    assert_eq!(strings(args.get("stood")), ["2099-12-31"], "{}", jcs(&list));
 }
 
 // 11 -------------------------------------------------------------------------------------------------------------------------
@@ -282,4 +319,32 @@ fn case_12_list_output_equals_the_golden_file() {
     )
     .expect("the golden file");
     assert_eq!(last.trim(), golden.trim(), "--list output");
+}
+
+/// The number of questions of a `--list`: for each entry the objects times the days (one when it has no day argument) times the
+/// product of the lengths of its `args` lists. The browser worktree's `warm_list.test.py` counts a list the same way; here the
+/// periods file of case 4 asks 4 questions (4 entries, one object, no day, lists of one).
+#[test]
+fn case_4c_the_questions_of_a_list_with_periods_are_counted_as_the_export_counts_them() {
+    let h = home("warm-c4c", &accounts(), 0);
+    let f = bal(&format!(
+        r#""periods": {{"qtr": {{"every_months": 3, "from_month": 2, "back": "1 year"}}}}, "compute": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"p": {{"periods": "qtr"}}}}}}]"#
+    ));
+    let (code, list, err) = h.list(&f, D, &[]);
+    assert_eq!(code, 0, "{err}");
+    let total: usize = entries(&list)
+        .iter()
+        .map(|e| {
+            let objects = array(e.get("objects")).len();
+            let days = array(e.get("dates")).len().max(1);
+            let product: usize = match e.get("args") {
+                Some(datumesh_core::json::Value::Object(m)) => {
+                    m.iter().map(|(_, v)| array(Some(v)).len().max(1)).product()
+                }
+                _ => 1,
+            };
+            objects * days * product
+        })
+        .sum();
+    assert_eq!(total, 4, "{}", jcs(&list));
 }

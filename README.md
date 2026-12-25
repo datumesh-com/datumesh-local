@@ -160,6 +160,10 @@ it needs.
   `warm` refuses it. Say a day in `fixed` for a pack that declares no default.
 - **Objects `"all"`** are the class's own list (`extent.from`); only a class with no list is taken by its extent's function or its
   first stored method with exactly its keys, and the end line says which.
+- **`peak_memory_mb`** is read from `/proc/self/status`: on a system without it (macOS, Windows) it is `null`.
+- **`--list`** is the export's own `compute` form with everything written out. `args` lists mean every combination, as the
+  export reads them; a view argument fixed once is a list of one. A period rule makes one entry for each period (named
+  `<entry>, <from> to <to>`, with the two arguments as lists of one), so that no pairing is needed anywhere.
 - The `fuel` member of config.json, which lowers the limit, exists only in a build with the cargo feature `test-switches`.
 
 ## Two machines
