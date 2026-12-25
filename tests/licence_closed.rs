@@ -25,11 +25,14 @@ const OPEN: &str = "2026-12-01T00:00:00.000000Z";
 const JUST_BEFORE: &str = "2026-12-01T00:09:59.000000Z";
 const T: &str = "2026-12-01T00:10:00.000000Z";
 const AFTER: &str = "2026-12-01T00:20:00.000000Z";
-/// The restricted cells: the function over the NOK cell of two days (a sibling and a new cell), and the undeclared function over them.
+/// The restricted cells: the seed has ONE NOK rate (EUR to NOK on 2026-10-30), so a sibling reads it as USD to NOK, and the NEW cell of the
+/// same function is GBP to NOK on the same day (the formula reads the quote's rate, NOK, restricted, then EUR to GBP, open); the same two for
+/// the undeclared function. NO_DATA is the control: 2026-10-29 has no NOK rate, so it is "not covered" (404), never a refusal.
 const NOK_X: &str = r#"ecb/fx_cross(base: "USD", quote: "NOK", date: 2026-10-30)"#;
-const NOK_X2: &str = r#"ecb/fx_cross(base: "USD", quote: "NOK", date: 2026-10-29)"#;
+const NOK_X2: &str = r#"ecb/fx_cross(base: "GBP", quote: "NOK", date: 2026-10-30)"#;
+const NO_DATA: &str = r#"ecb/fx_cross(base: "USD", quote: "NOK", date: 2026-10-29)"#;
 const NOK_U: &str = r#"ecb/fx_cross_undeclared(base: "USD", quote: "NOK", date: 2026-10-30)"#;
-const NOK_U2: &str = r#"ecb/fx_cross_undeclared(base: "USD", quote: "NOK", date: 2026-10-29)"#;
+const NOK_U2: &str = r#"ecb/fx_cross_undeclared(base: "GBP", quote: "NOK", date: 2026-10-30)"#;
 
 /// What a reader of the reply can tell.
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -107,6 +110,19 @@ fn a_new_cell_after_the_close_is_refused_and_not_forwarded() {
     if !(first.status == 200 && first.forwarded && first.licence == RESTRICTED) {
         wrong.push(format!("setup: NOK_X while open is not forwarded under the restricted licence: {first:?}"));
     }
+    // The new cell can be answered at all: a fresh machine before the close gets it forwarded with 200.
+    let dir0 = TempDir::new("closed-forward-proof");
+    let proof = ask(&resolver_at(&dir0, &up, &clock), NOK_X2);
+    show("NOK_X2 on a fresh machine BEFORE the close (proof it can be answered)", &proof);
+    if !(proof.status == 200 && proof.forwarded) {
+        wrong.push(format!("setup: NOK_X2 before the close is not forwarded with 200: {proof:?}"));
+    }
+    // The control: no data is "not covered", never a refusal.
+    let no_data = ask(&r, NO_DATA);
+    show("NO_DATA before the close (control)", &no_data);
+    if (no_data.status, no_data.outcome.as_str()) != (404, "not_covered") {
+        wrong.push(format!("control: NO_DATA before the close is {no_data:?}, want 404 not_covered"));
+    }
     // A sibling forwarded just before the close.
     clock.set(JUST_BEFORE);
     let sibling = ask(&r, NOK_X);
@@ -121,6 +137,11 @@ fn a_new_cell_after_the_close_is_refused_and_not_forwarded() {
     let again = ask(&r, NOK_X2);
     if again != new {
         wrong.push(format!("NOK_X2 after T asked twice: {new:?} then {again:?}"));
+    }
+    let no_data = ask(&r, NO_DATA);
+    show("NO_DATA after the close (control)", &no_data);
+    if (no_data.status, no_data.outcome.as_str()) != (404, "not_covered") {
+        wrong.push(format!("control: NO_DATA after the close is {no_data:?}, want 404 not_covered"));
     }
     // 3. The figure held before: printed, not pinned.
     show("NOK_X after T (held before the close; not pinned)", &ask(&r, NOK_X));
@@ -155,6 +176,17 @@ fn an_acceptance_taken_back_refuses_a_new_cell_in_the_running_process() {
     show("NOK_U after accepting", &made);
     if made.status != 200 || made.forwarded {
         wrong.push(format!("NOK_U after accepting: {made:?} (want made here, status 200, not forwarded)"));
+    }
+    // The new cell can be answered at all: a fresh machine that has the licence accepted makes it, 200.
+    let dir0 = TempDir::new("closed-accept-proof");
+    let other = resolver(&dir0, &up);
+    if let Err(e) = other.accept_licence(RESTRICTED) {
+        wrong.push(format!("setup: accept_licence on the proof machine: {e}"));
+    }
+    let proof = ask(&other, NOK_U2);
+    show("NOK_U2 on a fresh machine with the licence accepted (proof it can be answered)", &proof);
+    if proof.status != 200 {
+        wrong.push(format!("setup: NOK_U2 with the licence accepted is {proof:?}, want 200"));
     }
     // The file's modification time is what a running process sees change.
     std::thread::sleep(std::time::Duration::from_millis(50));
