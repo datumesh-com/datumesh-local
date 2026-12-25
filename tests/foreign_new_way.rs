@@ -21,6 +21,9 @@ use datumesh_local::Resolver;
 
 const SIG: &str = r#"{"args": {"k": {"type": "string", "valid": false}}, "order": ["k"], "returns": {"type": "number", "unit": {"of": "USD", "per": "EUR"}}}"#;
 const SRC: &str = r#"if local/sel(k: k) = 1 then local/alt(k: k) else mesh-test.datumesh.com/ecb/fx_rate(base: "EUR", quote: "USD", date: 2026-10-30)"#;
+/// When the functions are defined (before every cell's tx), and the clock after the story's last tx.
+const DEFINED: &str = "2026-01-01T00:00:00.000000Z";
+const LATER: &str = "2026-12-01T00:00:00.000000Z";
 const TX1: &str = "2026-03-02T09:00:00.000000Z";
 const TX2: &str = "2026-03-03T09:00:00.000000Z";
 const TX3: &str = "2026-11-03T09:00:00.000000Z";
@@ -45,19 +48,25 @@ fn top(r: &Resolver) -> String {
 
 /// Up to the correction on the upstream: top is 7, then 1.1617 once sel is 2.
 fn story(up: &Upstream, dir: &TempDir, rows: &TempDir, alt: &str, prefetch: bool) -> Resolver {
-    let r = resolver(dir, up);
+    // The functions are defined at the clock's start, BEFORE the cells' tx (a name is bound as of its definition); the clock then stands at each
+    // tx while it is published (rule A) and at the end of the story after it.
+    let clock = ManualClock::new(DEFINED);
+    let r = resolver_at(dir, up, &clock);
     let sig = json::parse(SIG.as_bytes()).unwrap();
     for f in ["sel", "alt"] {
         r.define_stored(&format!("local/{f}"), &sig).unwrap_or_else(|e| panic!("{e:?}"));
     }
     r.define_formula("local/top", SRC, &sig).unwrap_or_else(|e| panic!("{e:?}"));
+    clock.set(TX1);
     publish(&r, rows, "first.jsonl", &[local_cell("sel", "1", TX1), local_cell("alt", alt, TX1)]);
     if prefetch {
         r.prefetch(FX_SLICE, None, false).unwrap_or_else(|e| panic!("{e:?}"));
     }
     assert_eq!(top(&r), alt);
     let before = r.get(TOP).unwrap().body;
+    clock.set(TX2);
     publish(&r, rows, "second.jsonl", &[local_cell("sel", "2", TX2)]);
+    clock.set(LATER);
     assert_eq!(top(&r), "1.1617", "sel is 2: top reads the fx cell, which is held now");
     if alt == "1.1617" {
         assert_eq!(r.get(TOP).unwrap().body, before, "equal value at the move: the old receipt is kept");

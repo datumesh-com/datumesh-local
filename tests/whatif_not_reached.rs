@@ -7,8 +7,9 @@
 //! `[{"list": "<call form, ranges as [lo..hi]>", "not_added": ["<call>", ...], "not_removed": [...]}]`; the text has, for each, a line that
 //! contains "does not change", the list's call and the cells' calls. The plain text of the command line says it too. The value is what it was.
 //!
-//! Left out, said plainly: a computed slice's scenario (a request that is itself a slice of computed figures), which needs a world this file
-//! does not make; `serve` (the other writer's, with http).
+//! Left out, said plainly: a computed slice's scenario (a request that is itself a slice of computed figures). A range is not offered in a
+//! request (E_PARSE_URI), only `*`, so it needs a class method's `*` as in computed_slices.rs and class_slices.rs, a world this file does not make
+//! (the w5 written before was dropped for that); `serve` (the other writer's, with http).
 
 #![cfg(unix)]
 
@@ -160,33 +161,4 @@ fn w4_the_command_line_says_it_in_plain_text() {
     let (code, out, _) = dm(&home, &["--offline", "whatif", LATE, "--set", &set]);
     assert_eq!(code, 0);
     assert!(!out.contains("does not change"), "nothing to say: {out}");
-}
-
-/// The scenario of a computed SLICE (`local.invalid/part(k: [1..3])`, each member the sum of a ranged list): one `not_reached` for the whole
-/// answer, each list once, each cell once.
-#[test]
-fn w5_the_scenario_of_a_computed_slice_is_told_once() {
-    let (_d, home) = home();
-    {
-        let mut c = Config::in_dir(&home).unwrap();
-        c.offline = true;
-        let r = Resolver::open(c).unwrap();
-        let k_sig = r#"{"args": {"k": {"type": "number", "unit": "1", "valid": false}}, "order": ["k"], "returns": {"type": "number", "unit": "1"}}"#;
-        r.define_formula(
-            "local/part",
-            "sum(local.invalid/takings(day: [2026-01-01 .. 2026-12-31], id: *)) + k",
-            &json::parse(k_sig.as_bytes()).unwrap(),
-        )
-        .unwrap();
-    }
-    let srv = McpServer::new(resolver(&home));
-    let v = whatif(&srv, "local.invalid/part(k: [1..3])");
-    assert!(!is_error(&v), "{}", jcs(&v));
-    let nr = match not_reached(&v) {
-        Some(Value::Array(a)) => a.clone(),
-        other => panic!("one `not_reached` for the whole answer: {other:?}: {}", jcs(&v)),
-    };
-    assert_eq!(nr.len(), 1, "each list once: {}", jcs(&v));
-    assert_eq!(names(&nr[0], "not_added"), vec![R2_FULL.to_string()], "each cell once: {}", jcs(&v));
-    assert_eq!(everything(&v).lines().filter(|l| l.contains("does not change")).count(), 1, "{}", everything(&v));
 }

@@ -49,12 +49,13 @@ fn home() -> (TempDir, PathBuf) {
     (dir, home)
 }
 
-/// Writes config.json from `original` (its text as the home was made, read once) with a `kept_mb` member (raw JSON text), or none.
+/// Writes config.json from `original` (its text as the home was made, read once) with the value of the `kept_mb` member that the installed file
+/// already has (a second member would be E_PARSE_DUPLICATE_KEY) replaced by `member` (raw JSON text), or the original.
 fn set_member(home: &Path, original: &str, member: Option<&str>) {
-    let marker = r#""aliases_file": null"#;
+    let marker = r#""kept_mb": 256"#;
     assert!(original.contains(marker), "config.json: {original}");
     let text = match member {
-        Some(m) => original.replace(marker, &format!(r#"{marker}, "kept_mb": {m}"#)),
+        Some(m) => original.replace(marker, &format!(r#""kept_mb": {m}"#)),
         None => original.to_string(),
     };
     std::fs::write(home.join("config.json"), text).unwrap();

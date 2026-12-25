@@ -14,6 +14,12 @@
 //! `local/day_sum(as_at) = sum(map(local/row(id: *), v -> v ^ 1024))` (about 100 x 1,029 units a day) and
 //! `local/lowest(from, to) = min(local/day_sum(as_at: [from .. to]))`: 120 days is over the limit, halves of 60 are not.
 
+//! CORRECTED 25 Dec (the writer's, the reason): since "keeping at the limit" (planner's note 25-21) a stopped `get` or `calc` KEEPS the figures it
+//! had finished, and its text says so ("The N figures it had finished are kept and not counted again: ask the same question again, and it goes
+//! on from there"; "part" only when nothing was finished). So the text of `get` and `calc` is checked for E_FORMULA_BUDGET, 10,000,000, "kept" and
+//! "again"; each surface has a home of its own, because the SAME question asked again on the same home goes on and may answer 100; a what-if keeps
+//! its own text (limit_whatif.rs); and a figure that alone is over the limit has the text with nothing finished (`nothing_finished`).
+
 #![cfg(unix)]
 
 mod common;
@@ -64,6 +70,9 @@ fn home() -> (TempDir, PathBuf) {
     r.define_stored("local/row", &sig(ROW_SIG)).unwrap();
     r.define_formula("local/day_sum", "sum(map(local/row(id: *), v -> v ^ 1024))", &sig(DAY_SIG)).unwrap();
     r.define_formula("local/lowest", "min(local/day_sum(as_at: [from .. to]))", &sig(RANGE_SIG)).unwrap();
+    // One figure alone over the limit: 110 terms of 1,029 steps over 100 rows, about 11.3 million (the text with nothing finished).
+    let terms = vec!["v ^ 1024"; 110].join(" + ");
+    r.define_formula("local/heavy", &format!("sum(map(local/row(id: *), v -> {terms}))"), &sig(DAY_SIG)).unwrap();
     r.define_formula("local/dz", "1 / a", &sig(A_SIG)).unwrap();
     // a cycle: a cell that reads itself at the same arguments is an E_EVAL_UNAVAILABLE that is not a limit
     r.define_formula("local/selfloop", "@local/selfloop(a: a)", &sig(A_SIG)).unwrap();
@@ -80,11 +89,27 @@ fn resolver(home: &Path) -> Arc<Resolver> {
     Arc::new(Resolver::open(Config::in_dir(home).unwrap()).unwrap())
 }
 
-/// The parts the reason must have, and no more.
+/// The text of a stopped `get` or `calc` that kept figures: the limit named, what was kept, and to ask the same question again.
 fn names_the_limit(text: &str) {
     assert!(text.contains("E_FORMULA_BUDGET"), "names E_FORMULA_BUDGET: {text}");
     assert!(text.contains("10,000,000"), "names the limit, 10,000,000: {text}");
+    assert!(text.contains("kept"), "says that what was finished is kept: {text}");
+    assert!(text.to_ascii_lowercase().contains("again"), "says to ask again: {text}");
+}
+
+/// The text of a what-if (its own: nothing is kept, a part is asked): the limit named and a part asked.
+fn names_the_limit_in_parts(text: &str) {
+    assert!(text.contains("E_FORMULA_BUDGET"), "names E_FORMULA_BUDGET: {text}");
+    assert!(text.contains("10,000,000"), "names the limit, 10,000,000: {text}");
     assert!(text.to_ascii_lowercase().contains("part"), "says to ask it in parts: {text}");
+}
+
+/// The text with NOTHING finished: it says so and asks for a part, and does not advise asking the same again.
+fn nothing_finished(text: &str) {
+    names_the_limit_in_parts(text);
+    let lower = text.to_ascii_lowercase();
+    assert!(lower.contains("no figure"), "says it had finished no figure: {text}");
+    assert!(!lower.contains("ask the same question again"), "does not advise asking the same again: {text}");
 }
 
 fn no_limit(text: &str) {
@@ -187,18 +212,22 @@ fn a_cycle_is_e_eval_unavailable_without_the_limit_text_on_every_surface() {
 
 #[test]
 fn mcp_get_calc_and_whatif_over_the_limit_name_it_in_both_profiles() {
-    let (_d, home) = home();
-    let r = resolver(&home);
     for profile in [Profile::Full, Profile::Small] {
-        let srv = McpServer::with_profile(r.clone(), profile);
+        // A home of its own for each tool: the same question asked again on the same home goes on, and may answer 100.
+        let (_d, home) = home();
+        let srv = McpServer::with_profile(resolver(&home), profile);
         let g = tool(&srv, "get", &format!(r#"{{"request":{}}}"#, q(WHOLE)));
         assert!(is_error(&g), "{profile:?}: {}", jcs(&g));
         names_the_limit(&everything(&g));
+        let (_d2, home2) = self::home();
+        let srv = McpServer::with_profile(resolver(&home2), profile);
         let c = tool(&srv, "calc", &format!(r#"{{"formula":{}}}"#, q(WHOLE)));
         assert!(is_error(&c), "{profile:?}: {}", jcs(&c));
         names_the_limit(&everything(&c));
         // the small profile has no `whatif` tool
         if profile == Profile::Full {
+            let (_d3, home3) = self::home();
+            let srv = McpServer::with_profile(resolver(&home3), profile);
             let cell = r#"local/row(id: "r001")"#;
             let w = tool(
                 &srv,
@@ -206,9 +235,26 @@ fn mcp_get_calc_and_whatif_over_the_limit_name_it_in_both_profiles() {
                 &format!(r#"{{"request":{},"overrides":[{{"cell":{},"value":"-1"}}]}}"#, q(WHOLE), q(cell)),
             );
             assert!(is_error(&w), "{profile:?}: {}", jcs(&w));
-            names_the_limit(&everything(&w));
+            names_the_limit_in_parts(&everything(&w));
         }
     }
+}
+
+/// The text with nothing finished: one figure alone over the limit, on every surface; asking the same again says the same and writes nothing.
+#[test]
+fn a_figure_alone_over_the_limit_says_nothing_was_finished_and_asks_for_a_part() {
+    let (_d, home) = home();
+    let call = "local/heavy(as_at: 2026-02-01)";
+    for _ in 0..2 {
+        let (code, out, err) = dm(&home, &["--offline", "get", call]);
+        assert_ne!(code, 0, "{out}");
+        spec_form(out.lines().next().unwrap_or(""));
+        nothing_finished(&err);
+    }
+    let srv = McpServer::new(resolver(&home));
+    let g = tool(&srv, "get", &format!(r#"{{"request":{}}}"#, q(call)));
+    assert!(is_error(&g), "{}", jcs(&g));
+    nothing_finished(&everything(&g));
 }
 
 #[test]

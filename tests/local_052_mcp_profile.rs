@@ -293,7 +293,11 @@ fn the_full_profile_is_today_s_surface_and_the_default() {
     assert_eq!(tools_of(&want).len(), 12);
 }
 
-/// The unreleased picture differs from 0.7.1's in `whatif` and nowhere else: the clause at the end of its description, and `request` in its
+/// The words the unreleased description puts in the middle of the slice-override sentence (a what-if says which lists it does not reach).
+const NOT_REACHED_SENTENCE: &str =
+    "not a range of it: not_reached in the answer names each list the figure read that the change misses; add";
+
+/// The unreleased picture differs from 0.7.1's in `whatif` and nowhere else: the clause at the end of its description, the `not_reached` words in the slice-override sentence, and `request` in its
 /// schema (a string or a list of strings).
 #[test]
 fn the_unreleased_snapshot_differs_from_0_7_1_s_only_in_whatif_s_list_of_calls() {
@@ -308,7 +312,7 @@ fn the_unreleased_snapshot_differs_from_0_7_1_s_only_in_whatif_s_list_of_calls()
         }
         let clause = " request may be a list of calls: each is answered under the same change, with its own error if it has one.";
         assert_eq!(
-            format!("{}{clause}", s(p, "description")),
+            format!("{}{clause}", s(p, "description").replace("not a range of it; add", NOT_REACHED_SENTENCE)),
             s(q, "description"),
             "whatif's description gains the clause"
         );

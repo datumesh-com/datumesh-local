@@ -85,7 +85,7 @@ fn scenario_text(text: &str) {
     assert!(!lower.contains("not counted again"), "must not say that a part is not counted again: {text}");
 }
 
-/// The text of `get` and `calc`: it does say that a part is kept and not counted again.
+/// The text of `get` and `calc`: it says what was finished is kept and not counted again (and to ask again).
 fn get_text(text: &str) {
     assert!(text.contains("E_FORMULA_BUDGET") && text.contains("10,000,000"), "{text}");
     let lower = text.to_ascii_lowercase();
@@ -231,18 +231,27 @@ fn the_halves_in_the_same_list_make_the_whole_answerable_while_the_whole_alone_i
     }
 }
 
-/// 3. `get` (and `calc`) of the same figure keep the old text.
+/// 3. `get` (and `calc`) of the same figure have the text of keeping at the limit (planner's note 25-21: what a stopped question had finished is
+///    kept, and asking again goes on); a what-if's text is its own and unchanged. A home of its own for each surface: the same question asked again on
+///    the same home goes on and may answer 100.
 #[test]
-fn get_and_calc_of_the_same_figure_keep_the_old_text() {
+fn get_and_calc_of_the_same_figure_say_what_was_kept_and_to_ask_again() {
+    let again = |text: &str| assert!(text.to_ascii_lowercase().contains("ask the same question again"), "{text}");
     let (_d, home) = home();
     let srv = McpServer::new(resolver(&home));
     let g = tool(&srv, "get", &format!(r#"{{"request":{}}}"#, q(WHOLE)));
     assert!(is_error(&g), "{}", jcs(&g));
     get_text(&everything(&g));
+    again(&everything(&g));
+    let (_d2, home2) = self::home();
+    let srv = McpServer::new(resolver(&home2));
     let c = tool(&srv, "calc", &format!(r#"{{"formula":{}}}"#, q(WHOLE)));
     assert!(is_error(&c), "{}", jcs(&c));
     get_text(&everything(&c));
-    let (code, out, err) = dm(&home, &["--offline", "get", WHOLE]);
+    again(&everything(&c));
+    let (_d3, home3) = self::home();
+    let (code, out, err) = dm(&home3, &["--offline", "get", WHOLE]);
     assert_ne!(code, 0, "{out}");
     get_text(&err);
+    again(&err);
 }
