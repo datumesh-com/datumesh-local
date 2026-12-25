@@ -18,6 +18,10 @@
 - **`whatif` takes several requests** (provisional): a list as `request` in the MCP tool, more than one request on the command line, `cells` in
   `POST /whatif`; at most 64. All are read under the same change and as of one instant, and what they share is worked out once.
   Each answer carries its request, and its own error if it has one. One request is answered as before.
+- **`DATUMESH_KEPT_MB` holds with `--home` too.** It was read only without it, so a home named on the command line kept its file's
+  `kept_mb`, or 256, whatever the variable said. When set it goes before the file, as before; the help says so.
+- **The licence of a figure's inputs is judged without opening their receipts a second time**: the engine, which has read them, gives
+  licence and signer. What is allowed and what is refused is unchanged.
 - **`whatif` says which lists the change does not reach** (provisional). A change of a list reaches only the reads of exactly that list:
   a figure that reads another one, to which an added or changed cell belongs too, came out without it and without a word. The answer
   now names the list and the cells, in the text and as `not_reached`. No value changes. A cell of another mesh is not told so yet.
