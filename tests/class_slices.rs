@@ -295,13 +295,13 @@ fn b6_a_further_argument_is_crossed_in_name_order() {
             .collect();
         h.publish("trio.jsonl", T_PUB, &lines);
         let v = h.get(&format!("local/trio/m(a: *, c: *, {arg_name}: *)"));
-        let mut names = vec!["a", arg_name, "c"];
+        let mut names = ["a", arg_name, "c"];
         names.sort();
         let got: Vec<Vec<String>> = members(&v).iter().map(|m| names.iter().map(|n| arg(m, n)).collect()).collect();
         let mut want: Vec<Vec<String>> = Vec::new();
         for (a, c) in [("a1", "c1"), ("a1", "c2"), ("a2", "c1")] {
             for u in ["u", "v"] {
-                let mut t = vec![("a", a), ("c", c), (arg_name, u)];
+                let mut t = [("a", a), ("c", c), (arg_name, u)];
                 t.sort_by(|x, y| x.0.cmp(y.0));
                 want.push(t.into_iter().map(|x| x.1.to_string()).collect());
             }

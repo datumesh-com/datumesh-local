@@ -187,6 +187,6 @@ fn two_formulas_that_read_each_other_unchanged_stay_refused() {
     if t.r.define_formula("local/f1", "local.invalid/f2(day: day)", &sig()).is_err() {
         return;
     }
-    let e = t.r.root(&plan(&t, &["local/moves", "local/f1", "local/f2"], None)).err().expect("a cycle is refused");
+    let e = t.r.root(&plan(&t, &["local/moves", "local/f1", "local/f2"], None)).expect_err("a cycle is refused");
     assert!(format!("{e:?}").contains("cycle"), "{e:?}");
 }
