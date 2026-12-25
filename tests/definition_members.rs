@@ -4,7 +4,6 @@
 //!    text; the right spelling defines, and the five-day class gives 100, 150, 140, 180, 230 (as `class_applies_from.rs`).
 //! 2. The MCP tool `define`: an unknown argument ("test") is refused with its name; `tests` or `signature` beside `class` is
 //!    refused; the normal calls are as before.
-//! If an existing test relied on the silence, it is not known to me: I did not search them.
 
 mod common;
 
@@ -293,10 +292,8 @@ fn publish_to_folder_warns_of_unread_cell_members_with_file_and_line() {
 #[test]
 fn a_source_a_withdrawal_and_a_close_are_known_in_local_too() {
     let dir = home();
-    let cell = format!(
-        r#"{{"cell": {{"fn": "local/pf", "args": {{"x": {{"type": "string", "value": "a"}}}}}}, "value": {{"type": "number", "value": "1"}}, "licence": "CC0-1.0", "summary": "A figure.", "source": {{"name": "example", "url": "https://example.org/data", "retrieved": "2026-01-01T00:00:00.000000Z"}}}}"#
-    );
-    let first = format!("{}\n", format!(r#"{{"function": "local/pf", "signature": {FN_SIG}}}"#));
+    let cell = r#"{"cell": {"fn": "local/pf", "args": {"x": {"type": "string", "value": "a"}}}, "value": {"type": "number", "value": "1"}, "licence": "CC0-1.0", "summary": "A figure.", "source": {"name": "example", "url": "https://example.org/data", "retrieved": "2026-01-01T00:00:00.000000Z"}}"#;
+    let first = format!(r#"{{"function": "local/pf", "signature": {FN_SIG}}}"#) + "\n";
     let (code, _, err) = publish_file(&dir, &format!("{first}{cell}\n"));
     assert_eq!(code, 0, "a cell with a source: {err}");
     assert!(!err.contains("warning: "), "{err}");
