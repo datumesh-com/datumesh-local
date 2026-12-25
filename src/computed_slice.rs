@@ -139,6 +139,10 @@ impl Resolver {
     /// a class that takes all its keys.
     fn objects_of(&self, slice: &Cell, f: &Function, asof: Option<&str>) -> Result<Option<ObjectsOf>, Error> {
         let s = &self.shared;
+        // A function straight under a host (`local/f`) is no method: its host is not a class name (2.3).
+        if !datumesh_formula::names::is_function_name(&slice.ns) {
+            return Ok(None);
+        }
         let host = host_of(&slice.ns);
         if !is_unrooted(host) && s.held_class(&slice.ns, END).map_err(|e| client_error(&e))?.is_none() {
             s.may_fetch(host).map_err(Error::ForeignUnavailable)?;
