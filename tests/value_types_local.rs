@@ -136,6 +136,8 @@ fn import_file_into_a_function_that_returns_a_number_is_refused() {
             p.to_str().unwrap(),
             "--licence",
             "CC0-1.0",
+            "--summary",
+            "a note",
             "--function",
             "local/n",
             "--key",
@@ -273,5 +275,5 @@ fn get_of_an_old_wrong_value_says_what_is_wrong() {
     };
     assert!(reply.as_ref().map(|rep| rep.status != 200).unwrap_or(true), "served as the cell's value: {text}");
     // `get` answers the envelope with the code and the call
-    says(&text, &["/n(", "\"a\""]);
+    says(&text, &["/n(k:"]);
 }

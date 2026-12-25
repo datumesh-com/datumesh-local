@@ -363,13 +363,13 @@ fn upstream_with_links() -> Upstream {
 fn upstream_with_a_wrong_link() -> Upstream {
     use datumesh_core::{Arg, Cell, ReceiptBuilder, Scalar, Type};
     let up = upstream_with_links();
-    let ns = format!("{HOST}/ecb");
+    let ns = format!("{HOST}/ecb/fx_link");
     let hash = up.store.resolve_binding(LINK_CLASS_LINK, END).unwrap().unwrap().fn_hash;
     let args = [("base", "EUR"), ("quote", "GBP")]
         .iter()
         .map(|(k, v)| (k.to_string(), Arg::Value(Scalar::from_lexical(Type::String, v).unwrap())))
         .collect();
-    let cell = Cell { ns: ns.clone(), fn_name: "fx_link/link".into(), fn_hash: hash, args };
+    let cell = Cell { ns: ns.clone(), fn_name: "link".into(), fn_hash: hash, args };
     let value = format!(r#"{VERSE_CLASS}(book:"1",chapter:1,corpus:"quran",verse:2)"#);
     let r = ReceiptBuilder::new()
         .cell(cell.clone())
@@ -378,7 +378,7 @@ fn upstream_with_a_wrong_link() -> Upstream {
         .asof(TV)
         .tx(TV)
         .issued(TV)
-        .publisher(&ns)
+        .publisher(&format!("{HOST}/ecb"))
         .signer_host(HOST)
         .licence("CC0-1.0")
         .summary("A link.")

@@ -135,12 +135,8 @@ impl A {
             Way::Get => {
                 let reply = self.r.get(&format!("local.invalid/{name}(k: {k})")).unwrap();
                 let env = reply.envelope().unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&reply.body)));
-                env.get("receipt")
-                    .and_then(|r| r.get("value"))
-                    .and_then(|v| v.get("value"))
-                    .and_then(Value::as_str)
-                    .unwrap()
-                    .to_string()
+                // The envelope's receipt holds the value as its lexical text.
+                env.get("receipt").and_then(|r| r.get("value")).and_then(Value::as_str).unwrap().to_string()
             }
             Way::McpGet => {
                 let v = tool(&self.srv, "get", &format!(r#"{{"request":"local.invalid/{name}(k: {k})"}}"#));
