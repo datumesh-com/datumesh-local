@@ -413,16 +413,26 @@ fn a_chain_without_an_asof_keeps_the_foreign_link_it_fetched() {
     assert_eq!(s(&receipt(&again.body), "value"), "1.2");
 }
 
-/// Guard: a link holding a key outside the classes the method declares, recorded before publish checked classes, is not
-/// refused at fetch with `E_KEY_ENCODING` (that is publish's code): it is the formula fault `E_FORMULA_DISPATCH_KEY` of the
-/// chain, a fault of the cell (`not_covered`), as the mesh's own chain gives it. Read from the code, not run.
+/// A link fetched from another host that holds a key outside the classes the method declares is refused when fetched: the
+/// fetch checks every version's value against its function (`check_return_value`, datumesh-http `foreign.rs`) and answers
+/// `E_KEY_ENCODING`, with no value, before anything is written; offline afterwards nothing of it is held. (The formula fault
+/// `E_FORMULA_DISPATCH_KEY` is for such a link already in this machine's own store; no test of that here, the class and its
+/// method would have to be bound locally first.) The code is read from the library, not run.
 #[test]
-fn a_key_outside_the_declared_classes_is_a_fault() {
+fn a_key_outside_the_declared_classes_is_refused_when_fetched() {
     let up = upstream_with_a_wrong_link();
     let (_dir, r) = chain_home("chain-outside", &up);
-    let got = r.get(&format!("{LINK_CLASS}(EUR, GBP).link().rate({DAY})")).unwrap();
-    assert_eq!(got.status, 404, "{}", String::from_utf8_lossy(&got.body));
-    let e = envelope(&got.body);
-    assert_eq!(s(&e, "outcome"), "not_covered", "{}", String::from_utf8_lossy(&got.body));
-    assert_eq!(s(&e, "fault"), "E_FORMULA_DISPATCH_KEY", "{}", String::from_utf8_lossy(&got.body));
+    let call = format!("{LINK_CLASS}(EUR, GBP).link().rate({DAY})");
+    let text = |reply: &Result<datumesh_local::Reply, datumesh_local::Error>| match reply {
+        Ok(rep) => String::from_utf8_lossy(&rep.body).into_owned(),
+        Err(e) => e.to_string(),
+    };
+    let got = r.get(&call);
+    assert!(got.as_ref().map(|rep| rep.status != 200).unwrap_or(true), "served: {}", text(&got));
+    assert!(text(&got).contains("E_KEY_ENCODING"), "{}", text(&got));
+    assert!(!text(&got).contains("\"value\""), "no value: {}", text(&got));
+    // Nothing was kept: offline, the same call is still not answered.
+    r.set_offline(true);
+    let again = r.get(&call);
+    assert!(again.as_ref().map(|rep| rep.status != 200).unwrap_or(true), "kept: {}", text(&again));
 }
