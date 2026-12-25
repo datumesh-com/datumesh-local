@@ -52,6 +52,7 @@ const TABLE: &[(&str, &[(&str, &str)])] = &[
             ("`group(slice, by, aggregate)`", "Per value of `by`, the aggregate of the members of `slice` that have it, keyed by that value; a member with no `by` is `E_FORMULA_ABSENT` (15.13)."),
             ("`via(link, target)`", "For each member of `link`, the value of `target` at the thing it names; `E_FORMULA_ABSENT` when there is none (15.13)."),
             ("`recorded(link, target)`", "For each member of `link`, whether `target` has a member at the thing it names (15.13)."),
+            ("`over(read, list, ...)`", "At the keys the lists hold (united, each once), the values of the computed slice `read`; a key with no value is `E_FORMULA_ABSENT`. `sum(over(local/row/total(row: *), local/row/net(row: *)))` is the total over every row that has a `net` (15.13)."),
         ],
     ),
     (
