@@ -27,7 +27,7 @@ use datumesh_core::{ClassDescriptor, Receipt};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::bundle::base64;
-use crate::calculus::{OverrideArg, SolveArg, WhatifArgs};
+use crate::calculus::{OverrideArg, SolveArg, WhatifArgs, WhatifMany};
 use crate::cli::CommandInfo;
 use crate::computed_slice::omitted_text;
 use crate::resolver::{call_form, cell_uri, date_of_day, day_number, BlobContent, Got, Source, TEXT_LIMIT};
@@ -79,7 +79,7 @@ const TOOLS: &str = r#"[
 {"name":"define","description":"Defines a function under local/ (a formula with its signature, or a stored function with its signature) or a class (its descriptor). A formula may come with its tests, in the same call: each names the function as its call, with its expect (a plain literal typed by the return type, or {\"fault\": code}) and optionally asof and inputs. Tests are optional here, and a stored function takes none; a publish to a public mesh needs them (publish_public).","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string"},"formula":{"type":"string"},"signature":{"type":"object"},"stored":{"type":"boolean"},"class":{"type":"object"},"tests":{"type":"array","items":{"type":"object"}}},"required":["name"],"additionalProperties":false}},
 {"name":"publish","description":"Publishes publish-stored lines under local/ (functions, classes and cells), each cell signed by this machine.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"lines":{"type":"array","items":{"type":"object"}}},"required":["lines"],"additionalProperties":false}},
 {"name":"subscribe","description":"Not implemented in this version.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":"string"}},"required":["request"],"additionalProperties":false}},
-{"name":"whatif","description":"The spreadsheet what-if (also called a diddle or a tweak, for those who know SecDB-style systems): the value a cell would have if some cells held other values, or the value of one cell that makes another equal a number (solve). The answer is a labelled scenario, never signed or stored, and never a fact: it has no receipt and is not verified. Nothing else changes. A cell override (a bare canonical number, e.g. 0.07) reaches every read of that cell. A slice override reaches only a read of exactly that slice, not a range of it; add and remove may be in any order. An override nothing reads is accepted: the real value answers.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":"string"},"overrides":{"type":"array","items":{"type":"object"}},"asof":{"type":"string"},"solve":{"type":"object","properties":{"vary":{"type":"string"},"target":{"type":"string"},"equals":{},"lo":{},"hi":{}},"required":["vary","target","equals","lo","hi"],"additionalProperties":false}},"required":["request"],"additionalProperties":false}},
+{"name":"whatif","description":"The spreadsheet what-if (also called a diddle or a tweak, for those who know SecDB-style systems): the value a cell would have if some cells held other values, or the value of one cell that makes another equal a number (solve). The answer is a labelled scenario, never signed or stored, and never a fact: it has no receipt and is not verified. Nothing else changes. A cell override (a bare canonical number, e.g. 0.07) reaches every read of that cell. A slice override reaches only a read of exactly that slice, not a range of it; add and remove may be in any order. An override nothing reads is accepted: the real value answers. Several figures under one change: requests, a list, in place of request; each is answered by its request, with its own error if it has one.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":"string"},"requests":{"type":"array","items":{"type":"string"}},"overrides":{"type":"array","items":{"type":"object"}},"asof":{"type":"string"},"solve":{"type":"object","properties":{"vary":{"type":"string"},"target":{"type":"string"},"equals":{},"lo":{},"hi":{}},"required":["vary","target","equals","lo","hi"],"additionalProperties":false}},"additionalProperties":false}},
 {"name":"calc","description":"Calculate here, not in code: the formula runs beside the data and returns only the result, with its lineage (the cells it read). Try find for an existing function first. The result is memoised on this machine, so the same calculation is not run twice; with remote it is scoped on the forward mesh and nothing is kept.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"formula":{"type":"string"},"asof":{"type":"string"},"remote":{"type":"boolean"}},"required":["formula"],"additionalProperties":false}},
 {"name":"interval","description":"The forward mesh's members of a function over a range of keys (x_interval), each with its receipt, resolving aliases. Keys may be omitted for an unkeyed series. Over 100 members it answers a summary (count, first and last keys, min, max and mean for numbers), the first 100 members, and the interval call for the rest.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"function":{"type":"string"},"keys":{"type":"object"},"from":{"type":"string"},"to":{"type":"string"}},"required":["function","from","to"],"additionalProperties":false}},
 {"name":"publish_public","description":"Publishes a rooted namespace of this machine's names to a public mesh (the bundle, with its tests). Each formula needs tests that cover its derived cases and every branch (E_TESTS_MISSING lists what is missing); the mesh checks the rest and refuses with its code.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"to":{"type":"string"},"namespace":{"type":"string"},"key":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"export":{"type":"string"}},"required":["to","namespace","key","names"],"additionalProperties":false}}
@@ -490,6 +490,12 @@ impl McpServer {
             self.refresh();
         }
         if name == "whatif" {
+            if args.get("requests").is_some() {
+                return Ok(match self.whatif_many(&args) {
+                    Ok((texts, v)) => content_members(texts, v, false),
+                    Err(e) => tool_failure(e),
+                });
+            }
             return Ok(match self.whatif(&args) {
                 Ok(v) => content_members(vec![scenario_text(&v)], v, false),
                 Err(e) => tool_failure(e),
@@ -1296,16 +1302,7 @@ impl McpServer {
     /// this machine's engine. A `not_covered` answer carries its fault.
     fn whatif(&self, args: &Value) -> ToolResult {
         let request = str_arg(args, "request")?.to_string();
-        let overrides = match args.get("overrides") {
-            None => Vec::new(),
-            Some(Value::Array(items)) => items.iter().map(override_arg).collect::<Result<Vec<_>, _>>()?,
-            Some(_) => return Err(ToolError::arg("overrides: an array of {cell, value} or {slice, add, remove}")),
-        };
-        let asof = match args.get("asof") {
-            None => None,
-            Some(Value::String(a)) => Some(a.clone()),
-            Some(_) => return Err(ToolError::arg("asof: an instant")),
-        };
+        let (overrides, asof) = change_args(args)?;
         let solve = match args.get("solve") {
             None => None,
             Some(sv) => {
@@ -1336,6 +1333,32 @@ impl McpServer {
             }),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// `whatif` with `requests` (provisional): the scenario of each under the same overrides, `{"answers": [{"request",
+    /// "scenario"} or {"request", "error", "detail"}, ...]}` in the order asked, and a text for each.
+    fn whatif_many(&self, args: &Value) -> Result<(Vec<String>, Value), ToolError> {
+        if args.get("request").is_some() || args.get("solve").is_some() {
+            return Err(ToolError::arg("requests: in place of request, and without solve"));
+        }
+        let requests = match args.get("requests") {
+            Some(Value::Array(items)) if !items.is_empty() => items
+                .iter()
+                .map(|r| r.as_str().map(str::to_string).ok_or_else(|| ToolError::arg("requests: calls")))
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err(ToolError::arg("requests: an array of calls")),
+        };
+        let (overrides, asof) = change_args(args)?;
+        let answers = self.resolver.whatif_many(&WhatifMany { requests: requests.clone(), overrides, asof })?;
+        let (mut texts, mut items) = (Vec::new(), Vec::new());
+        for (request, answer) in requests.iter().zip(answers) {
+            texts.push(match &answer {
+                Ok(v) => scenario_text(v),
+                Err(e) => format!("{request}: {e}"),
+            });
+            items.push(answer_item(request, answer));
+        }
+        Ok((texts, obj(vec![("answers", Value::Array(items))])))
     }
 
     /// `publish_public` (P1): roots the names under the namespace and posts the bundle to the public
@@ -2309,6 +2332,34 @@ fn compare_text(quoted: &str, blob: &str) -> (bool, Option<usize>) {
         return (true, None);
     }
     (false, Some(a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()))))
+}
+
+/// One of the answers to several `whatif` requests: `{"request", "scenario"}`, or `{"request", "error", "detail"}`.
+pub(crate) fn answer_item(request: &str, answer: Result<Value, Error>) -> Value {
+    match answer {
+        Ok(v) => obj(vec![("request", s(request)), ("scenario", v)]),
+        Err(Error::Client { code, detail }) => {
+            obj(vec![("detail", s(detail)), ("error", s(code)), ("request", s(request))])
+        }
+        Err(e) => {
+            let detail = e.to_string();
+            obj(vec![("detail", s(detail)), ("error", s(tool_code_of(e))), ("request", s(request))])
+        }
+    }
+}
+
+/// The overrides and the instant of a `whatif`.
+fn change_args(args: &Value) -> Result<(Vec<OverrideArg>, Option<String>), ToolError> {
+    let overrides = match args.get("overrides") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items.iter().map(override_arg).collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(ToolError::arg("overrides: an array of {cell, value} or {slice, add, remove}")),
+    };
+    match args.get("asof") {
+        None => Ok((overrides, None)),
+        Some(Value::String(a)) => Ok((overrides, Some(a.clone()))),
+        Some(_) => Err(ToolError::arg("asof: an instant")),
+    }
 }
 
 /// An override of a `whatif` request, from its JSON (`{cell, value}` or `{slice, add, remove}`).

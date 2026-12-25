@@ -53,7 +53,7 @@ $ datumesh serve        # http://127.0.0.1:7733, the mesh's endpoints over the l
 | `explain <request> [--depth n]` | the lineage, as nested envelopes |
 | `find <text> [--remote]` | names held here (and the forward mesh's). Nothing matching, with every place answering, is said plainly ("nothing on this mesh matches; look elsewhere"); a place that is unavailable carries `retry` (true for a network failure, a timeout or a 5xx; false for not allowed, offline or a 4xx) |
 | `prefetch <slice or function>... [--page n] [--blobs]` | pull a slice's pages (or a function's binding and descriptor), keys included; a short name works (`prefetch 'boe/bank_rate(*)'`) |
-| `whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]` | a scenario (never a fact): the value a cell would have if some cells held other values, as the MCP tool `whatif` prints it (`Scenario (not a fact): ...`); `--json` prints the structured answer. Exit 0 for a scenario, 3 otherwise (the code on stderr) |
+| `whatif <request> [<request> ...] --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]` | a scenario (never a fact): the value a cell would have if some cells held other values, as the MCP tool `whatif` prints it (`Scenario (not a fact): ...`); `--json` prints the structured answer. Exit 0 for a scenario, 3 otherwise (the code on stderr). Several requests (provisional) are answered under the same change, one line of JSON for each with `--json` |
 | `allow add <domain>`, `allow list`, `allow remove <domain>` | the CLI's allowlist (`config.json`'s `allowlist`, comments kept). Add is idempotent; removing a domain that is not there says so and changes nothing. A domain is lowercase letters, digits, hyphens and dots, no scheme, path, port or trailing dot. No MCP tool manages it |
 | `refresh` | re-pull the latest versions of what is held (`/versions` where a host lists it) |
 | `export [--out file]`, `import <file> [--trust-key <key id>]` | move a working set between resolvers |
@@ -302,6 +302,14 @@ fetches. The default covers Bank Rate's whole history (13,118 members) and one c
 references (about 7,000). Past the bound the evaluation answers `E_SLICE_FETCH_LIMIT`, naming the slice,
 its size so far and the bound, and nothing is computed or stored; `prefetch` the slice to hold it first.
 A second evaluation over a whole slice held this way fetches nothing.
+
+## What-if: several figures under one change
+
+Provisional. Ask the figures of one change together: the MCP tool `whatif` with `requests` (a list, in place of `request`),
+`datumesh whatif` with several requests, `POST /whatif` with `cells` (in place of `cell`). They are read as of one instant, and
+what they share is worked out once, so the second figure costs little when the first has worked out what it needs. Each answer
+names its request and has its own error if it has one; an override that cannot be read refuses them all. At most 64 requests, no
+`solve`.
 
 ## What-if: what an override reaches
 

@@ -12,7 +12,7 @@
 //!   explain <request> [--depth <n>]    the lineage, as nested envelopes
 //!   find <text> [--remote]             names held (and, with --remote, the forward mesh's)
 //!   prefetch <slice or function>... [--page <n>] [--blobs]
-//!   whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
+//!   whatif <request> [<request> ...] --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
 //!                                      a scenario (never a fact): exit 0 for one, 3 otherwise
 //!   refresh                            re-pull the latest versions of what is held
 //!   export [--out <file>]              the working set as a bundle (stdout by default)
@@ -50,7 +50,7 @@ use std::sync::Arc;
 
 use datumesh_core::json::{self, Value};
 
-use crate::calculus::{OverrideArg, WhatifArgs};
+use crate::calculus::{OverrideArg, WhatifArgs, WhatifMany};
 use crate::mcp::scenario_text;
 use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 
@@ -74,7 +74,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   explain <request> [--depth <n>]
   find <text> [--remote]
   prefetch <slice or function>... [--page <n>] [--blobs]
-  whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
+  whatif <request> [<request> ...] --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
   refresh
   export [--out <file>]
   import <file> [--trust-key <key id>]...
@@ -1137,9 +1137,9 @@ fn run_inner(
         }
         "whatif" => {
             let a = Args::parse(rest, &["--set", "--asof"], &["--json"])?;
-            let [request] = a.positional.as_slice() else {
-                return Err(Failure::Usage("whatif: one request".into()));
-            };
+            if a.positional.is_empty() {
+                return Err(Failure::Usage("whatif: one request, or several".into()));
+            }
             let sets = a.values("--set");
             if sets.is_empty() {
                 return Err(Failure::Usage("whatif: at least one --set '<cell>=<value>'".into()));
@@ -1152,6 +1152,35 @@ fn run_inner(
                 };
                 overrides.push(OverrideArg::Value { cell: cell.to_string(), value: s(value) });
             }
+            let [request] = a.positional.as_slice() else {
+                // Several under the same change (provisional): an answer for each, by its request.
+                let requests = a.positional.clone();
+                let asof = a.value("--asof").map(str::to_string);
+                let answers = match r.whatif_many(&WhatifMany { requests: requests.clone(), overrides, asof }) {
+                    Ok(answers) => answers,
+                    Err(e) => {
+                        let text = e.to_string();
+                        writeln!(err, "datumesh: {}: {text}", crate::mcp::tool_code_of(e)).map_err(io)?;
+                        return Ok(3);
+                    }
+                };
+                let mut code = 0;
+                for (request, answer) in requests.iter().zip(answers) {
+                    if answer.is_err() {
+                        code = 3;
+                    }
+                    match answer {
+                        answer if a.has("--json") => jline(out, crate::mcp::answer_item(request, answer))?,
+                        Ok(v) => writeln!(out, "{}", scenario_text(&v)).map_err(io)?,
+                        Err(e) => {
+                            let text = e.to_string();
+                            let tool = crate::mcp::tool_code_of(e);
+                            writeln!(err, "datumesh: {request}: {tool}: {text}").map_err(io)?;
+                        }
+                    }
+                }
+                return Ok(code);
+            };
             let req = WhatifArgs {
                 request: request.clone(),
                 overrides,
