@@ -212,8 +212,14 @@ fn the_fuel_member_is_refused_without_the_test_switches_feature() {
 /// with the argument's name in the error.
 #[test]
 fn a_view_argument_left_out_takes_its_literal_default_and_an_asof_default_is_refused() {
-    let h = home("warm-default", &accounts(), 10);
-    let lit = file(&[("lit", "dflt", r#"["a1"]"#, "")], "3 days");
+    let h = home_with_defaults("warm-default", &accounts(), 10);
+    let d = "local.invalid/dflts";
+    let entry = |name: &str, m: &str| {
+        format!(
+            r#"{{"form": "figures/1", "days": {{"d": {{"every": "day", "back": "3 days"}}}}, "compute": [{{"name": "{name}", "method": "{d}/{m}", "objects": ["a1"], "dates": "d"}}]}}"#
+        )
+    };
+    let lit = entry("lit", "dflt");
     let (code, out, err) = h.warm(&lit, "2026-01-05", &[]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(num(&end_line(&out), "made"), 3, "{out}");
@@ -221,9 +227,8 @@ fn a_view_argument_left_out_takes_its_literal_default_and_an_asof_default_is_ref
     assert_eq!(code, 0);
     assert_eq!((num(&end_line(&out), "made"), num(&end_line(&out), "found")), (0, 3), "{out}");
     // the canonical call holds the default value: asked with it, the figure is the kept one
-    assert!(h.get_value(&format!("{ACCT}(a1).dflt(2026-01-05, 2099-12-31)")).is_some());
-    let asof = file(&[("asofd", "asofd", r#"["a1"]"#, "")], "3 days");
-    let (code, _, err) = h.warm(&asof, "2026-01-05", &[]);
+    assert!(h.get_value(&format!("{d}(a1).dflt(2026-01-05, 2099-12-31)")).is_some());
+    let (code, _, err) = h.warm(&entry("asofd", "asofd"), "2026-01-05", &[]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("stood"), "names the argument: {err}");
 }

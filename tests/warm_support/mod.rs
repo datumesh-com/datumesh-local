@@ -43,11 +43,36 @@ fn sig_scaled() -> String {
         .to_string()
 }
 
-/// `stood` is a view argument with a default: a far literal date (one name) or the asof (a new name every day). OPEN: the
-/// descriptor form of a default on a date argument is the spec's (7, 16.7).
-fn sig_default(default: &str) -> String {
+/// `stood` is a view argument with a default: a far literal date (one name for the figure), or the asof (a new name every day).
+/// A default of the asof needs a VALID-TIME date argument (core descriptor.rs: "default asof is on a valid-time date, instant,
+/// year or month", E_CANON_TYPE otherwise), so there `"valid": true`; `view` is independent of `valid` (a separate mark, only
+/// the value true). A literal default is a lexical value of the argument's type and needs neither.
+fn sig_default(valid: bool, default: &str) -> String {
     format!(
-        r#"{{"args": {{"account": {{"type": "string", "valid": false}}, "day": {{"type": "date", "valid": false, "view": true}}, "stood": {{"type": "date", "valid": false, "view": true, {default}}}}}, "order": ["account", "day", "stood"], "returns": {{"type": "number", "unit": "1"}}}}"#
+        r#"{{"args": {{"account": {{"type": "string", "valid": false}}, "day": {{"type": "date", "valid": false, "view": true}}, "stood": {{"type": "date", "valid": {valid}, "view": true, "default": "{default}"}}}}, "order": ["account", "day", "stood"], "returns": {{"type": "number", "unit": "1"}}}}"#
+    )
+}
+
+/// A small class of its own (`local/dflts`: key `account`), so that one bad method cannot stop the other cases: the chain
+/// `balance`, and `dflt` (a literal default for `stood`) and `asofd` (a valid-time `stood` defaulting to the asof).
+pub fn class_defaults_text() -> String {
+    let formula = |src: &str, s: String| format!(r#"{{"formula": {}, "signature": {s}}}"#, q(src));
+    let methods = [
+        format!(r#""opened": {{"stored": {}}}"#, sig_acct(NUM)),
+        format!(r#""moves": {{"stored": {}}}"#, sig_day(NUM)),
+        format!(
+            r#""balance": {}"#,
+            formula(
+                "if day <= 2026-01-01 then this.moves(day) else this.balance(day - 1 d) + this.moves(day)",
+                sig_day(NUM)
+            )
+        ),
+        format!(r#""dflt": {}"#, formula("this.balance(day)", sig_default(false, "2099-12-31"))),
+        format!(r#""asofd": {}"#, formula("this.balance(day)", sig_default(true, "asof"))),
+    ]
+    .join(", ");
+    format!(
+        r#"{{"keys": {{"account": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"from": ["opened"]}}, "methods": {{{methods}}}, "order": ["account"], "steward": {STEWARD}}}"#
     )
 }
 
@@ -79,8 +104,6 @@ pub fn class_text() -> String {
         m("snap", formula("this.balance(day)", sig_snap())),
         m("scaled", formula("this.balance(day) * factor + offset", sig_scaled())),
         m("span", formula("this.balance(to) - this.balance(from)", sig_span())),
-        m("dflt", formula("this.balance(day)", sig_default(r#""default": "2099-12-31""#))),
-        m("asofd", formula("this.balance(day)", sig_default(r#""default": "asof""#))),
     ]
     .join(", ");
     format!(
@@ -106,6 +129,15 @@ pub struct Home {
 /// A home with the class `acct`, the function `local/fy`, and the accounts `(name, cat, flag, size)`; `moves` for the days
 /// 2026-01-01 .. for `n_days` days, each account's move on day `i` (0-based) being `i % 7 + 1` (times 2 for the second account).
 pub fn home(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize) -> Home {
+    home_inner(label, accounts, n_days, false)
+}
+
+/// As `home`, with the class `local/dflts` (and, for each account, its `opened` and `moves` cells) besides `local/acct`.
+pub fn home_with_defaults(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize) -> Home {
+    home_inner(label, accounts, n_days, true)
+}
+
+fn home_inner(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize, defaults: bool) -> Home {
     let dir = TempDir::new(label);
     let path = crate::files_host::publisher_home(dir.path());
     let mut c = Config::in_dir(&path).unwrap();
@@ -113,6 +145,10 @@ pub fn home(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize) ->
     let clock = ManualClock::new("2026-11-15T10:00:00.000000Z");
     let r = Resolver::open_with_clock(c, clock.clone()).unwrap();
     r.define_class("local/acct", class_text().as_bytes()).unwrap_or_else(|e| panic!("define acct: {e:?}"));
+    if defaults {
+        r.define_class("local/dflts", class_defaults_text().as_bytes())
+            .unwrap_or_else(|e| panic!("define dflts: {e:?}"));
+    }
     let fy_sig =
         json::parse(br#"{"args": {"id": {"type": "string", "valid": false}}, "order": ["id"], "returns": "date"}"#)
             .unwrap();
@@ -137,6 +173,20 @@ pub fn home(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize) ->
             if *flag { "true" } else { "false" },
             "CC0-1.0",
         ));
+        if defaults {
+            let g = |m: &str| format!("local/dflts/{m}");
+            lines.push(cell(&g("opened"), &[("account", "string", name)], "number", "1", "CC0-1.0"));
+            for i in 0..n_days {
+                let v = (i as i64 % 7 + 1) * (k as i64 + 1);
+                lines.push(cell(
+                    &g("moves"),
+                    &[("account", "string", name), ("day", "date", &day_n(i))],
+                    "number",
+                    &v.to_string(),
+                    "CC0-1.0",
+                ));
+            }
+        }
         if *size > 0 {
             lines.push(cell(&f("size"), &[("account", "string", name)], "number", &size.to_string(), "CC0-1.0"));
         }
