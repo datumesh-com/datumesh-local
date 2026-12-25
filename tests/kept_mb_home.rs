@@ -49,19 +49,15 @@ fn home() -> (TempDir, PathBuf) {
     (dir, home)
 }
 
-/// Writes a `kept_mb` member (raw JSON text) into the home's config.json, or none.
-fn set_member(home: &Path, member: Option<&str>) {
-    let p = home.join("config.json");
-    let text = std::fs::read_to_string(&p).unwrap();
+/// Writes config.json from `original` (its text as the home was made, read once) with a `kept_mb` member (raw JSON text), or none.
+fn set_member(home: &Path, original: &str, member: Option<&str>) {
     let marker = r#""aliases_file": null"#;
-    assert!(text.contains(marker), "config.json: {text}");
-    let base = text.split(r#", "kept_mb":"#).next().unwrap_or(&text).to_string();
-    let base = if base.contains(r#""kept_mb""#) { text.clone() } else { base };
+    assert!(original.contains(marker), "config.json: {original}");
     let text = match member {
-        Some(m) => base.replace(marker, &format!(r#"{marker}, "kept_mb": {m}"#)),
-        None => base,
+        Some(m) => original.replace(marker, &format!(r#"{marker}, "kept_mb": {m}"#)),
+        None => original.to_string(),
     };
-    std::fs::write(&p, text).unwrap();
+    std::fs::write(home.join("config.json"), text).unwrap();
 }
 
 fn get(home: &Path) -> (i32, String, String) {
@@ -71,6 +67,7 @@ fn get(home: &Path) -> (i32, String, String) {
 #[test]
 fn the_variable_goes_before_the_file_when_the_home_is_named_with_home() {
     let (_d, home) = home();
+    let original = std::fs::read_to_string(home.join("config.json")).unwrap();
     std::env::remove_var("DATUMESH_KEPT_MB");
     // 1. A bad variable fails naming the variable (the red one: today `--home` ignores it).
     std::env::set_var("DATUMESH_KEPT_MB", "abc");
@@ -84,7 +81,7 @@ fn the_variable_goes_before_the_file_when_the_home_is_named_with_home() {
     assert!(out.contains("\"7\""), "the value: {out}");
     // 3. Unset: a bad `kept_mb` in config.json still fails naming kept_mb.
     std::env::remove_var("DATUMESH_KEPT_MB");
-    set_member(&home, Some("\"big\""));
+    set_member(&home, &original, Some("\"big\""));
     let (code, out, err) = get(&home);
     assert_ne!(code, 0, "{out}");
     assert!(err.contains("kept_mb"), "names kept_mb: {err}");
@@ -93,13 +90,14 @@ fn the_variable_goes_before_the_file_when_the_home_is_named_with_home() {
     let (code, out, err) = get(&home);
     assert_ne!(code, 0, "{out}");
     assert!(err.contains("kept_mb"), "a wrong file is refused whatever the variable: {err}");
-    set_member(&home, Some("64"));
+    set_member(&home, &original, Some("64"));
     std::env::set_var("DATUMESH_KEPT_MB", "abc");
     let (code, _, err) = get(&home);
     assert_ne!(code, 0);
     assert!(err.contains("DATUMESH_KEPT_MB"), "{err}");
     std::env::remove_var("DATUMESH_KEPT_MB");
-    // And with neither a bad variable nor a bad file: it answers.
+    // And with neither a bad variable nor a bad file (the original text written back): it answers.
+    set_member(&home, &original, None);
     let (code, out, err) = get(&home);
     assert_eq!(code, 0, "{out}\n{err}");
 }
