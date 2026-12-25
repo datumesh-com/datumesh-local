@@ -58,6 +58,9 @@ pub(crate) fn omitted_text(answer: &Value) -> Option<String> {
     Some(format!("{count} {ids} left out of the whole list for having no value ({})", reasons.join(", ")))
 }
 
+/// A class's keys, and its objects as its lists give them.
+type ObjectsOf = (Vec<String>, Vec<datumesh_core::Args>);
+
 impl Resolver {
     /// The cells of a computed method's slice, in key order; `None` for a stored function's slice. An open argument
     /// with no ids is refused with what to do. `asof` is the instant the request named: a class's objects are those of it,
@@ -134,12 +137,7 @@ impl Resolver {
     /// class's keys: the keys of the cells recorded, as of the instant, in the methods the class names in `extent.from`
     /// (16.1). Another host's are fetched as a slice of them is. `None` when the function is no computed method of such
     /// a class that takes all its keys.
-    fn objects_of(
-        &self,
-        slice: &Cell,
-        f: &Function,
-        asof: Option<&str>,
-    ) -> Result<Option<(Vec<String>, Vec<datumesh_core::Args>)>, Error> {
+    fn objects_of(&self, slice: &Cell, f: &Function, asof: Option<&str>) -> Result<Option<ObjectsOf>, Error> {
         let s = &self.shared;
         let host = host_of(&slice.ns);
         if !is_unrooted(host) && s.held_class(&slice.ns, END).map_err(|e| client_error(&e))?.is_none() {
