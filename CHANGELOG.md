@@ -31,6 +31,16 @@
 - `calc` and `publish --to-folder` find the reads inside an object value's keys (`Ast::children`, unreleased datumesh-formula).
 - Needs the unreleased datumesh-http (`/slice` of a computed method, for `serve`).
 
+## Unreleased: many new questions in one process
+
+- **The licence gate opens an input receipt once.** The licence and signer of each input receipt read are held by its
+  hash (at most 900,000 receipts, about 45 MB), and an evaluation decides once for each (function, licence, signer)
+  instead of once for each member of a list. No decision outlives the evaluation, so an acceptance, a declaration or a
+  binding changed by another process is judged by the next one, as before.
+- **A calculation no longer empties the memory.** Every new `calc` binds a name of its own, and each binding cleared the
+  engine's memo, so a long `mcp` or `serve` process began every question afresh. A calculation's name is new and nothing
+  can have read it: its binding clears nothing. A definition still does, when it binds something.
+
 ## 0.7.1 (2026-12-23)
 
 Needs datumesh-engine 0.8.1, datumesh-http 0.7.1 and datumesh-store 0.8.2.
