@@ -48,6 +48,11 @@
   // one currency of the ECB references (about 7,000).
   "slice_fetch_max": 50000,
 
+  // The megabytes of answers and lists kept in memory between requests (a whole number; 0 keeps nothing;
+  // DATUMESH_KEPT_MB overrides it). A larger value makes repeated reads faster and uses more memory, a
+  // smaller one the opposite; no figure changes.
+  "kept_mb": 256,
+
   // The store: null for <data directory>/store.sqlite, a SQLite path, or a postgres:// URL.
   "store": null,
 

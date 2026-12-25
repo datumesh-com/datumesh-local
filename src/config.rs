@@ -70,6 +70,20 @@ pub struct Config {
     /// sandbox component may execute for one run of a `python` function. Past it the answer is `E_PY_BUDGET` (a
     /// failure, not kept). Default 20,000,000,000. Read only by a build with the cargo feature `python`.
     pub python_fuel: u64,
+    /// The megabytes of answers and lists the engine keeps between requests (config member `kept_mb`, environment
+    /// `DATUMESH_KEPT_MB`; a whole number, 1 MB = 1,048,576 bytes; 0 keeps nothing). Default 256. Provisional.
+    pub kept_mb: usize,
+}
+
+/// The default of [`Config::kept_mb`].
+pub const DEFAULT_KEPT_MB: usize = 256;
+
+/// A whole number of megabytes that fits a byte count (`kept_mb`, `DATUMESH_KEPT_MB`).
+fn kept_mb_value(text: &str, what: &str) -> Result<usize, Error> {
+    text.parse::<usize>()
+        .ok()
+        .filter(|n| n.checked_mul(1 << 20).is_some())
+        .ok_or_else(|| Error::Config(format!("{what}: not a whole number of megabytes (0 keeps nothing): {text}")))
 }
 
 /// Whether `host` is a machine's host: a name under `.invalid` (RFC 2606), lowercase labels of
@@ -172,6 +186,9 @@ impl Config {
                 cfg.store = Some(s);
             }
         }
+        if let Ok(v) = std::env::var("DATUMESH_KEPT_MB") {
+            cfg.kept_mb = kept_mb_value(&v, "DATUMESH_KEPT_MB")?;
+        }
         if std::env::var("DATUMESH_OFFLINE").is_ok_and(|v| v == "1" || v == "true") {
             cfg.offline = true;
         }
@@ -212,6 +229,7 @@ impl Config {
             timeout: Duration::from_secs(10),
             slice_fetch_max: 50_000,
             python_fuel: crate::python::DEFAULT_FUEL,
+            kept_mb: DEFAULT_KEPT_MB,
         };
         let m = v.as_object().ok_or_else(|| Error::Config(format!("{}: not an object", path.display())))?;
         let path_of = |x: &Value, k: &str| -> Result<Option<PathBuf>, Error> {
@@ -302,6 +320,9 @@ impl Config {
                         .and_then(|n| n.parse::<u64>().ok())
                         .filter(|n| *n > 0)
                         .ok_or_else(|| Error::Config("python_fuel: not a positive whole number".into()))?;
+                }
+                "kept_mb" => {
+                    c.kept_mb = kept_mb_value(x.as_number_text().unwrap_or("-"), "kept_mb")?;
                 }
                 other => return Err(Error::Config(format!("{}: unknown member {other}", path.display()))),
             }

@@ -440,7 +440,10 @@ the data directory (`$XDG_DATA_HOME/datumesh` on Linux). Members: `allowlist` (d
 a home made before 0.5.1 keeps its `mesh-test.datumesh.com`, and is told on every command), `offline`,
 `licence` (the licence of receipts for cells without inputs), `peers`, `timeout_seconds`,
 `store`, `key_file`, `aliases_file`, `slice_fetch_max` (the most members one evaluation fetches for the
-slices it reads and does not hold, default 50000; see [Slices a read fetches](#slices-a-read-fetches)).
+slices it reads and does not hold, default 50000; see [Slices a read fetches](#slices-a-read-fetches)),
+`kept_mb` (provisional; also `DATUMESH_KEPT_MB`: the megabytes of answers and lists kept in memory between
+requests, a whole number, default 256, 0 keeps nothing; a larger value makes repeated reads faster and uses more
+memory, a smaller one the opposite, and no figure changes; anything else is refused at start).
 `open_licences`, the open list of 0.1.0 and 0.1.1, is
 deprecated: still accepted, ignored (the gate needs no configuration).
 

@@ -90,7 +90,8 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   offline (no network needed): units, define, calc, get, describe, explain, export, import, verify, key, publish, check-folder, licence, trust, allow, peers
   <command> --help (or help <command>) says how a command is used; help formula prints the formula language's reference page.
   (a read fetches the foreign slices it needs, up to slice_fetch_max members per evaluation in config.json,
-   default 50000; past it E_SLICE_FETCH_LIMIT, and prefetch holds a slice first)";
+   default 50000; past it E_SLICE_FETCH_LIMIT, and prefetch holds a slice first;
+   kept_mb in config.json or DATUMESH_KEPT_MB: megabytes of answers kept in memory, default 256, 0 keeps nothing)";
 
 /// The formula language's reference page (`datumesh help formula`): docs/formula.md as the package carries it.
 pub const FORMULA_PAGE: &str = include_str!("../docs/formula.md");

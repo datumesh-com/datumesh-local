@@ -2818,7 +2818,11 @@ pub(crate) fn build_mesh(shared: &Arc<Shared>, aliases: &AliasMap, base_url: Opt
     let formula: Arc<dyn datumesh_engine::Runtime> =
         Arc::new(datumesh_formula::runtime::FormulaRuntime::new(shared.store.clone()));
     let rt = Arc::new(Gated::new(formula, shared.clone()));
-    let builder = Mesh::builder(c, shared.store.clone()).without_formula().clock(shared.clock.clone()).runtime(rt);
+    let builder = Mesh::builder(c, shared.store.clone())
+        .without_formula()
+        .kept_megabytes(shared.config.kept_mb)
+        .clock(shared.clock.clone())
+        .runtime(rt);
     // Python functions (stage P1): behind the cargo feature, with the same reads in front of them.
     #[cfg(feature = "python")]
     let builder = {
