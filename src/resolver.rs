@@ -1362,7 +1362,7 @@ impl Resolver {
         }
         // A Python function (stage P1): the fault's or the failure's detail. (Every other row of the table the evaluation
         // computed was answered and stored by the same engine request: `datumesh_engine::also_computed`, 0.7.1.)
-        if let Some(d) = ctx.py_detail {
+        if let Some(d) = ctx.limit.filter(|_| engine_refusal).or(ctx.py_detail) {
             reply.detail = Some(d);
         }
         Ok(reply)
