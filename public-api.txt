@@ -131,6 +131,7 @@ pub datumesh_local::config::Config::data_dir: std::path::PathBuf
 pub datumesh_local::config::Config::find_meshes: alloc::vec::Vec<alloc::string::String>
 pub datumesh_local::config::Config::forward_mesh: core::option::Option<alloc::string::String>
 pub datumesh_local::config::Config::host: alloc::string::String
+pub datumesh_local::config::Config::kept_mb: usize
 pub datumesh_local::config::Config::key_file: std::path::PathBuf
 pub datumesh_local::config::Config::licence: alloc::string::String
 pub datumesh_local::config::Config::offline: bool
@@ -150,6 +151,7 @@ impl core::fmt::Debug for datumesh_local::config::Config
 pub fn datumesh_local::config::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub const datumesh_local::config::DEFAULT_ALIASES: &str
 pub const datumesh_local::config::DEFAULT_CONFIG: &str
+pub const datumesh_local::config::DEFAULT_KEPT_MB: usize
 pub fn datumesh_local::config::check_host(&str) -> core::result::Result<(), datumesh_local::Error>
 pub fn datumesh_local::config::default_dirs() -> core::result::Result<(std::path::PathBuf, std::path::PathBuf), datumesh_local::Error>
 pub fn datumesh_local::config::is_machine_host(&str) -> bool
@@ -446,6 +448,7 @@ pub datumesh_local::Config::data_dir: std::path::PathBuf
 pub datumesh_local::Config::find_meshes: alloc::vec::Vec<alloc::string::String>
 pub datumesh_local::Config::forward_mesh: core::option::Option<alloc::string::String>
 pub datumesh_local::Config::host: alloc::string::String
+pub datumesh_local::Config::kept_mb: usize
 pub datumesh_local::Config::key_file: std::path::PathBuf
 pub datumesh_local::Config::licence: alloc::string::String
 pub datumesh_local::Config::offline: bool

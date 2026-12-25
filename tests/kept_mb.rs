@@ -103,11 +103,13 @@ fn kept_after_reads(kept_mb: usize, tag: &str) -> usize {
     let lines: Vec<String> = (1..=20)
         .map(|d| {
             format!(
-                r#"{{"cell": {{"fn": "local/rate", "args": {{"day": {{"type": "date", "value": "2026-11-{d:02}"}}}}}}, "value": {{"type": "number", "value": "{d}"}}, "tx": "2026-11-15T09:00:00.000000Z", "asof": "2026-11-15T09:00:00.000000Z", "licence": "CC0-1.0", "summary": "A test cell."}}"#
+                r#"{{"cell": {{"fn": "local/rate", "args": {{"day": {{"type": "date", "value": "2026-11-{d:02}"}}}}}}, "value": {{"type": "number", "value": "{d}"}}, "tx": "2026-11-15T10:30:00.000000Z", "asof": "2026-11-15T10:30:00.000000Z", "licence": "CC0-1.0", "summary": "A test cell."}}"#
             )
         })
         .collect();
     let refs: Vec<&str> = lines.iter().map(|l| l.as_str()).collect();
+    // Recorded after the function was bound, and before the publish's now.
+    clock.set("2026-11-15T11:00:00.000000Z");
     r.publish(&jsonl(&tmp, "rate.jsonl", &refs)).unwrap();
     clock.set("2026-11-15T12:00:00.000000Z");
     r.define_formula("local/curve", "local.invalid/rate(day: day) * 2", &sig).unwrap();
