@@ -61,6 +61,8 @@
   and 15.12 have it, and beside the envelope the answer now names the limit (`E_FORMULA_BUDGET`, 10,000,000 steps)
   and what to do: ask it in parts, whose figures are kept. The command line says it on stderr, the MCP tools in the error's
   text, `serve` in the `Datumesh-Detail` header; `calc` and `whatif` say it too. The limit is as it was.
+- **A `solve` the limit ended says so.** Its fault is `E_WHATIF_NO_SOLUTION` either way (SPEC 5.9); the words now tell a
+  search that found nothing from one that was stopped, with the limit.
 - The MCP `get` no longer works a failed question out a second time to look for a note about it.
 
 ## Unreleased: a value is of its function's type (SPEC 8.1; provisional)
