@@ -311,6 +311,8 @@ pub(crate) struct Ctx {
     /// What a Python function's evaluation says about its answer: the fault's or the failure's detail (the engine's
     /// answer carries only the code).
     pub(crate) py_detail: Option<String>,
+    /// The evaluation reached the limit of what one question may do: the limit and what to do ([`over_the_limit`]).
+    pub(crate) limit: Option<String>,
     /// What the gate let this evaluation compute over, by function: the terms (licence and signer) of its inputs, each
     /// decided once. A refusal ends the evaluation and is not held, and nothing here outlives the evaluation: a changed
     /// acceptance or declaration is judged by the next one.
@@ -942,6 +944,24 @@ impl Gated {
     }
 }
 
+/// What an answer says when its evaluation reached the fuel of one question (15.12). The envelope's code is
+/// `E_EVAL_UNAVAILABLE` and it has no member for more (5.5); the formula's own code for it is `E_FORMULA_BUDGET` (15.11).
+/// A figure already worked out is an input held, whose own reads are not counted again, so asking in parts helps.
+pub(crate) fn over_the_limit(fuel: u64) -> String {
+    let digits = fuel.to_string();
+    let mut limit = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            limit.push(',');
+        }
+        limit.push(c);
+    }
+    format!(
+        "E_FORMULA_BUDGET: one question may take {limit} steps, and this one needs more. Ask it in parts first (a shorter \
+         range of dates, fewer rows): what a part works out is kept and not counted again."
+    )
+}
+
 impl Runtime for Gated {
     fn lang(&self) -> &str {
         self.inner.lang()
@@ -957,6 +977,10 @@ impl Runtime for Gated {
         let function = format!("{}/{}", cell.ns, cell.fn_name);
         let mut through = Through { inner: inputs, shared: &self.shared, function, served: false };
         let out = self.inner.evaluate(descriptor, cell, &mut through, budget);
+        // The engine's own reason: the fuel, and not the work, which is another bound. The request's own cell is evaluated
+        // last, so what stands is why the request stopped.
+        let stopped = matches!(out, Err(EvalError::BudgetExceeded { .. })) && budget.is_out_of_fuel();
+        note(|c| c.limit = stopped.then(|| over_the_limit(budget.limit())));
         // An answer that read fetched members from memory is not the engine's to keep: its stored
         // inputs would omit them. The evaluation runs again once they are kept (item 12).
         match out {
