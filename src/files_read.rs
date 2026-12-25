@@ -581,6 +581,10 @@ impl Shared {
                     None => true,
                 };
             if newer {
+                // A withdrawal has no value to check.
+                if let Ok(r) = Receipt::from_json(&vbytes) {
+                    self.check_value(&r)?;
+                }
                 self.store_version(&id, vtx, &vbytes)?;
             }
         }
@@ -602,6 +606,9 @@ impl Shared {
                 code: "E_FILES_DOC",
                 detail: format!("receipt {hash}: its cell, tx and asof are not the entry's"),
             }));
+        }
+        if let Ok(r) = Receipt::from_json(&bytes) {
+            self.check_value(&r)?;
         }
         let r = json::parse(&bytes).map_err(|e| client_err(FilesErr { code: "E_FILES_DOC", detail: e.to_string() }))?;
         let (status, outcome) = if r.get("withdrawn").is_some() { (404, "not_covered") } else { (200, "ok") };
@@ -891,11 +898,15 @@ impl Shared {
             hashes.retain(|h| seen.insert(format!("receipt:{h}")));
             let fetched = in_parallel(&hashes, |h: &String| self.files_receipt(files, h))?;
             for ((bytes, _), _h) in fetched.iter().zip(&hashes) {
+                let r =
+                    Receipt::from_json(bytes).map_err(|e| FilesErr { code: "E_FILES_DOC", detail: e.to_string() })?;
+                self.check_value(&r).map_err(|e| FilesErr {
+                    code: "E_FILES_DOC",
+                    detail: format!("{}: {}", e.code.as_str(), e.detail),
+                })?;
                 self.store
                     .put_receipt(bytes)
                     .map_err(|e| FilesErr { code: "E_FILES_DOC", detail: format!("store: {e}") })?;
-                let r =
-                    Receipt::from_json(bytes).map_err(|e| FilesErr { code: "E_FILES_DOC", detail: e.to_string() })?;
                 level.extend(r.inputs().iter().cloned());
             }
         }

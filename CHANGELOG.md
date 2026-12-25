@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased: a value is of its function's type (SPEC 8.1; provisional)
+
+- **A silent wrong figure is gone.** A number recorded in a function that returns a string compared equal to every string.
+  `publish`, `import-table` and `publish --to-folder` (through datumesh-http), `import` of a bundle and every fetch from
+  another host now refuse a value whose type is not its function's declared one (`E_RETURN_TYPE`), and, where the return
+  declares `classes`, one that is not the key of an object of one of them (`E_KEY_ENCODING`), naming the cell. The check of a
+  folder names such a receipt.
+- **A value recorded before** is not answered and not calculated with, in a formula or a Python function: `E_RETURN_TYPE`.
+  Publish it again with its declared type; the new version answers.
+
 ## Unreleased: a list of worked-out figures
 
 - **`get` answers a slice of a computed method** whose definition lists the ids of its open arguments (`extent`), such as
