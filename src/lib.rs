@@ -106,6 +106,8 @@ mod classes;
 #[cfg(feature = "resolver")]
 pub mod cli;
 #[cfg(feature = "resolver")]
+mod computed_slice;
+#[cfg(feature = "resolver")]
 pub mod config;
 #[cfg(feature = "resolver")]
 mod fetch;

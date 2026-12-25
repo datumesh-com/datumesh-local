@@ -10,9 +10,11 @@ use datumesh_core::{
 };
 use datumesh_engine::{EngineError, Overrides, Solve};
 
+use crate::calc::{js, number_of, obj, split_page, PAGE};
+use crate::computed_slice::{next_page, Omitted};
 use crate::fetch::{host_of, END};
 use crate::gate::is_unrooted;
-use crate::resolver::{call_form, call_form_of, client_error};
+use crate::resolver::{call_form, call_form_of, client_error, is_slice_page};
 use crate::{Error, Resolver};
 
 /// An override of a `whatif` request as the tool is given it: a cell with a plain literal, or a
@@ -251,7 +253,9 @@ impl Resolver {
             lexical::check_instant(t, "$.asof").map_err(|e| Error::Request(e.to_string()))?;
         }
         let asof = a.asof.as_deref();
-        let target = self.resolve_cell(&a.request, asof)?;
+        // A slice's page past the first (`?page=<n>`), as `get` takes it.
+        let (request, page) = if is_slice_page(&a.request) { split_page(&a.request)? } else { (a.request.clone(), 1) };
+        let target = self.resolve_cell(&request, asof)?;
         let mut ovs = Vec::new();
         for o in &a.overrides {
             ovs.push(match o {
@@ -290,11 +294,66 @@ impl Resolver {
                 hi: typed_literal(Type::Number, &s.hi)?,
             }),
         };
+        if target.cell.is_slice() {
+            if let Some(cells) = self.computed_cells(&target.cell)? {
+                if solve.is_some() || !is_unrooted(host_of(&target.cell.ns)) {
+                    let why = if solve.is_some() { "with solve" } else { "of another mesh's method" };
+                    return Err(Error::Request(format!("whatif {why} takes one cell, not a slice: name one member")));
+                }
+                return self.whatif_slice(&target, cells, asof, &ovs, page);
+            }
+        }
         if is_unrooted(host_of(&target.cell.ns)) {
             self.whatif_here(&target, asof, &ovs, solve.as_ref())
         } else {
             self.whatif_remote(&target, asof, &ovs, solve.as_ref())
         }
+    }
+
+    /// The scenario of a local computed method's slice: that of each of its `cells`, as its own question, all as of one
+    /// instant, with no receipt; `omitted` counts the ids with no value over the whole list. A page of members, `summary`
+    /// (the count) and `next` when there are more than a page's.
+    fn whatif_slice(
+        &self,
+        target: &Resolved,
+        cells: Vec<Cell>,
+        asof: Option<&str>,
+        ovs: &[Ov],
+        page: usize,
+    ) -> Result<Value, Error> {
+        let at = asof.map_or_else(|| self.shared.now(), str::to_string);
+        let (mut members, mut omitted) = (Vec::new(), Omitted::default());
+        for cell in cells {
+            let reference = CellRef { args: cell.args.clone(), ..target.reference.clone() };
+            let one = Resolved { reference, cell, ty: target.ty };
+            match self.whatif_here(&one, Some(&at), ovs, None) {
+                Ok(sc) => members.push(obj(vec![
+                    ("call", sc.get("call").cloned().unwrap_or(Value::Null)),
+                    ("value", sc.get("value").cloned().unwrap_or(Value::Null)),
+                ])),
+                Err(Error::Client { code, detail }) if code == "not_covered" => {
+                    omitted.add(if detail.is_empty() { code } else { detail })
+                }
+                Err(Error::Client { code, .. }) if code == "E_EVAL_UNAVAILABLE" => omitted.add(code),
+                Err(e) => return Err(e),
+            }
+        }
+        let (call, count) = (slice_call(&target.reference), members.len());
+        let shown = members.into_iter().skip((page - 1).saturating_mul(PAGE)).take(PAGE).collect();
+        let overrides = overrides_result(&core_overrides(ovs)?);
+        let mut m = vec![
+            ("asof", js(&at)),
+            ("members", Value::Array(shown)),
+            ("outcome", js("scenario")),
+            ("overrides", Value::Array(overrides)),
+            ("slice", js(&call)),
+        ];
+        if count > PAGE {
+            m.push(("summary", obj(vec![("count", number_of(&count.to_string()))])));
+        }
+        m.extend(next_page(&call, None, page, PAGE, count).map(|n| ("next", n)));
+        m.extend(omitted.value().map(|o| ("omitted", o)));
+        Ok(obj(m))
     }
 
     /// A scenario of a local cell, evaluated by the shared engine: nothing is written.
@@ -469,8 +528,32 @@ fn slice_call(reference: &CellRef) -> String {
 pub(crate) fn scenario_result(sc: &Value) -> Result<Value, Error> {
     let envelope_err = |e: datumesh_core::Error| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() };
     let cell = Cell::from_value(sc.get("cell").unwrap_or(&Value::Null)).map_err(envelope_err)?;
+    let overrides = sc.get("overrides").map(overrides_result).unwrap_or_default();
+    let mut m = vec![
+        ("asof".to_string(), sc.get("asof").cloned().unwrap_or(Value::Null)),
+        ("call".to_string(), Value::String(call_form(&cell))),
+        ("outcome".to_string(), Value::String("scenario".into())),
+        ("overrides".to_string(), Value::Array(overrides)),
+        ("type".to_string(), sc.get("type").cloned().unwrap_or(Value::Null)),
+        ("value".to_string(), lexical_of(sc.get("value"))),
+    ];
+    if let Some(s) = sc.get("solved") {
+        let vary = Cell::from_value(s.get("vary").unwrap_or(&Value::Null)).map_err(envelope_err)?;
+        m.push((
+            "solved".into(),
+            Value::Object(vec![
+                ("value".into(), lexical_of(s.get("value"))),
+                ("vary".into(), Value::String(call_form(&vary))),
+            ]),
+        ));
+    }
+    Ok(Value::Object(m))
+}
+
+/// An envelope's `overrides`, as the tool reports them: calls and lexical values.
+fn overrides_result(items: &Value) -> Vec<Value> {
     let mut overrides = Vec::new();
-    if let Some(Value::Array(items)) = sc.get("overrides") {
+    if let Value::Array(items) = items {
         for o in items {
             overrides.push(match o.get("slice") {
                 Some(slice) => {
@@ -492,25 +575,7 @@ pub(crate) fn scenario_result(sc: &Value) -> Result<Value, Error> {
             });
         }
     }
-    let mut m = vec![
-        ("asof".to_string(), sc.get("asof").cloned().unwrap_or(Value::Null)),
-        ("call".to_string(), Value::String(call_form(&cell))),
-        ("outcome".to_string(), Value::String("scenario".into())),
-        ("overrides".to_string(), Value::Array(overrides)),
-        ("type".to_string(), sc.get("type").cloned().unwrap_or(Value::Null)),
-        ("value".to_string(), lexical_of(sc.get("value"))),
-    ];
-    if let Some(s) = sc.get("solved") {
-        let vary = Cell::from_value(s.get("vary").unwrap_or(&Value::Null)).map_err(envelope_err)?;
-        m.push((
-            "solved".into(),
-            Value::Object(vec![
-                ("value".into(), lexical_of(s.get("value"))),
-                ("vary".into(), Value::String(call_form(&vary))),
-            ]),
-        ));
-    }
-    Ok(Value::Object(m))
+    overrides
 }
 
 /// A `{cell, value}` member of an envelope's overrides, as the tool reports it.

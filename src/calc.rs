@@ -14,7 +14,9 @@
 //!
 //! A slice answered by `get` (C4, D29) lists its members here: up to 100 as they are, and above
 //! 100 a summary (count, first and last key, and for numbers min, max and mean), the first 100
-//! members and the `calc` call that aggregates the slice (`mean(...)` for numbers, else `count(...)`).
+//! members and the `calc` call that aggregates the slice (`mean(...)` for numbers, else `count(...)`). A computed
+//! method's slice is answered the same way over the ids its definition lists, with `omitted` for the ids that have no value
+//! (`computed_slice`); then there is no `calc` call, which would fail on them.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -24,6 +26,7 @@ use datumesh_core::{lexical, Arg, Cell, CellRef, Manifest, Receipt, Slice, Type}
 use datumesh_formula::definition::{define_function, Callees as FormulaCallees, Definition};
 use datumesh_formula::{Ast, Code, DefineError, Env, Node, ReadArg, Signature};
 
+use crate::computed_slice::{next_page, omitted_text};
 use crate::fetch::{self, host_of};
 use crate::gate::is_unrooted;
 use crate::resolver::{call_form, call_form_of, client_error, Callees};
@@ -42,17 +45,17 @@ const LABEL: &str = "calc";
 /// The `outcome` of a slice answer.
 pub(crate) const SLICE: &str = "slice";
 
-fn obj(pairs: Vec<(&str, Value)>) -> Value {
+pub(crate) fn obj(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
 /// A string value.
-fn js(v: impl Into<String>) -> Value {
+pub(crate) fn js(v: impl Into<String>) -> Value {
     Value::String(v.into())
 }
 
 /// A number from its text (a JSON number when the text is one, else the text).
-fn number_of(text: &str) -> Value {
+pub(crate) fn number_of(text: &str) -> Value {
     json::parse(text.as_bytes()).unwrap_or_else(|_| Value::String(text.to_string()))
 }
 
@@ -319,8 +322,8 @@ fn key_of(m: &Held, open: &[String]) -> Vec<datumesh_core::Scalar> {
 
 /// A member of a slice answer: its cell, and the receipt of its version as of the answer's instant.
 pub(crate) struct Held {
-    cell: Cell,
-    receipt: Receipt,
+    pub(crate) cell: Cell,
+    pub(crate) receipt: Receipt,
 }
 
 /// The key as an object: each open argument with its lexical value.
@@ -632,21 +635,38 @@ impl Resolver {
         Ok(self.shared.index.catalogue(name)?.map(|(label, _)| label))
     }
 
-    /// The answer to a slice request (C4, D29), when `rest` is a slice of a stored function: its
-    /// members (up to 100 as they are, else a summary, the first 100 and the `calc` call), with the
-    /// members of a foreign slice fetched first. `None` when the request is not a slice of a stored
-    /// function (the caller gives the mesh's own answer then).
+    /// The answer to a slice request (C4, D29): its members (up to 100 as they are, else a summary, the
+    /// first 100 and the `calc` call), with the members of a foreign stored slice fetched first, and those of a
+    /// computed method each evaluated. `None` when the request does not resolve to a slice (the caller gives the
+    /// mesh's own answer then).
     pub(crate) fn slice_answer(&self, rest: &str, per_page: usize) -> Result<Option<Reply>, Error> {
         let s = &self.shared;
         let mesh = self.mesh();
         // A page past the first (`?page=<n>`, datumesh-local 0.5.3) is the same slice's, cut here.
         let (base, page) = split_page(rest)?;
         let Ok(t) = mesh.resolve(&base, true) else { return Ok(None) };
-        if t.bound.descriptor.lang != "stored" {
-            return Ok(None);
-        }
         let cell: &Cell = &t.cell;
         let host = host_of(&cell.ns).to_string();
+        if let Some(cells) = self.computed_cells(cell)? {
+            let now = s.now();
+            let (members, omitted, source) = self.computed_members(&t, cells, &now)?;
+            let (asof, count) = (t.asof().unwrap_or(&now), members.len());
+            let mut out = slice_body(cell, members, asof, page, per_page);
+            // Its `next` keeps the pin and the instant the request named.
+            out.retain(|(k, _)| *k != "next");
+            let call = call_form_of(&cell.ns, &cell.fn_name, &cell.args, t.pin.as_deref(), None);
+            if let Some(next) = next_page(&call, t.asof(), page, per_page, count) {
+                out.push(("next", next));
+            }
+            if let Some(o) = omitted.value() {
+                out.retain(|(k, _)| *k != "calc");
+                out.push(("omitted", o));
+            }
+            let body = obj(out);
+            let mut reply = Reply::new(200, body.to_jcs(), source);
+            reply.detail = omitted_text(&body);
+            return Ok(Some(reply));
+        }
         let mut fetched = false;
         if !is_unrooted(&host) && !s.index.slice_held(t.rest())? {
             s.may_fetch(&host).map_err(Error::ForeignUnavailable)?;
@@ -670,7 +690,7 @@ impl Resolver {
         // The store keeps the versions it can (a later version held refuses an older one, datumesh-store NotLater), so
         // an as-of answer the store cannot place for every member is built from the receipts as of the instant: each
         // member's version as of `asof`, fetched and verified as a cell read is (the mesh's answer for it).
-        let mut values = if t.asof().is_some() && self.slice_needs_fetch(&slice, &asof)? {
+        let values = if t.asof().is_some() && self.slice_needs_fetch(&slice, &asof)? {
             self.slice_as_of(&slice, &asof)?
         } else {
             let mut held = Vec::new();
@@ -685,61 +705,7 @@ impl Resolver {
             }
             held
         };
-        let open: Vec<String> =
-            cell.args.iter().filter(|(_, a)| matches!(a, Arg::Slice)).map(|(k, _)| k.clone()).collect();
-        values.sort_by(|a, b| key_cmp(&key_of(a, &open), &key_of(b, &open)));
-        let call = call_form_of(&cell.ns, &cell.fn_name, &cell.args, None, None);
-        let count = values.len();
-        let numbers: Option<Vec<f64>> = (count > 0 && values.iter().all(|m| m.receipt.value().ty() == Type::Number))
-            .then(|| {
-                values.iter().map(|m| m.receipt.value().lexical().parse::<f64>().ok()).collect::<Option<Vec<f64>>>()
-            })
-            .flatten();
-        // A page of members (up to the page size): each with its call, value and receipt hash, not the whole receipt
-        // (datumesh-local 0.5.3, A3). The total is `summary.count`.
-        let start = (page - 1).saturating_mul(per_page);
-        let mut members = Vec::new();
-        for m in values.iter().skip(start).take(per_page) {
-            let r = &m.receipt;
-            members.push(obj(vec![
-                ("call", js(call_form(r.cell()))),
-                ("value", r.value().to_value()),
-                ("receipt_hash", js(r.hash())),
-                ("trust", js(trust_of(r))),
-            ]));
-        }
-        let mut out = vec![("outcome", js(SLICE)), ("slice", js(&call)), ("asof", js(&asof))];
-        if count > per_page {
-            let mut summary = vec![
-                ("count", number_of(&count.to_string())),
-                ("first", key_object(&values[0], &open)),
-                ("last", key_object(&values[count - 1], &open)),
-            ];
-            if let Some(nums) = &numbers {
-                let sum: f64 = nums.iter().sum();
-                let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
-                let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                summary.push(("min", number_of(&min.to_string())));
-                summary.push(("max", number_of(&max.to_string())));
-                summary.push(("mean", number_of(&(sum / count as f64).to_string())));
-            }
-            let aggregate = if numbers.is_some() { "mean" } else { "count" };
-            out.push(("summary", obj(summary)));
-            out.push(("members", Value::Array(members)));
-            out.push(("calc", obj(vec![("formula", js(format!("{aggregate}({call})")))])));
-            if page * per_page < count {
-                out.push((
-                    "next",
-                    obj(vec![
-                        ("request", js(format!("{call}?page={}", page + 1))),
-                        ("page", number_of(&(page + 1).to_string())),
-                        ("of", number_of(&count.div_ceil(per_page).to_string())),
-                    ]),
-                ));
-            }
-        } else {
-            out.push(("members", Value::Array(members)));
-        }
+        let out = slice_body(cell, values, &asof, page, per_page);
         let source = match s.files_host(&host).ok().flatten() {
             Some(files) => Source::Files { origin: files.origin() },
             None if fetched => Source::Fetched,
@@ -796,9 +762,73 @@ impl Resolver {
     }
 }
 
+/// The members of a slice's answer (D29): `outcome`, `slice`, `asof`, and the members of `page`, with a `summary`, the
+/// `calc` call and `next` when there are more than a page's. `values` in any order: sorted here by key.
+fn slice_body(
+    cell: &Cell,
+    mut values: Vec<Held>,
+    asof: &str,
+    page: usize,
+    per_page: usize,
+) -> Vec<(&'static str, Value)> {
+    let open: Vec<String> = cell.args.iter().filter(|(_, a)| matches!(a, Arg::Slice)).map(|(k, _)| k.clone()).collect();
+    values.sort_by(|a, b| key_cmp(&key_of(a, &open), &key_of(b, &open)));
+    let call = call_form_of(&cell.ns, &cell.fn_name, &cell.args, None, None);
+    let count = values.len();
+    let numbers: Option<Vec<f64>> = (count > 0 && values.iter().all(|m| m.receipt.value().ty() == Type::Number))
+        .then(|| values.iter().map(|m| m.receipt.value().lexical().parse::<f64>().ok()).collect::<Option<Vec<f64>>>())
+        .flatten();
+    // A page of members (up to the page size): each with its call, value and receipt hash, not the whole receipt
+    // (datumesh-local 0.5.3, A3). The total is `summary.count`.
+    let start = (page - 1).saturating_mul(per_page);
+    let mut members = Vec::new();
+    for m in values.iter().skip(start).take(per_page) {
+        let r = &m.receipt;
+        members.push(obj(vec![
+            ("call", js(call_form(r.cell()))),
+            ("value", r.value().to_value()),
+            ("receipt_hash", js(r.hash())),
+            ("trust", js(trust_of(r))),
+        ]));
+    }
+    let mut out = vec![("outcome", js(SLICE)), ("slice", js(&call)), ("asof", js(asof))];
+    if count > per_page {
+        let mut summary = vec![
+            ("count", number_of(&count.to_string())),
+            ("first", key_object(&values[0], &open)),
+            ("last", key_object(&values[count - 1], &open)),
+        ];
+        if let Some(nums) = &numbers {
+            let sum: f64 = nums.iter().sum();
+            let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            summary.push(("min", number_of(&min.to_string())));
+            summary.push(("max", number_of(&max.to_string())));
+            summary.push(("mean", number_of(&(sum / count as f64).to_string())));
+        }
+        let aggregate = if numbers.is_some() { "mean" } else { "count" };
+        out.push(("summary", obj(summary)));
+        out.push(("members", Value::Array(members)));
+        out.push(("calc", obj(vec![("formula", js(format!("{aggregate}({call})")))])));
+        if page * per_page < count {
+            out.push((
+                "next",
+                obj(vec![
+                    ("request", js(format!("{call}?page={}", page + 1))),
+                    ("page", number_of(&(page + 1).to_string())),
+                    ("of", number_of(&count.div_ceil(per_page).to_string())),
+                ]),
+            ));
+        }
+    } else {
+        out.push(("members", Value::Array(members)));
+    }
+    out
+}
+
 /// A slice request's page: its `?page=<n>` (from 1) taken out of the query, which is otherwise kept. The
 /// `page` is the query's after the call's closing parenthesis, so an argument's own `?` is not one.
-fn split_page(rest: &str) -> Result<(String, usize), Error> {
+pub(crate) fn split_page(rest: &str) -> Result<(String, usize), Error> {
     let from = rest.rfind(')').unwrap_or(0);
     let Some(q) = rest[from..].find('?').map(|i| i + from) else { return Ok((rest.to_string(), 1)) };
     let (base, query) = (&rest[..q], &rest[q + 1..]);

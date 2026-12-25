@@ -843,6 +843,8 @@ fn run_inner(
                 Some(t) => Some(json::parse(t.as_bytes()).map_err(|e| Failure::Usage(format!("--tests: {e}")))?),
                 None => None,
             };
+            // The parent of a class file, when it was given by name: printed back with its hash.
+            let mut parent = None;
             let d = if let Some(src) = a.value("--formula") {
                 let sig = sig.ok_or_else(|| Failure::Usage("--formula needs --signature".into()))?;
                 match &tests {
@@ -874,20 +876,24 @@ fn run_inner(
             } else if let Some(f) = a.value("--descriptor") {
                 r.define(name, &std::fs::read(f).map_err(io)?)?
             } else if let Some(f) = a.value("--class") {
-                r.define_class(name, &std::fs::read(f).map_err(io)?)?
+                let (d, p) = r.define_class_noting(name, &std::fs::read(f).map_err(io)?)?;
+                parent = p;
+                d
             } else {
                 return Err(Failure::Usage("define: --formula, --stored, --python, --descriptor or --class".into()));
             };
             let kept = r.tests_of(&d.fn_hash)?.len();
-            jline(
-                out,
-                Value::Object(vec![
-                    ("bound".into(), Value::Bool(d.bound)),
-                    ("fn_hash".into(), s(d.fn_hash)),
-                    ("name".into(), s(d.name)),
-                    ("tests".into(), json::parse(kept.to_string().as_bytes()).unwrap_or(Value::Null)),
-                ]),
-            )?;
+            let mut members = vec![
+                ("bound".into(), Value::Bool(d.bound)),
+                ("fn_hash".into(), s(d.fn_hash)),
+                ("name".into(), s(d.name)),
+                ("tests".into(), json::parse(kept.to_string().as_bytes()).unwrap_or(Value::Null)),
+            ];
+            if let Some((pname, phash)) = parent {
+                members
+                    .push(("parent".into(), Value::Object(vec![("hash".into(), s(phash)), ("name".into(), s(pname))])));
+            }
+            jline(out, Value::Object(members))?;
             Ok(0)
         }
         "run" => {

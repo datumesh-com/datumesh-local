@@ -425,6 +425,11 @@ impl Shared {
     }
 }
 
+/// Whether a class descriptor names a parent.
+fn members_have_parent(descriptor: &[u8]) -> bool {
+    json::parse(descriptor).is_ok_and(|v| v.get("parent").is_some())
+}
+
 impl Resolver {
     /// The call `request` denotes (a call, with its arguments typed by the callee's signature),
     /// parsed by this resolver's environment: the names it needs are fetched when allowed. With
@@ -595,16 +600,64 @@ impl Resolver {
 
     /// Defines a class from its descriptor (JSON, as an author writes it, 16.1) as `name`, under
     /// `local/` only (owner `local.invalid`): `define_class`, `put_class`, `bind_class` from now.
-    /// [`crate::Defined::fn_hash`] is the class hash. Since spec-0.5.0.
+    /// [`crate::Defined::fn_hash`] is the class hash. Since spec-0.5.0. The descriptor is the class file form `publish`
+    /// takes (methods as hashes, `{"stored": ..}` or `{"formula": .., "signature": ..}`; the parent a hash or a bound
+    /// class's name), in one step.
     pub fn define_class(&self, name: &str, descriptor: &[u8]) -> Result<crate::Defined, Error> {
+        self.define_class_noting(name, descriptor).map(|(d, _)| d)
+    }
+
+    /// [`Resolver::define_class`], and the parent when it was given by name: its full name and its class hash.
+    ///
+    /// A descriptor of hashes only is defined by the library's `define_class`, put and bound as ever. One with inline
+    /// methods goes through the library `publish` uses (`datumesh_http::publish::publish_stored_with`, one class line):
+    /// the methods, the class and its binds are planned first and written in one transaction, so nothing is bound when
+    /// any part fails (CONTRACT-classes-round K7).
+    pub(crate) fn define_class_noting(
+        &self,
+        name: &str,
+        descriptor: &[u8],
+    ) -> Result<(crate::Defined, Option<(String, String)>), Error> {
         let s = &self.shared;
-        let full = self.aliases_at(None).expand(name);
+        let aliases = self.aliases_at(None);
+        let full = aliases.expand(name);
         let host = s.config.host.as_str();
         if host_of(&full) != host || !datumesh_formula::names::is_function_name(&full) {
             return Err(Error::Request(format!("{name}: a class is defined under local/ only")));
         }
+        // The parent given by a name is looked up among the bound classes and written as its hash (16.2).
+        let mut written = descriptor.to_vec();
+        let mut parent = None;
+        let mut inline = false;
+        if let Ok(Value::Object(mut members)) = json::parse(descriptor) {
+            for (k, v) in members.iter_mut() {
+                if k == "parent" {
+                    let Some(p) = v.as_str().filter(|p| !is_hex(p, 64)).map(str::to_string) else { continue };
+                    let pfull = aliases.expand(&p);
+                    let hash =
+                        s.store.resolve_class(&pfull, END).map_err(|e| Error::Store(e.to_string()))?.ok_or_else(
+                            || Error::Define(format!("the parent {p} is not a class bound here ({pfull})")),
+                        )?;
+                    parent = Some((pfull, hash.clone()));
+                    *v = Value::String(hash);
+                } else if k == "methods" {
+                    if let Value::Object(ms) = v {
+                        inline = ms.iter().any(|(_, m)| matches!(m, Value::Object(_)));
+                    }
+                }
+            }
+            if parent.is_some() {
+                written = Value::Object(members).to_jcs();
+            }
+            // A subclass goes the same way, whatever form its methods have: what its overrides reach in the parent's
+            // formulas is defined again with it (16.3, the class layer).
+            inline |= members_have_parent(&written);
+        }
         let now = s.now();
-        let def = datumesh_formula::definition::define_class(&full, descriptor, host, &Callees::new(s), &now)
+        if inline {
+            return self.define_class_inline(&full, &written, &now).map(|d| (d, parent));
+        }
+        let def = datumesh_formula::definition::define_class(&full, &written, host, &Callees::new(s), &now)
             .map_err(|e| Error::Define(e.to_string()))?;
         let h = s.store.put_class(&def.bytes).map_err(|e| Error::Store(e.to_string()))?;
         let bound = match s.store.resolve_class(&full, END).map_err(|e| Error::Store(e.to_string()))? {
@@ -616,7 +669,41 @@ impl Resolver {
         };
         s.index.hold_name(&full, host, &now)?;
         self.mesh().clear_memo();
-        Ok(crate::Defined { name: full, fn_hash: h, bound })
+        Ok((crate::Defined { name: full, fn_hash: h, bound }, parent))
+    }
+
+    /// A class file with inline methods: one class line to the publish library (the one call that builds the whole
+    /// class), then the same index and memo upkeep as a class of hashes.
+    fn define_class_inline(&self, full: &str, descriptor: &[u8], now: &str) -> Result<crate::Defined, Error> {
+        let s = &self.shared;
+        let host = s.config.host.as_str();
+        let descriptor = json::parse(descriptor).map_err(|e| Error::Define(e.to_string()))?;
+        let line = Value::Object(vec![
+            ("class".to_string(), Value::String(full.to_string())),
+            ("descriptor".to_string(), descriptor),
+        ]);
+        let mut text = String::from_utf8_lossy(&line.to_jcs()).into_owned();
+        text.push('\n');
+        let before = s.store.resolve_class(full, END).map_err(|e| Error::Store(e.to_string()))?;
+        // One file for each definition: two requests of one process may define at once.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = s.config.data_dir.join(format!("define-class-{}-{n}.jsonl", std::process::id()));
+        std::fs::write(&tmp, text).map_err(|e| Error::Request(e.to_string()))?;
+        let out = crate::resolver::publish_local(s, &tmp);
+        let _ = std::fs::remove_file(&tmp);
+        out.map_err(|e| match e {
+            Error::Request(m) => Error::Define(m),
+            other => other,
+        })?;
+        let h = s
+            .store
+            .resolve_class(full, END)
+            .map_err(|e| Error::Store(e.to_string()))?
+            .ok_or_else(|| Error::Define(format!("{full}: the class is not bound after its definition")))?;
+        s.index.hold_name(full, host, now)?;
+        self.mesh().clear_memo();
+        Ok(crate::Defined { name: full.to_string(), fn_hash: h.clone(), bound: before.as_deref() != Some(h.as_str()) })
     }
 
     /// describe (SPEC 16.8): `id` is a class name, a cell id, an object id, a short id or an

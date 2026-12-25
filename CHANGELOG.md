@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased: a list of worked-out figures
+
+- **`get` answers a slice of a computed method** whose definition lists the ids of its open arguments (`extent`), such as
+  `local/balance_sheet(line: *, as_at: 2025-06-30)`, as it does a stored one: in the command line, the MCP tool in both
+  profiles and `serve` (with datumesh-http's `/slice`). Each member is what `get` of that one cell answers. An id with no
+  value is left out, and the answer says so: `omitted`, `{"count", "reasons"}`, counted over the whole list on every page
+  (the text says "left out"; a mesh's `/slice` counts its page). There is no `calc` call when an id was left out: it would
+  fail on it. An argument with no ids is refused with `E_FORMULA_UNBOUNDED` and what to do.
+- **`whatif` takes such a slice** of this machine's methods: a value for each member, no receipt.
+- **`prefetch` of another mesh's computed slice** holds the members' receipts, not as versions of stored cells.
+- Needs the unreleased datumesh-http (`/slice` of a computed method, for `serve`).
+
 ## 0.7.1 (2026-12-23)
 
 Needs datumesh-engine 0.8.1, datumesh-http 0.7.1 and datumesh-store 0.8.2.

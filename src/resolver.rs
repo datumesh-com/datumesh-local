@@ -1077,8 +1077,7 @@ impl Resolver {
             None
         };
         let files_source = files.as_ref().map(|f| Source::Files { origin: f.origin() });
-        // A slice of a stored function: its members (C4); a computed function's slice keeps the
-        // mesh's own refusal.
+        // A slice: its members (C4), a computed method's over the ids its definition lists.
         if rest.contains('*') {
             if let Some(reply) = self.slice_answer(&rest, members)? {
                 return Ok(reply);
@@ -2161,11 +2160,13 @@ impl Resolver {
                 });
             };
             let mut told = Vec::new();
+            // A computed method's member is a receipt held, not a version of a stored cell.
+            let stored = t.bound.descriptor.lang == "stored";
             let (r, _) = fetch::with_ctx(|| -> Result<(), ClientError> {
                 for m in &p.members {
                     let Some(r) = m.receipt.as_ref() else { continue };
                     seen += 1;
-                    if s.import_receipt(r, true, Some(slice_rest))? {
+                    if s.import_receipt(r, stored, Some(slice_rest))? {
                         out.versions += 1;
                         mesh.stored_version_added(&r.cell().id());
                         told.push(r.cell().id());
@@ -2412,7 +2413,7 @@ fn parse_find(body: &[u8], peers: &BTreeMap<String, String>) -> Result<Vec<Found
 /// segment): `E_CANON_NAME`, its detail. `None` for any other malformed text.
 /// Whether `text` is a slice's page request: a slice (`*` in its arguments) with a `page=` in the query after its
 /// call's closing parenthesis (see `calc::split_page`).
-fn is_slice_page(text: &str) -> bool {
+pub(crate) fn is_slice_page(text: &str) -> bool {
     let Some(from) = text.rfind(')') else { return false };
     let Some(q) = text[from..].find('?') else { return false };
     text[..from].contains('*') && text[from + q + 1..].split('&').any(|p| p.starts_with("page="))
@@ -2597,7 +2598,7 @@ const INDEX_GROUP: usize = 1_000;
 
 /// Publishes the lines of `path` under `local/` as this machine (its clock, rule A; the
 /// library's errors: a start earlier than now is [`Error::StartBeforeNow`]).
-fn publish_local(s: &Shared, path: &Path) -> Result<datumesh_http::publish::Published, Error> {
+pub(crate) fn publish_local(s: &Shared, path: &Path) -> Result<datumesh_http::publish::Published, Error> {
     let opts = datumesh_http::publish::PublishOptions { clock: s.clock.clone(), backfill: None };
     let key = s.key();
     let host = s.config.host.as_str();
@@ -2695,6 +2696,25 @@ impl datumesh_formula::definition::Callees for Callees<'_> {
             Some(b) => datumesh_core::ClassDescriptor::from_json(&b).map(Some).map_err(|e| e.to_string()),
             None => Ok(None),
         }
+    }
+
+    /// A class bound here (16.3): a body that calls a method on an object of the class loads it. The binding as of
+    /// `at`, with the flattened descriptor the store holds.
+    fn bound_class(&self, name: &str, at: &str) -> Result<Option<datumesh_formula::definition::ClassCallee>, String> {
+        let store = &self.shared.store;
+        let Some(b) = store.resolve_class_binding(name, at).map_err(|e| e.to_string())? else { return Ok(None) };
+        let bytes = store
+            .class(&b.class_hash)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("class {} is bound but not stored", b.class_hash))?;
+        let descriptor = datumesh_core::ClassDescriptor::from_json(&bytes).map_err(|e| e.to_string())?;
+        Ok(Some(datumesh_formula::definition::ClassCallee { class_hash: b.class_hash, start: b.tx, descriptor }))
+    }
+
+    /// The name a class hash is bound to (a parent's name, for `super` and an inherited method's definer, K5).
+    fn class_name(&self, class_hash: &str) -> Result<Option<String>, String> {
+        let names = self.shared.store.class_names_bound_to(class_hash, END).map_err(|e| e.to_string())?;
+        Ok(names.into_iter().next())
     }
 
     fn function_descriptor(&self, fn_hash: &str) -> Result<Option<Value>, String> {

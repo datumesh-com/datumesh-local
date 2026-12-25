@@ -29,6 +29,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::bundle::base64;
 use crate::calculus::{OverrideArg, SolveArg, WhatifArgs};
 use crate::cli::CommandInfo;
+use crate::computed_slice::omitted_text;
 use crate::resolver::{call_form, cell_uri, date_of_day, day_number, BlobContent, Got, Source, TEXT_LIMIT};
 use crate::{Error, PublicPlan, Reply, Resolver, RootPlan};
 
@@ -1151,6 +1152,7 @@ impl McpServer {
         let class = args.get("class");
         let signature = args.get("signature");
         let tests = args.get("tests");
+        let mut parent = None;
         let (kind, defined) = match (formula, stored, class) {
             (Some(source), false, None) => {
                 let sig = signature.ok_or_else(|| ToolError::arg("a formula needs its signature"))?;
@@ -1167,7 +1169,11 @@ impl McpServer {
                 let sig = signature.ok_or_else(|| ToolError::arg("a stored function needs its signature"))?;
                 ("function", self.resolver.define_stored(name, sig)?)
             }
-            (None, false, Some(descriptor)) => ("class", self.resolver.define_class(name, &descriptor.to_jcs())?),
+            (None, false, Some(descriptor)) => {
+                let (d, p) = self.resolver.define_class_noting(name, &descriptor.to_jcs())?;
+                parent = p;
+                ("class", d)
+            }
             _ => {
                 return Err(ToolError::arg(
                     "define takes exactly one of: formula with signature, stored with signature, class",
@@ -1180,14 +1186,19 @@ impl McpServer {
             template(&defined.name, &self.descriptor(&defined.fn_hash))
         };
         let kept = if kind == "class" { 0 } else { self.tests_kept(&defined.fn_hash)? };
-        Ok(obj(vec![
+        let mut members = vec![
             ("name", s(&defined.name)),
             ("hash", s(&defined.fn_hash)),
             ("kind", s(kind)),
             ("call", s(call)),
             ("uri", s(format!("cell://{}", defined.name))),
             ("tests", num(kept as u64)),
-        ]))
+        ];
+        // The parent of a class given by name, printed back with its hash.
+        if let Some((pname, phash)) = parent {
+            members.push(("parent", obj(vec![("name", s(pname)), ("hash", s(phash))])));
+        }
+        Ok(obj(members))
     }
 
     /// The number of tests kept with the function `fn_hash`.
@@ -2009,6 +2020,9 @@ fn slice_text(v: &Value) -> String {
             scalar(summary.get("max"))
         ));
     }
+    if let Some(left) = omitted_text(v) {
+        text.push_str(&format!(" {left}."));
+    }
     if let Some(next) = v.get("next") {
         text.push_str(&format!(" The next page: get {}.", scalar(next.get("request"))));
     }
@@ -2307,12 +2321,28 @@ fn override_arg(v: &Value) -> Result<OverrideArg, ToolError> {
 
 /// The text of a scenario's answer: its first line is the label (E6).
 pub(crate) fn scenario_text(v: &Value) -> String {
-    let mut lines = vec![format!(
-        "Scenario (not a fact): {} = {} as of {}.",
-        member_of(v, "call"),
-        member_of(v, "value"),
-        member_of(v, "asof")
-    )];
+    let mut lines = match v.get("members") {
+        // A computed slice's scenario: a value for each member.
+        Some(Value::Array(members)) => {
+            let total = v.get("summary").map_or_else(|| members.len().to_string(), |x| member_of(x, "count"));
+            let mut lines = vec![format!(
+                "Scenario (not a fact): {} as of {}: {total} members, {} given.",
+                member_of(v, "slice"),
+                member_of(v, "asof"),
+                members.len()
+            )];
+            lines.extend(members.iter().map(|m| format!("  {} = {}", member_of(m, "call"), member_of(m, "value"))));
+            lines.extend(omitted_text(v).map(|t| format!("  {t}")));
+            lines.extend(v.get("next").map(|n| format!("  the next page: {}", member_of(n, "request"))));
+            lines
+        }
+        _ => vec![format!(
+            "Scenario (not a fact): {} = {} as of {}.",
+            member_of(v, "call"),
+            member_of(v, "value"),
+            member_of(v, "asof")
+        )],
+    };
     if let Some(Value::Array(items)) = v.get("overrides") {
         for o in items {
             lines.push(match o.get("slice") {

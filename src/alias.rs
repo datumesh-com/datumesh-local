@@ -188,8 +188,18 @@ impl AliasMap {
     }
 
     /// The full name of `name`: a full name as it is; a bare name's entry; the longest
-    /// matching prefix replaced; otherwise unchanged.
+    /// matching prefix replaced; otherwise unchanged. A call's keys are read the same way (see
+    /// [`AliasMap::expand_inside`]).
     pub fn expand(&self, name: &str) -> String {
+        match name.find('(') {
+            Some(i) if !name.starts_with("cell://") => {
+                format!("{}{}", self.expand_name(&name[..i]), self.expand_inside(&name[i..]))
+            }
+            _ => self.expand_name(name),
+        }
+    }
+
+    fn expand_name(&self, name: &str) -> String {
         if is_full(name) {
             return name.to_string();
         }
@@ -207,6 +217,58 @@ impl AliasMap {
         }
     }
 
+    /// A prefix alias written inside a call's parentheses, where an object of a class is a key (`local/p(local/c("c1"))`),
+    /// read as it is at the head: `local/c(` is `local.invalid/c(` at any depth, so the canonical address is the full one.
+    /// Only a name that is called (`(` or `@` follows it) at the start of a token, outside a quoted string, is changed: a
+    /// plain text key that merely begins with the prefix is as it was.
+    pub(crate) fn expand_inside(&self, text: &str) -> String {
+        let map = self.entries();
+        let prefixes: Vec<(&String, &String)> = map.iter().filter(|(k, _)| k.ends_with('/')).collect();
+        if prefixes.is_empty() || !text.contains('(') {
+            return text.to_string();
+        }
+        let b = text.as_bytes();
+        let mut out = String::with_capacity(text.len() + 16);
+        let (mut last, mut i, mut depth, mut in_string) = (0, 0, 0usize, false);
+        while i < b.len() {
+            let c = b[i];
+            if in_string {
+                // A quote inside a string is written twice: closing and opening again keeps the state right.
+                in_string = c != b'"';
+                i += 1;
+                continue;
+            }
+            match c {
+                b'"' => in_string = true,
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            let word_before = i > 0 && (is_word(b[i - 1]) || matches!(b[i - 1], b'.' | b'-' | b'/' | b'@'));
+            if depth > 0 && !word_before && c.is_ascii_alphabetic() {
+                let best =
+                    prefixes.iter().filter(|(k, _)| text[i..].starts_with(k.as_str())).max_by_key(|(k, _)| k.len());
+                if let Some((k, v)) = best {
+                    let name_end = i
+                        + k.len()
+                        + text[i + k.len()..]
+                            .find(|d: char| !(d.is_ascii_alphanumeric() || matches!(d, '_' | '/' | '.' | '-')))
+                            .unwrap_or(text.len() - i - k.len());
+                    if name_end > i + k.len() && text[name_end..].starts_with(['(', '@']) {
+                        out.push_str(&text[last..i]);
+                        out.push_str(v);
+                        last = i + k.len();
+                    }
+                    i = name_end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out.push_str(&text[last..]);
+        out
+    }
+
     /// A request with its callee's prefix entry expanded (`ecb/fx_pair(...)`, the `ecb/` entry), and
     /// nothing else: a bare name is left to the call's own alias resolution, which the answer records
     /// (16.7), and a `cell://` URI is as it is.
@@ -218,14 +280,14 @@ impl AliasMap {
         let end = t.find(['(', '@', '?', '[']).unwrap_or(t.len());
         let head = t[..end].trim_end();
         if !head.contains('/') || is_full(head) {
-            return t.to_string();
+            return self.expand_inside(t);
         }
         let map = self.entries();
         let best =
             map.iter().filter(|(k, _)| k.ends_with('/') && head.starts_with(k.as_str())).max_by_key(|(k, _)| k.len());
         match best {
-            Some((k, v)) => format!("{v}{}{}", &head[k.len()..], &t[head.len()..]),
-            None => t.to_string(),
+            Some((k, v)) => self.expand_inside(&format!("{v}{}{}", &head[k.len()..], &t[head.len()..])),
+            None => self.expand_inside(t),
         }
     }
 
@@ -237,7 +299,7 @@ impl AliasMap {
             return t.to_string();
         }
         let end = t.find(['(', '@', '?']).unwrap_or(t.len());
-        format!("{}{}", self.expand(t[..end].trim_end()), &t[end..])
+        self.expand_inside(&format!("{}{}", self.expand_name(t[..end].trim_end()), &t[end..]))
     }
 
     /// A formula source with its prefix aliases (`@ecb/fx_rate`, an alias with a `/`) expanded to
