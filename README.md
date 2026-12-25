@@ -442,8 +442,10 @@ a home made before 0.5.1 keeps its `mesh-test.datumesh.com`, and is told on ever
 `store`, `key_file`, `aliases_file`, `slice_fetch_max` (the most members one evaluation fetches for the
 slices it reads and does not hold, default 50000; see [Slices a read fetches](#slices-a-read-fetches)),
 `kept_mb` (provisional; also `DATUMESH_KEPT_MB`: the megabytes of answers and lists kept in memory between
-requests, a whole number, default 256, 0 keeps nothing; a larger value makes repeated reads faster and uses more
-memory, a smaller one the opposite, and no figure changes; anything else is refused at start).
+requests, a whole number, default 256, 0 keeps nothing; what else a long `serve` or `mcp` process keeps follows it, about
+450 MB in all at the default, and what a question needs while it is answered comes on top; a larger value makes repeated
+reads faster and uses more memory, a smaller one the opposite, and no figure changes, but with a small value or 0 fewer
+`stale` answers can be given when another mesh cannot be reached; anything else is refused at start).
 `open_licences`, the open list of 0.1.0 and 0.1.1, is
 deprecated: still accepted, ignored (the gate needs no configuration).
 
