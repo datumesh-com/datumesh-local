@@ -269,6 +269,39 @@ impl AliasMap {
         out
     }
 
+    /// The names called inside a call's parentheses (`p(c("c1"))` gives `c`), outside quoted strings, as written.
+    pub(crate) fn inner_calls(text: &str) -> Vec<String> {
+        let b = text.as_bytes();
+        let (mut out, mut i, mut depth, mut in_string) = (Vec::new(), 0, 0usize, false);
+        while i < b.len() {
+            let c = b[i];
+            if in_string {
+                in_string = c != b'"';
+                i += 1;
+                continue;
+            }
+            match c {
+                b'"' => in_string = true,
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            let word_before = i > 0 && (is_word(b[i - 1]) || matches!(b[i - 1], b'.' | b'-' | b'/' | b'@'));
+            if depth > 0 && !word_before && c.is_ascii_alphabetic() {
+                let end = i + text[i..]
+                    .find(|d: char| !(d.is_ascii_alphanumeric() || matches!(d, '_' | '/' | '.' | '-')))
+                    .unwrap_or(text.len() - i);
+                if text[end..].starts_with('(') && text[i..end].contains('/') {
+                    out.push(text[i..end].to_string());
+                }
+                i = end;
+                continue;
+            }
+            i += 1;
+        }
+        out
+    }
+
     /// A request with its callee's prefix entry expanded (`ecb/fx_pair(...)`, the `ecb/` entry), and
     /// nothing else: a bare name is left to the call's own alias resolution, which the answer records
     /// (16.7), and a `cell://` URI is as it is.
