@@ -837,11 +837,14 @@ impl Shared {
             }
             let Some(bytes) = self.store.receipt(hash) else { continue };
             let Ok(r) = Receipt::from_json(&bytes) else { continue };
-            self.gate_receipt(function, &r)?;
             let t = self.terms.put(hash, r.licence(), r.signer_host());
-            note(|c| {
-                c.gated.entry(function.to_string()).or_default().insert(t.clone());
-            });
+            // A receipt not seen before, of terms this evaluation has judged already: opened, not judged again.
+            if noted(|c| c.gated.get(function).is_some_and(|g| g.contains(&t))) != Some(true) {
+                self.gate_receipt(function, &r)?;
+                note(|c| {
+                    c.gated.entry(function.to_string()).or_default().insert(t.clone());
+                });
+            }
             last = Some(t);
         }
         Ok(())
