@@ -92,3 +92,9 @@ opt-level = 3
 
 [package.metadata.docs.rs]
 features = ["resolver"]
+
+# CI ON THIS BRANCH ONLY, never in a release: the repair of kept figures, until its versions are on crates.io.
+[patch.crates-io]
+datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "87ee3cc8f150994c34ff7e3668fbb94da46f0e89" }
+datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "73e37958888ff92519fad54e63743246abed5923" }
+datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "ee63ecbfd783a18df942bae3def532a22b878f2e" }

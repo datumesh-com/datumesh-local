@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased: a kept figure that took another way
+
+Needs the unreleased datumesh-store and datumesh-engine of this repair, and datumesh-http with them.
+
+- **Fixed: an old figure could be given as today's**, in every release from 0.6.0 to 0.7.1. Two ways into it:
+  - A formula that chooses (`if a then b else c`) went over to its other input while both were equal, someone asked, and that input
+    changed later. The figure, and every figure above it, stayed at the old value.
+  - A formula fell back (`otherwise(x, y)`) because `x` could not be worked out yet. Once it could, the figures two or more steps
+    above (in 0.6.0 to 0.7.0: one or more) stayed at the fallback.
+- **What a home already holds is proved once more.** Notes of earlier releases on what a held figure rests on are no longer trusted: each
+  held figure is checked against its inputs the first time it is asked for, and worked out again only if one of them changed. The
+  first question over a large home takes longer, once. Recorded cells and receipts are not changed.
+- **Back up the home first: 0.7.1 and earlier cannot open it afterwards.** The store gets one more migration (SQLite 19, PostgreSQL 23)
+  at its first use, and an older program then refuses it: `the database has migration 19, which this version does not know`. Stop a
+  running `serve` or `mcp` of an older version before.
+
 ## 0.7.1 (2026-12-23)
 
 Needs datumesh-engine 0.8.1, datumesh-http 0.7.1 and datumesh-store 0.8.2.
