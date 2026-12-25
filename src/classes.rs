@@ -252,6 +252,7 @@ impl CallEnv for Env<'_> {
         }
         let outcome = reply.outcome();
         let carried = reply.status == FOREIGN_UNAVAILABLE_STATUS
+            || refused_value(&reply)
             || matches!(outcome.as_deref(), Some("unlicensed" | "payment_required"))
             || (outcome.as_deref() == Some("error")
                 && matches!(
@@ -280,7 +281,7 @@ impl CallEnv for Env<'_> {
         let Some(method) = d.lookup.clone() else { return Ok(None) };
         let rest = format!("{class}/{method}?label={}&asof={asof}", pct(label));
         let reply = self.resolver.answer(&rest, &self.fetched, crate::calc::PAGE).map_err(|e| e.to_string())?;
-        if reply.status == FOREIGN_UNAVAILABLE_STATUS {
+        if reply.status == FOREIGN_UNAVAILABLE_STATUS || refused_value(&reply) {
             return Err(self.unavailable(reply));
         }
         if reply.status != 200 {
@@ -291,6 +292,14 @@ impl CallEnv for Env<'_> {
             _ => None,
         }))
     }
+}
+
+/// Whether the answer refuses a recorded value that is not of its function's type, or not the key of an object of a class it
+/// declares (8.1): the request says so, not that nothing is recorded there.
+fn refused_value(reply: &Reply) -> bool {
+    let envelope = reply.envelope();
+    let code = envelope.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str);
+    matches!(code, Some("E_RETURN_TYPE" | "E_KEY_ENCODING"))
 }
 
 /// `resolved` as an envelope member (5.5, 16.7), when the answer's outcome may carry one.
