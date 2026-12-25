@@ -57,7 +57,7 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 /// The test mesh: the forward mesh of a home made before 0.5.1 (its configuration is not rewritten).
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
-const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|run|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
+const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|run|publish|check-folder|check-figures|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
   get <request>...
   calc <formula> [--asof <instant>] [--remote]
   units [query] [--json] [--path]   the units of spec-0.7.3 with their meanings
@@ -70,6 +70,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   publish --to <mesh url> --namespace <ns> --signing-key <file> [--export <file>] <name>...
   publish --to-folder <dir> --host <domain> [--signing-key <file>] [--own] <file.jsonl>...   (--own, or a source on every cell line)
   check-folder <dir> [--host <domain>]   does every receipt of a folder verify against its key document
+  check-figures [<function or cell>]... [--sample <n> | --all] [--seed <s>] [--seconds <t>] [--json]   are held figures what the recorded cells give
   describe <id>
   explain <request> [--depth <n>]
   find <text> [--remote]
@@ -87,7 +88,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   root --namespace <ns> --key <file> [--export <file>] <name>...
   allow <add|list|remove> [<domain>]   the allowlist in config.json (comments kept)
   peers <add|list|remove> [<host> [<origin>]]   the peers in config.json: the origin that serves a host's files (peers --help)
-  offline (no network needed): units, define, calc, get, describe, explain, export, import, verify, key, publish, check-folder, licence, trust, allow, peers
+  offline (no network needed): units, define, calc, get, describe, explain, export, import, verify, key, publish, check-folder, check-figures, licence, trust, allow, peers
   <command> --help (or help <command>) says how a command is used; help formula prints the formula language's reference page.
   (a read fetches the foreign slices it needs, up to slice_fetch_max members per evaluation in config.json,
    default 50000; past it E_SLICE_FETCH_LIMIT, and prefetch holds a slice first;
@@ -104,6 +105,7 @@ fn help_for(cmd: &str) -> Option<String> {
         "peers" => return Some(PEERS_USAGE.to_string()),
         "publish" => return Some(PUBLISH_USAGE.to_string()),
         "check-folder" => return Some(CHECK_FOLDER_USAGE.to_string()),
+        "check-figures" => return Some(CHECK_FIGURES_USAGE.to_string()),
         "import-table" => return Some(crate::loader::table::IMPORT_USAGE.to_string()),
         _ => {}
     }
@@ -131,6 +133,30 @@ const PUBLISH_USAGE: &str = "usage: datumesh publish <file.jsonl>
 ";
 
 /// `datumesh check-folder --help` (stdout, exit 0).
+const CHECK_FIGURES_USAGE: &str = "usage: datumesh check-figures [<function or cell>]... [--sample <n> | --all] [--seed <s>] [--seconds <t>] [--json]
+
+Are the worked-out figures this home holds what its recorded cells give?
+
+Each figure looked at is answered twice, as of one instant: as `get` would answer it today, and worked out anew from the
+recorded cells and the definitions alone. The second way uses nothing the program has kept, so it finds a figure that is
+served wrong for whatever reason. Nothing is written, and nothing is fetched: cells of other meshes are read as held here.
+
+  <function or cell>   only these: a function's name, or a cell as a call
+  --sample <n>         look at n figures (100 when neither --sample nor --all is given). First come those in which such faults
+                       have been found: a formula with `if` or `otherwise`, a figure kept when something under it changed,
+                       one many figures up; a fifth is drawn by lot from the rest
+  --all                every figure: this can take long, as each is worked out from the start
+  --seed <s>           the seed of the draw; the same seed over the same home gives the same sample
+  --seconds <t>        begin no further figures after t seconds
+  --json               one line of JSON
+
+A difference names the figure, both values, when it was made, and the lowest figure below it where the difference begins.
+Figures that cannot be compared are counted with the reason. A figure held from before a change that nobody asked for again is
+no difference: asked today, it would be worked out again.
+
+exit: 0 no difference, 1 at least one, 2 the call is wrong or the check could not be done
+";
+
 const CHECK_FOLDER_USAGE: &str = "usage: datumesh check-folder <dir> [--host <domain>]
   Checks that every receipt of a folder verifies against its key document, and every descriptor by its hash.
 ";
@@ -483,6 +509,7 @@ fn help_target(args: &[String]) -> String {
         "run",
         "publish",
         "check-folder",
+        "check-figures",
         "describe",
         "explain",
         "find",
@@ -736,6 +763,27 @@ fn run_inner(
                 Ok(1)
             }
         };
+    }
+    if cmd == "check-figures" {
+        if rest.iter().any(|a| a == "--help" || a == "-h") {
+            out.write_all(CHECK_FIGURES_USAGE.as_bytes()).map_err(io)?;
+            return Ok(0);
+        }
+        // A home that cannot be opened is no difference: 2, not 1.
+        let undone = |e: Error| Failure::Usage(format!("check-figures: {e}"));
+        let opened = match clock.clone() {
+            Some(c) => Resolver::open_with_clock(config, c),
+            None => Resolver::open(config),
+        };
+        let r = opened.map_err(undone)?;
+        let (options, words, json) =
+            datumesh_http::check_figures::parse(rest).map_err(|e| Failure::Usage(format!("check-figures: {e}")))?;
+        let report = r.check_figures(options, &words).map_err(undone)?;
+        match json {
+            true => jline(out, report.to_value())?,
+            false => out.write_all(report.to_text().as_bytes()).map_err(io)?,
+        }
+        return Ok(report.code());
     }
     // The peers entries, for the get line's name of the origin it read.
     let peers = config.peers.clone();

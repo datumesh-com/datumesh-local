@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased: whether held figures are right
+
+- **`datumesh check-figures`** (provisional) answers held figures twice: as `get` would today, and worked out anew from the recorded cells
+  alone. It names every difference and the lowest figure where it begins. A sample of 100 unless `--sample` or `--all` says otherwise;
+  it writes nothing and fetches nothing. Exit 0, 1 (a figure differs) or 2 (not done).
+
+## Unreleased: a question that stops at the limit goes on when asked again
+
+- **What a question had finished when it reached the limit of steps is kept** (provisional), at most 10,000 new figures at each stop.
+  Asked again, it goes on from there. The message says how many figures were kept; with none it says to ask for a part first. The limit
+  itself is unchanged, and so is every figure.
+- **A question with an `asof` that reaches the limit says that it keeps nothing.** It said that what a part works out is kept.
+
 ## Unreleased: several figures under one change
 
 - **`whatif` takes several requests** (provisional): a list as `request` in the MCP tool, more than one request on the command line, `cells` in
