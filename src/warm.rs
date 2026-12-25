@@ -696,7 +696,9 @@ impl Resolver {
                 after,
             });
         }
-        for (k, _) in &keys {
+        // An entry whose class could not be read says nothing about the keys.
+        let unread = entries.iter().any(|e| e.unavailable.is_some());
+        for (k, _) in keys.iter().filter(|_| !unread) {
             if !entries.iter().any(|e| e.key_ty.contains_key(k)) {
                 notes.push(format!("keys: {k} is a key of no entry's class"));
             }
