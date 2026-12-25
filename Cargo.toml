@@ -95,6 +95,6 @@ features = ["resolver"]
 
 # CI ON THIS BRANCH ONLY, never in a release: the repair of kept figures, until its versions are on crates.io.
 [patch.crates-io]
-datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "e185be3298da78f6115d218ce0e5c2052b282422" }
-datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "d66e816117976c7ce5bc5c9d8017afa9c4686eca" }
-datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "4826e4118757423bb6d55ab6f251dd3950971f10" }
+datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "9a267263d92d8d1d788fb3cbd7c958258df22358" }
+datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "ea69eccb12414581c07e20ac12f7737fcfdefa2d" }
+datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "aa708b2df02851a8236cb33647f1e1a5287226aa" }
