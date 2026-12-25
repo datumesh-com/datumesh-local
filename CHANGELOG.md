@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased: rooting a formula that reads itself
+
+- **`root` accepts a formula that reads itself** with other arguments (15.12), as a balance reads the day before. It answered that
+  the formulas of the set read each other. Formulas that do read each other are accepted too when an argument changes on the
+  way, and refused when none does.
+
+## Unreleased: a list over a class's objects (the class layer, SPEC 5.6, 16.1)
+
+- **`get` and `whatif` take a slice of a computed method over its class's keys** when the class names the recorded methods that
+  list its objects (`extent.from`): the objects as recorded at the `asof`, or now, those of another host fetched as a slice of them
+  is. A scenario's overrides add no object to the list. Another open argument needs its `extent`.
+- **An override may say the day it applies from** (`"applies_from"` beside its formula, SPEC 16.3), in `define` and `publish`: before
+  that day of the books the parent's method answers. The answer of `define` gives the days back (`applies_from`, only when there is one).
+- **A warning, never a refusal, when a class is defined again and loses its list**: a method of `extent.from` is another function
+  with no recorded values, where the one before has some. `define` and `publish` say it with both hashes: `Defined::warnings`,
+  `Published::warnings`, the member `warnings` of the MCP tools' answers (only when there is one), `warning: ...` on the command
+  line's standard error.
+
 ## Unreleased: a value is of its function's type (SPEC 8.1; provisional)
 
 - **A silent wrong figure is gone.** A number recorded in a function that returns a string compared equal to every string.

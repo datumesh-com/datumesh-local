@@ -391,17 +391,41 @@ impl Resolver {
         }
         let to_of = |from: &str| format!("{ns}/{}", &from[s.config.host.len() + 1..]);
         let map: BTreeMap<String, String> = set.iter().map(|f| (f.clone(), to_of(f))).collect();
-        // The formulas after the functions they read (a name's inputs in the set first).
+        // The formulas after the functions they read (a name's inputs in the set first). One that reads itself waits for
+        // no other; those that read each other are taken as they come, the ones to come known by their signatures.
         let mut pending: Vec<String> = set.iter().cloned().collect();
         let mut done: BTreeMap<String, Entry> = BTreeMap::new();
         let mut rooted_callees: BTreeMap<String, Callee> = BTreeMap::new();
         while !pending.is_empty() {
             let ready = pending.iter().position(|f| {
                 let inputs = self.inputs_of(f).unwrap_or_default();
-                inputs.iter().all(|i| !set.contains(i) || done.contains_key(i))
+                inputs.iter().all(|i| i == f || !set.contains(i) || done.contains_key(i))
             });
-            let Some(pos) = ready else {
-                return Err(rooting("the formulas of the set read each other (a cycle)"));
+            let pos = match ready {
+                Some(pos) => pos,
+                None => {
+                    let mut circle: BTreeMap<String, Value> = BTreeMap::new();
+                    for f in &pending {
+                        let (_, bytes) = self.binding_of(f)?;
+                        circle.insert(f.clone(), json::parse(&bytes).map_err(|e| Error::Store(e.to_string()))?);
+                    }
+                    let unchanged = datumesh_formula::definition::unchanged_circles(&circle)
+                        .map_err(|e| Error::Define(e.to_string()))?;
+                    if let Some(names) = unchanged.first() {
+                        return Err(rooting(format!(
+                            "the formulas {} read each other with their arguments unchanged (a cycle)",
+                            names.join(", ")
+                        )));
+                    }
+                    for (f, descriptor) in circle {
+                        rooted_callees.entry(to_of(&f)).or_insert_with(|| Callee {
+                            fn_hash: String::new(),
+                            start: now.clone(),
+                            descriptor,
+                        });
+                    }
+                    0
+                }
             };
             let from = pending.remove(pos);
             let (binding, desc_bytes) = self.binding_of(&from)?;
