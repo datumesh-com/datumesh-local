@@ -172,7 +172,8 @@ fn publish_file(dir: &TempDir, lines: &str) -> (i32, String, String) {
 const FN_SIG: &str = r#"{"args": {"x": {"type": "string", "valid": false}}, "order": ["x"], "returns": {"type": "number", "unit": "1"}}"#;
 
 /// Refused, nothing written: the bad line is line 4 of a file with a blank line and a formula line before it, and "line 4" is
-/// said, with the member and the known ones; for `bonud` "did you mean bound?", for `note` no guess.
+/// said, with the member and the known ones; for `bonud` "did you mean bound?". Only a slip of a known member (`bonud`,
+/// `aplies_from`) is refused (the rule of 25 Dec); `note` and `tests` are warnings, below.
 #[test]
 fn publish_refuses_an_unknown_member_of_a_line_and_says_line_4() {
     let dir = home();
@@ -181,15 +182,10 @@ fn publish_refuses_an_unknown_member_of_a_line_and_says_line_4() {
     let class = format!(
         r#"{{"class": "local/pc", "descriptor": {{"keys": {{"x": {{"key_normalisation": "none", "type": "string"}}}}, "methods": {{"m": {{"stored": {FN_SIG}}}}}, "order": ["x"], "steward": {STEWARD}}}, "bonud": "2026-11-15T11:59:59.000000Z"}}"#
     );
-    let note = format!(r#"{{"function": "local/ph", "signature": {FN_SIG}, "note": "x"}}"#);
-    let tests =
-        format!(r#"{{"formula": "local/pi", "source": "local.invalid/pf(x: x)", "signature": {FN_SIG}, "tests": []}}"#);
     let aplies = format!(
         r#"{{"formula": "local/pj", "source": "local.invalid/pf(x: x)", "signature": {FN_SIG}, "applies_from": "2026-01-03"}}"#
     );
-    for (bad, member, guess) in
-        [(class, "bonud", true), (note, "note", false), (tests, "tests", false), (aplies, "applies_from", false)]
-    {
+    for (bad, member, guess) in [(class, "bonud", true), (aplies, "applies_from", false)] {
         let dir2 = home();
         let (code, _, err) = publish_file(&dir2, &format!("{f1}\n\n{formula}\n{bad}\n"));
         assert_ne!(code, 0, "{member}");
@@ -199,20 +195,50 @@ fn publish_refuses_an_unknown_member_of_a_line_and_says_line_4() {
         assert_ne!(code, 0, "nothing of the file is written: {member}");
     }
     let _ = dir;
+    // `note` and `tests` are warnings: published, `warning: ` on stderr, exit 0
+    let dir3 = home();
+    let note = format!(r#"{{"function": "local/ph", "signature": {FN_SIG}, "note": "x"}}"#);
+    let tests =
+        format!(r#"{{"formula": "local/pi", "source": "local.invalid/ph(x: x)", "signature": {FN_SIG}, "tests": []}}"#);
+    let (code, _, err) = publish_file(&dir3, &format!("{note}\n{tests}\n"));
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("warning: 1 function line has the member note, which is not read"), "{err}");
+    assert!(err.contains("1 formula line has the member tests"), "{err}");
 }
 
-/// `publish --to-folder` the same, with file:line.
+/// `publish --to-folder` the same, with file:line: `bonud` is refused, `note` is a warning (names are full names under the host).
 #[test]
-fn publish_to_folder_refuses_the_same_with_file_and_line() {
+fn publish_to_folder_refuses_a_slip_with_file_and_line_and_warns_of_a_note() {
     let dir = home();
-    let f1 = format!(r#"{{"function": "local/pf", "signature": {FN_SIG}}}"#);
-    let note = format!(r#"{{"function": "local/ph", "signature": {FN_SIG}, "note": "x"}}"#);
-    let path = write(&dir, "lines.jsonl", &format!("{f1}\n\n{note}\n"));
+    let f1 = format!(r#"{{"function": "local.invalid/pf", "signature": {FN_SIG}}}"#);
+    let bad =
+        format!(r#"{{"function": "local.invalid/ph", "signature": {FN_SIG}, "bonud": "2026-11-15T11:59:59.000000Z"}}"#);
+    let path = write(&dir, "lines.jsonl", &format!("{f1}\n\n{bad}\n"));
     let out = dir.path().join("folder");
     let (code, _, err) =
         run(&dir, &["publish", "--to-folder", &out.to_string_lossy(), "--host", "local.invalid", "--own", &path]);
     assert_ne!(code, 0);
-    assert!(err.contains("lines.jsonl:3") && err.contains("note"), "file:line: {err}");
+    assert!(err.contains("lines.jsonl:3") && err.contains("bonud"), "file:line: {err}");
+    // `note` is a warning
+    let note = format!(r#"{{"function": "local.invalid/pk", "signature": {FN_SIG}, "note": "x"}}"#);
+    let path = write(&dir, "note.jsonl", &format!("{note}\n"));
+    let out2 = dir.path().join("folder2");
+    let (code, _, err) =
+        run(&dir, &["publish", "--to-folder", &out2.to_string_lossy(), "--host", "local.invalid", "--own", &path]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("warning: ") && err.contains("note.jsonl:1"), "{err}");
+}
+
+/// `define --class` with `note` in a method: defined, the warning on stderr.
+#[test]
+fn define_class_with_a_note_in_a_method_defines_and_warns() {
+    let dir = home();
+    let file = format!(
+        r#"{{"keys": {{"account": {{"key_normalisation": "none", "type": "string"}}}}, "methods": {{"moves": {{"stored": {DAY_SIG}, "note": "x"}}}}, "order": ["account"], "steward": {STEWARD}}}"#
+    );
+    let (code, _, err) = define(&dir, "local/acn", &file);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("warning: ") && err.contains("note"), "{err}");
 }
 
 /// Never refused, but told: cell lines with `recorded_on` and `valid` publish, exit 0, with `warning: ` lines on standard error;
@@ -256,11 +282,11 @@ fn unread_cell_members_warn_on_stderr_and_in_the_mcp_answer() {
     };
     let structured =
         |v: &Value| v.get("result").and_then(|r| r.get("structuredContent")).cloned().unwrap_or(Value::Null);
-    let path = write(&dir2, "p.jsonl", &(lines.join("\n") + "\n"));
-    let with = call("publish", &format!(r#"{{"path": {}}}"#, q(&path)));
+    let as_array = |ls: &[String]| format!("[{}]", ls.join(", "));
+    let with = call("publish", &format!(r#"{{"lines": {}}}"#, as_array(&lines)));
     assert!(structured(&with).get("warnings").is_some(), "{}", String::from_utf8_lossy(&with.to_jcs()));
-    let clean = write(&dir2, "c.jsonl", &format!("{}\n{}\n", lines[0], cell("z", "")));
-    let without = call("publish", &format!(r#"{{"path": {}}}"#, q(&clean)));
+    let clean = vec![lines[0].clone(), cell("z", "")];
+    let without = call("publish", &format!(r#"{{"lines": {}}}"#, as_array(&clean)));
     assert!(structured(&without).get("warnings").is_none(), "{}", String::from_utf8_lossy(&without.to_jcs()));
 }
 
@@ -292,7 +318,7 @@ fn publish_to_folder_warns_of_unread_cell_members_with_file_and_line() {
 #[test]
 fn a_source_a_withdrawal_and_a_close_are_known_in_local_too() {
     let dir = home();
-    let cell = r#"{"cell": {"fn": "local/pf", "args": {"x": {"type": "string", "value": "a"}}}, "value": {"type": "number", "value": "1"}, "licence": "CC0-1.0", "summary": "A figure.", "source": {"name": "example", "url": "https://example.org/data", "retrieved": "2026-01-01T00:00:00.000000Z"}}"#;
+    let cell = r#"{"cell": {"fn": "local/pf", "args": {"x": {"type": "string", "value": "a"}}}, "value": {"type": "number", "value": "1"}, "licence": "CC0-1.0", "summary": "A figure.", "source": {"name": "example.org", "url": "https://example.org/data", "retrieved": "2026-01-01T00:00:00.000000Z"}}"#;
     let first = format!(r#"{{"function": "local/pf", "signature": {FN_SIG}}}"#) + "\n";
     let (code, _, err) = publish_file(&dir, &format!("{first}{cell}\n"));
     assert_eq!(code, 0, "a cell with a source: {err}");

@@ -81,9 +81,11 @@ fn a_parent_known_by_its_hash_alone_is_described_first() {
     let text = String::from_utf8_lossy(&first.body).into_owned();
     assert_ne!(first.status, 200, "{text}");
     assert!(text.contains("E_INPUT_UNAVAILABLE"), "{text}");
+    // the advice is in the reply's `detail`, not in the envelope's body
+    let detail = format!("{:?}", first.detail);
     assert!(
-        text.contains("shop/s") && text.contains("describe"),
-        "names the class and says to describe the parent first: {text}"
+        detail.contains("shop/s") && detail.contains("describe"),
+        "names the class and says to describe the parent first: {detail}"
     );
     // describe the parent class, then the same read gives the figure
     let d = r.describe(&p).unwrap_or_else(|e| panic!("{e:?}"));
@@ -158,6 +160,8 @@ fn the_class_and_its_method_begin_at_the_classs_own_since_in_both_orders() {
     // home A: the cell URI first
     let (_da, a) = home(&up, "foreign-since-a");
     assert_eq!(a.get(&format!("cell://{fc}/total?row=R1&asof={ASOF}")).unwrap().status, 200);
+    // the cell URI alone holds the method and not its class: the class is held once the call form is asked
+    assert_eq!(a.get(&format!(r#"{fc}(row: "R1").total()?asof={ASOF}"#)).unwrap().status, 200);
     // home B: the call form first
     let (_db, b) = home(&up, "foreign-since-b");
     assert_eq!(b.get(&format!(r#"{fc}(row: "R1").total()?asof={ASOF}"#)).unwrap().status, 200);
