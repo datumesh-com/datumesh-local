@@ -338,8 +338,8 @@ const LINK_CLASS: &str = "mesh-test.datumesh.com/ecb/fx_link";
 /// A clock after every binding and cell of the test mesh's classes world.
 const MESH_CLOCK: &str = "2026-06-01T00:00:00.000000Z";
 
-/// The test upstream with `fx_link` and two link cells: EUR/USD holds a key of `PAIR_CLASS`, EUR/GBP one of the verse class,
-/// which `link` does not declare.
+/// The test upstream with `fx_link` and one link cell: EUR/USD holds a key of `PAIR_CLASS`. (A link of another class cannot be
+/// published: publish checks a value against its function's declared classes, SPEC 8.1; see `upstream_with_a_wrong_link`.)
 fn upstream_with_links() -> Upstream {
     let up = upstream_classes();
     let key = r#"{"key_normalisation": "none", "type": "string"}"#;
@@ -353,14 +353,43 @@ fn upstream_with_links() -> Upstream {
             String::from_utf8(Value::String(value.into()).to_jcs()).unwrap()
         )
     };
-    let lines = [
-        class,
-        cell("USD", &format!(r#"{PAIR_CLASS}(base:"EUR",quote:"USD")"#)),
-        cell("GBP", &format!(r#"{VERSE_CLASS}(book:"1",chapter:1,corpus:"quran",verse:2)"#)),
-    ];
+    let lines = [class, cell("USD", &format!(r#"{PAIR_CLASS}(base:"EUR",quote:"USD")"#))];
     up.publish_lines(&lines.iter().map(|l| json::parse(l.as_bytes()).unwrap()).collect::<Vec<_>>());
     up
 }
+
+/// [`upstream_with_links`], and the link EUR/GBP holding a key of the verse class, which `link` does not declare, put into the
+/// store directly and signed by the mesh's key: a value recorded before the rule, which publish would now refuse.
+fn upstream_with_a_wrong_link() -> Upstream {
+    use datumesh_core::{Arg, Cell, ReceiptBuilder, Scalar, Type};
+    let up = upstream_with_links();
+    let ns = format!("{HOST}/ecb");
+    let hash = up.store.resolve_binding(LINK_CLASS_LINK, END).unwrap().unwrap().fn_hash;
+    let args = [("base", "EUR"), ("quote", "GBP")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), Arg::Value(Scalar::from_lexical(Type::String, v).unwrap())))
+        .collect();
+    let cell = Cell { ns: ns.clone(), fn_name: "fx_link/link".into(), fn_hash: hash, args };
+    let value = format!(r#"{VERSE_CLASS}(book:"1",chapter:1,corpus:"quran",verse:2)"#);
+    let r = ReceiptBuilder::new()
+        .cell(cell.clone())
+        .value(Scalar::from_lexical(Type::String, &value).unwrap())
+        .valid(Default::default())
+        .asof(TV)
+        .tx(TV)
+        .issued(TV)
+        .publisher(&ns)
+        .signer_host(HOST)
+        .licence("CC0-1.0")
+        .summary("A link.")
+        .sign(&upstream_key())
+        .unwrap();
+    let h = up.store.put_receipt(&receipt_bytes(&r)).unwrap();
+    up.store.put_version(&cell.id(), TV, &h).unwrap();
+    up
+}
+
+const LINK_CLASS_LINK: &str = "mesh-test.datumesh.com/ecb/fx_link/link";
 
 fn chain_home(what: &str, up: &Upstream) -> (TempDir, datumesh_local::Resolver) {
     let dir = TempDir::new(what);
@@ -384,11 +413,12 @@ fn a_chain_without_an_asof_keeps_the_foreign_link_it_fetched() {
     assert_eq!(s(&receipt(&again.body), "value"), "1.2");
 }
 
-/// Guard: a link holding a key outside the classes the method declares is the formula fault `E_FORMULA_DISPATCH_KEY`, a
-/// fault of the cell (`not_covered`), as the mesh's own chain gives it.
+/// Guard: a link holding a key outside the classes the method declares, recorded before publish checked classes, is not
+/// refused at fetch with `E_KEY_ENCODING` (that is publish's code): it is the formula fault `E_FORMULA_DISPATCH_KEY` of the
+/// chain, a fault of the cell (`not_covered`), as the mesh's own chain gives it. Read from the code, not run.
 #[test]
 fn a_key_outside_the_declared_classes_is_a_fault() {
-    let up = upstream_with_links();
+    let up = upstream_with_a_wrong_link();
     let (_dir, r) = chain_home("chain-outside", &up);
     let got = r.get(&format!("{LINK_CLASS}(EUR, GBP).link().rate({DAY})")).unwrap();
     assert_eq!(got.status, 404, "{}", String::from_utf8_lossy(&got.body));
