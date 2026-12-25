@@ -73,7 +73,7 @@ const BALANCE: &str =
 
 fn define_balance(t: &Setup) {
     let tests = json::parse(
-        br#"[{"call":"local/balance(day: 2026-01-01)","expect":"10"},{"call":"local/balance(day: 2026-01-02)","expect":"30"},{"call":"local/balance(day: 2026-01-03)","expect":"60"},{"call":"local/balance(day: 2025-01-01)","expect":{"fault":"E_FORMULA_ABSENT"}}]"#,
+        br#"[{"call":"local/balance(day: 2026-01-01)","expect":"10"},{"call":"local/balance(day: 2026-01-02)","expect":"30"},{"call":"local/balance(day: 2026-01-03)","expect":"60"},{"call":"local/balance(day: 2026-01-05)","expect":{"fault":"E_FORMULA_ABSENT"}},{"call":"local/balance(day: 2025-01-01)","expect":{"fault":"E_FORMULA_ABSENT"}}]"#,
     )
     .unwrap();
     t.r.define_formula_with_tests("local/balance", BALANCE, &sig(), &tests)
@@ -123,7 +123,7 @@ fn the_rooted_body_reads_the_rooted_name_and_the_figure_is_right() {
 fn tests_for(name: &str, expect: &str) -> Value {
     json::parse(
         format!(
-            r#"[{{"call":"{name}(day: 2026-01-01)","expect":"10"}},{{"call":"{name}(day: 2026-01-03)","expect":"{expect}"}},{{"call":"{name}(day: 2025-01-01)","expect":{{"fault":"E_FORMULA_ABSENT"}}}}]"#
+            r#"[{{"call":"{name}(day: 2026-01-01)","expect":"10"}},{{"call":"{name}(day: 2026-01-03)","expect":"{expect}"}},{{"call":"{name}(day: 2026-01-05)","expect":{{"fault":"E_FORMULA_ABSENT"}}}},{{"call":"{name}(day: 2025-01-01)","expect":{{"fault":"E_FORMULA_ABSENT"}}}}]"#
         )
         .as_bytes(),
     )
@@ -131,8 +131,10 @@ fn tests_for(name: &str, expect: &str) -> Value {
 }
 
 /// Two formulas that read each other with the day changed on the way (the owner's C++ rule, 25 Dec): they root; the rooted
-/// bodies name each other's ROOTED names, and after the import the figure is right: f1(3) = f2(2) = f1(1) + 1 = 11 (moves 10 on
-/// the first day), f2(3) = f1(2) + 1 = f2(1) + 1 = 11.
+/// bodies name each other's ROOTED names, and after the import the figure is right: each step also reads its own day's move (a day with no move is
+/// absent, so the case at 2026-01-05 is E_FORMULA_ABSENT, which the public tests rule wants): moves 10, 20, 30 give f1 10, 30, 61
+/// and f2 10, 31, 61. (Corrected 25 Dec, tests unreleased: with the bodies before, the day always came down to 1 January, which
+/// is recorded, so no call could make the other absent; and the balance set lacked the absent case of 5 January.)
 #[test]
 fn two_formulas_that_read_each_other_with_a_changed_day_root() {
     let t = setup();
@@ -140,25 +142,25 @@ fn two_formulas_that_read_each_other_with_a_changed_day_root() {
     t.clock.set("2026-11-15T12:00:01.000000Z");
     t.r.define_formula(
         "local/f1",
-        "if day <= 2026-01-01 then local.invalid/moves(day: day) else local.invalid/f2(day: day - 1 d)",
+        "if day <= 2026-01-01 then local.invalid/moves(day: day) else local.invalid/f2(day: day - 1 d) + local.invalid/moves(day: day)",
         &sig(),
     )
     .unwrap();
     t.clock.set("2026-11-15T12:00:02.000000Z");
     t.r.define_formula_with_tests(
         "local/f2",
-        "if day <= 2026-01-01 then local.invalid/moves(day: day) else local.invalid/f1(day: day - 1 d) + 1",
+        "if day <= 2026-01-01 then local.invalid/moves(day: day) else local.invalid/f1(day: day - 1 d) + local.invalid/moves(day: day) + 1",
         &sig(),
-        &tests_for("local/f2", "11"),
+        &tests_for("local/f2", "61"),
     )
     .unwrap_or_else(|e| panic!("two formulas that read each other with a changed day: {e:?}"));
     // f1 needs its tests for the import too: defined again, as it was, with them
     t.clock.set("2026-11-15T12:00:03.000000Z");
     t.r.define_formula_with_tests(
         "local/f1",
-        "if day <= 2026-01-01 then local.invalid/moves(day: day) else local.invalid/f2(day: day - 1 d)",
+        "if day <= 2026-01-01 then local.invalid/moves(day: day) else local.invalid/f2(day: day - 1 d) + local.invalid/moves(day: day)",
         &sig(),
-        &tests_for("local/f1", "11"),
+        &tests_for("local/f1", "61"),
     )
     .unwrap();
     let export = t.tmp.path().join("export.json");
@@ -177,7 +179,7 @@ fn two_formulas_that_read_each_other_with_a_changed_day_root() {
     for f in ["f1", "f2"] {
         let d = t.r.get(&format!("{NS}/{f}(day: 2026-01-03)")).unwrap();
         assert_eq!(d.status, 200, "{f}: {}", String::from_utf8_lossy(&d.body));
-        assert_eq!(s(&receipt(&d.body), "value"), "11", "{f}");
+        assert_eq!(s(&receipt(&d.body), "value"), "61", "{f}");
     }
 }
 

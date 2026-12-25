@@ -31,6 +31,9 @@ use crate::resolver::{call_form_of, client_error, listed_error, Callees, Reply, 
 use crate::testcases::TestsListing;
 use crate::{Error, FOREIGN_UNAVAILABLE_STATUS};
 
+/// The most classes one above the other that a fetch of a class holds with it.
+const PARENTS_MAX: usize = 16;
+
 /// The largest document a class or describe fetch reads.
 const MAX: u64 = 16 << 20;
 
@@ -88,10 +91,11 @@ impl Env<'_> {
         if crate::files_read::files_code(&e).is_some() {
             return self.unavailable(crate::files_read::error_reply(&e));
         }
-        match network_failure(&e) {
-            Some(why) => self.unavailable(Reply::unavailable(why)),
-            None => e.detail,
-        }
+        // An answer that could not be read is told as that, never as a name that is not bound.
+        self.unavailable(match network_failure(&e) {
+            Some(why) => Reply::unavailable(why),
+            None => Reply::client_failure(&e),
+        })
     }
 
     /// Whether `name` (of `host`) may be fetched: a refusal is the answer the request gives. A name the allowed
@@ -370,9 +374,55 @@ impl Shared {
 
     /// Holds the class `name` of `host` (SPEC 9.7, 16.8): the class hash and its binding from the
     /// host's bindings resource, the flattened descriptor from its describe endpoint (checked against
-    /// that hash), the method functions, then the class bound in the store from the host's `since`.
+    /// that hash), the method functions, then the class bound in the store from the host's `since`. The classes it
+    /// inherits methods from are held first ([`Shared::hold_parent`]).
     /// `Ok(None)` when the host binds no class to the name (a function, or nothing).
     pub(crate) fn hold_class(&self, host: &str, name: &str) -> Result<Option<ClassDescriptor>, ClientError> {
+        self.hold_class_at(host, name, 0)
+    }
+
+    /// Holds the classes that the class answer `answer` of `name` (its descriptor `d`) names as the ones that define
+    /// its inherited methods (16.8: the `fn` of a method), `depth` classes below the one asked for. The store tells an
+    /// inherited method from the class's own by the parent's descriptor (16.3): without it every method would be bound
+    /// as the class's own, so a class whose parent is still not known is refused
+    /// (a parent that writes no method that the class inherits: the answer then names the parent's own ancestor).
+    fn hold_parent(&self, name: &str, d: &ClassDescriptor, answer: &Value, depth: usize) -> Result<(), ClientError> {
+        let Some(parent) = &d.parent else { return Ok(()) };
+        let known = || self.store.class(parent).map(|c| c.is_some()).map_err(crate::fetch::store_err);
+        if known()? {
+            return Ok(());
+        }
+        let methods = answer.get("methods").and_then(Value::as_object).unwrap_or_default();
+        let defining: std::collections::BTreeSet<&str> = methods
+            .iter()
+            .filter_map(|(_, e)| e.get("fn")?.as_str()?.rsplit_once('/').map(|(class, _)| class))
+            .filter(|class| *class != name)
+            .collect();
+        for class in defining {
+            let host = host_of(class);
+            // A host that may not be read, or one of plain files (9.10: no classes there), gives none.
+            if depth >= PARENTS_MAX
+                || self.may_fetch(host).is_err()
+                || self.files_host(host).map_err(crate::files_read::client_err)?.is_some()
+            {
+                continue;
+            }
+            self.hold_class_at(host, class, depth + 1)?;
+            if known()? {
+                return Ok(());
+            }
+        }
+        Err(ce(
+            ErrorCode::InputUnavailable,
+            format!(
+                "{name} cannot be read here: {} gives its parent class by its hash only ({parent}), and none of its \
+                 methods names that class. Ask for the parent by its name first (describe <parent class>), then again",
+                host_of(name)
+            ),
+        ))
+    }
+
+    fn hold_class_at(&self, host: &str, name: &str, depth: usize) -> Result<Option<ClassDescriptor>, ClientError> {
         if let Some(d) = self.held_class(name, END)? {
             return Ok(Some(d));
         }
@@ -419,11 +469,14 @@ impl Shared {
         if descriptor.hash() != class_hash {
             return Err(ce(ErrorCode::Describe, format!("{describe}: not the class {host} binds")));
         }
+        self.hold_parent(name, &descriptor, &doc_answer, depth)?;
         self.ensure_publisher(host)?;
         self.store.put_class(&descriptor.canonical()).map_err(crate::fetch::store_err)?;
         for h in descriptor.methods.values() {
             self.import_descriptor(host, h)?;
         }
+        // From the host's own `since`, as its bindings resource says it. A method read by its plain name before its class
+        // is bound already, from that same instant, and the store leaves it so.
         self.store.bind_class(name, class_hash, &since).map_err(crate::fetch::store_err)?;
         self.index.hold_name(name, host, &self.now()).map_err(crate::fetch::store_err)?;
         Ok(Some(descriptor))

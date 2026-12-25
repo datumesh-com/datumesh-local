@@ -522,26 +522,31 @@ fn another_meshs_class_has_its_list_fetched_and_works_offline_once_held() {
     assert_eq!(keys(&json::parse(&off.body).unwrap(), "row"), ["R1", "R2"]);
 }
 
-/// A subclass on another mesh whose parent class is NOT held here (and is not fetched by hash): `extent.from` is not
-/// inherited, and the parent's descriptor cannot be read, so the class has no list HERE. PINNED as a refusal (not a 200, no
-/// members, so never a wrong figure), whatever the words.
+/// A subclass on another mesh: the parent (the defining class, `fc`) is now held WITH the subclass (SPEC 16.3, 16.8; corrected
+/// 25 Dec, tests unreleased: first this was pinned as a refusal, E_FORMULA_UNBOUNDED, because core refused the describe answer
+/// of any class that inherits a method, E_DESCRIBE, against 16.8 step 3, and local told it as E_NAME_UNBOUND; both are fixed). So a
+/// method of the subclass's own (`t2`) answers with the list of the subclass's own `from`; the inherited method read by its plain
+/// name stays unbound under the subclass (16.3); and the object form of a single inherited cell reads `fc/total`.
 #[test]
-fn a_foreign_subclass_whose_parent_is_not_held_is_refused_as_having_no_list() {
+fn a_foreign_subclass_is_held_with_its_parent() {
     let up = common::upstream();
     foreign_lines(&up, true);
     let (_dir, r) = foreign_home(&up, "cls-foreign-sub");
-    // a method of the subclass's own: the parent class is not held here, so the list cannot be named
-    let call = format!("{}/shop/fsub/t2(row: *)?asof={}", common::HOST, common::ASOF);
-    let got = r.get(&call).unwrap();
-    let body = String::from_utf8_lossy(&got.body).into_owned();
-    assert_ne!(got.status, 200, "{body}");
-    assert!(!body.contains("\"members\""), "never a wrong figure: {body}");
-    assert!(body.contains("E_FORMULA_UNBOUNDED"), "refused as unbounded, never a shorter list: {body}");
+    let own = r.get(&format!("{}/shop/fsub/t2(row: *)?asof={}", common::HOST, common::ASOF)).unwrap();
+    assert_eq!(own.status, 200, "{}", String::from_utf8_lossy(&own.body));
+    let v = json::parse(&own.body).unwrap();
+    assert_eq!(keys(&v, "row"), ["R1", "R2"], "{}", String::from_utf8_lossy(&own.body));
+    assert_eq!(text_of(members(&v)[0].get("value")), "3");
+    assert_eq!(text_of(members(&v)[1].get("value")), "6");
     // the inherited method read by its plain name: not bound under the subclass (SPEC 16.3)
     let inherited = r.get(&format!("{}/shop/fsub/total(row: *)?asof={}", common::HOST, common::ASOF)).unwrap();
     let text = String::from_utf8_lossy(&inherited.body).into_owned();
     assert_ne!(inherited.status, 200, "{text}");
     assert!(text.contains("E_NAME_UNBOUND"), "{text}");
+    // the object form of one inherited cell: fc/total of R1 is 2
+    let one = r.get(&format!("{}/shop/fsub(row: \"R1\").total()?asof={}", common::HOST, common::ASOF)).unwrap();
+    assert_eq!(one.status, 200, "{}", String::from_utf8_lossy(&one.body));
+    assert_eq!(text_of(json::parse(&one.body).unwrap().get("receipt").and_then(|r| r.get("value"))), "2");
 }
 
 // ---- the warning in the command line and the MCP tool ------------------------------------------------------------------------------
