@@ -123,9 +123,11 @@ fn publish_of_the_declared_types_and_a_withdrawal_is_unchanged() {
 
 // ---- import -------------------------------------------------------------------------------------------------------------------
 
-/// `import-file` records a blob: a function that returns a number refuses it.
+/// `import-file` records a blob and binds its function itself, as one that returns a blob: into a function that is bound to
+/// another signature (here a number) it is refused, clearly, before any value is typed. (The wrong-type refusal cannot
+/// arise through this route.)
 #[test]
-fn import_file_into_a_function_that_returns_a_number_is_refused() {
+fn import_file_into_a_function_bound_to_another_signature_is_refused() {
     let (dir, home, _) = home("vtl-5");
     let p = dir.path().join("note.txt");
     std::fs::write(&p, "a note").unwrap();
@@ -148,7 +150,8 @@ fn import_file_into_a_function_that_returns_a_number_is_refused() {
         ],
     );
     assert_ne!(code, 0, "{out}");
-    says(&err, &["/n", "number", "blob"]);
+    assert!(err.contains("bound to another signature"), "{err}");
+    assert!(err.contains("number") && err.contains("blob"), "names both signatures: {err}");
 }
 
 /// `import-table`: a CSV whose value column is text, into a function declared to return a number.

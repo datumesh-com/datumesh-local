@@ -378,7 +378,7 @@ fn upstream_with_a_wrong_link() -> Upstream {
         .asof(TV)
         .tx(TV)
         .issued(TV)
-        .publisher(&format!("{HOST}/ecb"))
+        .publisher(&ns)
         .signer_host(HOST)
         .licence("CC0-1.0")
         .summary("A link.")
