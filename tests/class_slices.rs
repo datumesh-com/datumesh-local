@@ -283,25 +283,28 @@ fn b5_two_keys_one_bound_and_pairs_not_a_product() {
 /// (after) and `b` (BETWEEN the keys `a` and `c`): the members come in the order of the names, ascending.
 #[test]
 fn b6_a_further_argument_is_crossed_in_name_order() {
-    for arg_name in ["_b", "z", "b"] {
+    // keys `m` and `p`; the further argument is `k` (before both), `n` (BETWEEN them) or `z` (after both)
+    for arg_name in ["k", "n", "z"] {
         let h = home(&format!("cls-b6{arg_name}"));
         let more = [(arg_name, r#"{"type": "string", "valid": false, "extent": ["u", "v"]}"#)];
-        let ks = sig(&["a", "c"], &[], "1");
-        let ms = sig(&["a", "c"], &more, "1");
-        h.class("local/trio", &class_text(&["a", "c"], &[("g", stored(&ks)), ("m", formula("1", &ms))], &["g"]));
+        let ks = sig(&["m", "p"], &[], "1");
+        let ms = sig(&["m", "p"], &more, "1");
+        h.class("local/trio", &class_text(&["m", "p"], &[("g", stored(&ks)), ("val", formula("1", &ms))], &["g"]));
         let lines: Vec<String> = [("a1", "c1"), ("a1", "c2"), ("a2", "c1")]
             .iter()
-            .map(|(a, c)| cell("local/trio/g", &[("a", a), ("c", c)], "1", T_PUB))
+            .map(|(a, c)| cell("local/trio/g", &[("m", a), ("p", c)], "1", T_PUB))
             .collect();
         h.publish("trio.jsonl", T_PUB, &lines);
-        let v = h.get(&format!("local/trio/m(a: *, c: *, {arg_name}: *)"));
-        let mut names = ["a", arg_name, "c"];
+        // the open arguments in ascending name order, in the address too
+        let mut names = ["m", arg_name, "p"];
         names.sort();
+        let call = names.iter().map(|n| format!("{n}: *")).collect::<Vec<_>>().join(", ");
+        let v = h.get(&format!("local/trio/val({call})"));
         let got: Vec<Vec<String>> = members(&v).iter().map(|m| names.iter().map(|n| arg(m, n)).collect()).collect();
         let mut want: Vec<Vec<String>> = Vec::new();
         for (a, c) in [("a1", "c1"), ("a1", "c2"), ("a2", "c1")] {
             for u in ["u", "v"] {
-                let mut t = [("a", a), ("c", c), (arg_name, u)];
+                let mut t = [("m", a), ("p", c), (arg_name, u)];
                 t.sort_by(|x, y| x.0.cmp(y.0));
                 want.push(t.into_iter().map(|x| x.1.to_string()).collect());
             }
@@ -484,7 +487,13 @@ fn foreign_lines(up: &common::Upstream, with_sub: bool) {
     ]);
     if with_sub {
         let parent = up.store.resolve_class_binding(&fc, common::END).unwrap().unwrap().class_hash;
-        up.publish_lines(&[class(&format!("{HOST}/shop/fsub"), Some(&parent), "", true)]);
+        // a method of its own, `t2`: an inherited one is read by its plain name, which is unbound under the subclass
+        up.publish_lines(&[class(
+            &format!("{HOST}/shop/fsub"),
+            Some(&parent),
+            &format!(r#""t2": {}"#, formula("this.net() * 3", &s)),
+            true,
+        )]);
     }
 }
 
@@ -521,12 +530,18 @@ fn a_foreign_subclass_whose_parent_is_not_held_is_refused_as_having_no_list() {
     let up = common::upstream();
     foreign_lines(&up, true);
     let (_dir, r) = foreign_home(&up, "cls-foreign-sub");
-    let call = format!("{}/shop/fsub/total(row: *)?asof={}", common::HOST, common::ASOF);
+    // a method of the subclass's own: the parent class is not held here, so the list cannot be named
+    let call = format!("{}/shop/fsub/t2(row: *)?asof={}", common::HOST, common::ASOF);
     let got = r.get(&call).unwrap();
     let body = String::from_utf8_lossy(&got.body).into_owned();
     assert_ne!(got.status, 200, "{body}");
     assert!(!body.contains("\"members\""), "never a wrong figure: {body}");
     assert!(body.contains("E_FORMULA_UNBOUNDED"), "refused as unbounded, never a shorter list: {body}");
+    // the inherited method read by its plain name: not bound under the subclass (SPEC 16.3)
+    let inherited = r.get(&format!("{}/shop/fsub/total(row: *)?asof={}", common::HOST, common::ASOF)).unwrap();
+    let text = String::from_utf8_lossy(&inherited.body).into_owned();
+    assert_ne!(inherited.status, 200, "{text}");
+    assert!(text.contains("E_NAME_UNBOUND"), "{text}");
 }
 
 // ---- the warning in the command line and the MCP tool ------------------------------------------------------------------------------
@@ -551,7 +566,9 @@ fn the_cli_prints_warning_on_stderr_for_a_lost_list() {
     let (code, _, err) = define(&old);
     assert_eq!(code, 0, "{err}");
     assert!(!err.contains("warning: "), "{err}");
-    h.publish("wc.jsonl", T_PUB, &[cell("local/wc/net", &[("k", "a")], "1", T_PUB)]);
+    // the CLI binds at the real clock: the cell is at a later instant than the binding
+    const T_FAR: &str = "2037-01-01T00:00:00.000000Z";
+    h.publish("wc.jsonl", T_FAR, &[cell("local/wc/net", &[("k", "a")], "1", T_FAR)]);
     let (code, _, err) = define(&old);
     assert_eq!(code, 0, "{err}");
     assert!(!err.contains("warning: "), "unchanged: {err}");

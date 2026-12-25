@@ -73,7 +73,7 @@ const BALANCE: &str =
 
 fn define_balance(t: &Setup) {
     let tests = json::parse(
-        br#"[{"call":"local/balance(day: 2026-01-03)","expect":"60"},{"call":"local/balance(day: 2025-01-01)","expect":{"fault":"E_FORMULA_ABSENT"}}]"#,
+        br#"[{"call":"local/balance(day: 2026-01-01)","expect":"10"},{"call":"local/balance(day: 2026-01-02)","expect":"30"},{"call":"local/balance(day: 2026-01-03)","expect":"60"},{"call":"local/balance(day: 2025-01-01)","expect":{"fault":"E_FORMULA_ABSENT"}}]"#,
     )
     .unwrap();
     t.r.define_formula_with_tests("local/balance", BALANCE, &sig(), &tests)
@@ -123,7 +123,7 @@ fn the_rooted_body_reads_the_rooted_name_and_the_figure_is_right() {
 fn tests_for(name: &str, expect: &str) -> Value {
     json::parse(
         format!(
-            r#"[{{"call":"{name}(day: 2026-01-03)","expect":"{expect}"}},{{"call":"{name}(day: 2025-01-01)","expect":{{"fault":"E_FORMULA_ABSENT"}}}}]"#
+            r#"[{{"call":"{name}(day: 2026-01-01)","expect":"10"}},{{"call":"{name}(day: 2026-01-03)","expect":"{expect}"}},{{"call":"{name}(day: 2025-01-01)","expect":{{"fault":"E_FORMULA_ABSENT"}}}}]"#
         )
         .as_bytes(),
     )
@@ -137,12 +137,14 @@ fn tests_for(name: &str, expect: &str) -> Value {
 fn two_formulas_that_read_each_other_with_a_changed_day_root() {
     let t = setup();
     t.r.define_formula("local/f2", "local.invalid/moves(day: day)", &sig()).unwrap();
+    t.clock.set("2026-11-15T12:00:01.000000Z");
     t.r.define_formula(
         "local/f1",
         "if day <= 2026-01-01 then local.invalid/moves(day: day) else local.invalid/f2(day: day - 1 d)",
         &sig(),
     )
     .unwrap();
+    t.clock.set("2026-11-15T12:00:02.000000Z");
     t.r.define_formula_with_tests(
         "local/f2",
         "if day <= 2026-01-01 then local.invalid/moves(day: day) else local.invalid/f1(day: day - 1 d) + 1",
@@ -151,6 +153,7 @@ fn two_formulas_that_read_each_other_with_a_changed_day_root() {
     )
     .unwrap_or_else(|e| panic!("two formulas that read each other with a changed day: {e:?}"));
     // f1 needs its tests for the import too: defined again, as it was, with them
+    t.clock.set("2026-11-15T12:00:03.000000Z");
     t.r.define_formula_with_tests(
         "local/f1",
         "if day <= 2026-01-01 then local.invalid/moves(day: day) else local.invalid/f2(day: day - 1 d)",
@@ -165,11 +168,12 @@ fn two_formulas_that_read_each_other_with_a_changed_day_root() {
     let text = String::from_utf8_lossy(&bytes).into_owned();
     assert!(text.contains(&format!("{NS}/f1(")) && text.contains(&format!("{NS}/f2(")), "{text}");
     assert!(!text.contains("local.invalid/f1(") && !text.contains("local.invalid/f2("), "no local name is left");
-    let c = ManualClock::new(T_IMPORT);
+    // rooted at the clock of the last definition (12:00:03): imported after it
+    let c = ManualClock::new("2026-11-15T12:00:10.000000Z");
     let owned: Vec<String> = Vec::new();
     datumesh_http::bundle::import_signed(&*t.up.store, HOST, &owned, &*c, &bytes).unwrap();
     t.up.mesh.clear_memo();
-    t.clock.set("2026-11-15T12:00:02.000000Z");
+    t.clock.set("2026-11-15T12:00:11.000000Z");
     for f in ["f1", "f2"] {
         let d = t.r.get(&format!("{NS}/{f}(day: 2026-01-03)")).unwrap();
         assert_eq!(d.status, 200, "{f}: {}", String::from_utf8_lossy(&d.body));
@@ -183,7 +187,9 @@ fn two_formulas_that_read_each_other_with_a_changed_day_root() {
 fn two_formulas_that_read_each_other_unchanged_stay_refused() {
     let t = setup();
     t.r.define_formula("local/f1", "local.invalid/moves(day: day)", &sig()).unwrap();
+    t.clock.set("2026-11-15T12:00:01.000000Z");
     t.r.define_formula("local/f2", "local.invalid/f1(day: day) + 1", &sig()).unwrap();
+    t.clock.set("2026-11-15T12:00:02.000000Z");
     if t.r.define_formula("local/f1", "local.invalid/f2(day: day)", &sig()).is_err() {
         return;
     }
