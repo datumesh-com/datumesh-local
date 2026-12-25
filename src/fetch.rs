@@ -815,16 +815,17 @@ impl Shared {
     }
 
     /// The gate's decision on an input receipt held in the store.
-    fn gate_check(&self, function: &str, receipt_hash: &str) -> Result<(), EvalError> {
-        self.gate_check_all(function, std::iter::once(receipt_hash))
+    fn gate_check(&self, function: &str, read_by: &mut dyn Inputs, receipt_hash: &str) -> Result<(), EvalError> {
+        self.gate_check_all(function, read_by, std::iter::once(receipt_hash))
     }
 
     /// The gate's decision on input receipts held in the store, in order: decided once in an evaluation for each
-    /// (function, licence, signer), and a receipt is opened only when its licence and signer are not known, or to say
-    /// why it is refused.
+    /// (function, licence, signer). The licence and signer come from the engine that read the receipt (`read_by`); it is
+    /// opened here only to be judged, or when the engine does not say.
     fn gate_check_all<'h>(
         &self,
         function: &str,
+        read_by: &mut dyn Inputs,
         receipt_hashes: impl Iterator<Item = &'h str>,
     ) -> Result<(), EvalError> {
         // The terms last let through: a slice's members mostly share them.
@@ -833,7 +834,14 @@ impl Shared {
             if hash.starts_with("slice:") {
                 continue;
             }
-            if let Some(t) = self.terms.get(hash) {
+            let known = match self.terms.get(hash) {
+                Some(t) => Some(t),
+                // A receipt the engine cannot give is opened below, as one it was not asked for.
+                None => {
+                    read_by.receipt_terms(hash).ok().flatten().map(|t| self.terms.put(hash, &t.licence, &t.signer_host))
+                }
+            };
+            if let Some(t) = known {
                 if last.as_ref().is_some_and(|l| Arc::ptr_eq(l, &t)) {
                     continue;
                 }
@@ -1639,21 +1647,21 @@ impl Inputs for Through<'_> {
     fn read_cell(&mut self, fn_name: &str, args: &Args) -> Result<Input, EvalError> {
         self.cell(fn_name, args)?;
         let i = self.inner.read_cell(fn_name, args)?;
-        self.shared.gate_check(&self.function, &i.receipt_hash)?;
+        self.shared.gate_check(&self.function, &mut *self.inner, &i.receipt_hash)?;
         Ok(i)
     }
 
     fn read_pinned(&mut self, fn_name: &str, fn_hash: &str, args: &Args) -> Result<Input, EvalError> {
         self.cell_of(fn_name, Some(fn_hash), args)?;
         let i = self.inner.read_pinned(fn_name, fn_hash, args)?;
-        self.shared.gate_check(&self.function, &i.receipt_hash)?;
+        self.shared.gate_check(&self.function, &mut *self.inner, &i.receipt_hash)?;
         Ok(i)
     }
 
     fn read_asof(&mut self, fn_name: &str, args: &Args, t: &str) -> Result<Input, EvalError> {
         self.cell(fn_name, args)?;
         let i = self.inner.read_asof(fn_name, args, t)?;
-        self.shared.gate_check(&self.function, &i.receipt_hash)?;
+        self.shared.gate_check(&self.function, &mut *self.inner, &i.receipt_hash)?;
         Ok(i)
     }
 
@@ -1668,7 +1676,11 @@ impl Inputs for Through<'_> {
             }
         }
         let mut members = self.inner.read_slice(fn_name, pattern)?;
-        self.shared.gate_check_all(&self.function, members.iter().map(|m| m.input.receipt_hash.as_str()))?;
+        self.shared.gate_check_all(
+            &self.function,
+            &mut *self.inner,
+            members.iter().map(|m| m.input.receipt_hash.as_str()),
+        )?;
         // The fetched members the pattern takes (not held: the store's are read above).
         let fetched: Vec<Receipt> = noted(|c| {
             c.pending
@@ -1703,14 +1715,18 @@ impl Inputs for Through<'_> {
     ) -> Result<Vec<Member>, EvalError> {
         self.name(fn_name)?;
         let members = self.inner.read_slice_at(fn_name, pattern, cells)?;
-        self.shared.gate_check_all(&self.function, members.iter().map(|m| m.input.receipt_hash.as_str()))?;
+        self.shared.gate_check_all(
+            &self.function,
+            &mut *self.inner,
+            members.iter().map(|m| m.input.receipt_hash.as_str()),
+        )?;
         Ok(members)
     }
 
     fn read_versions(&mut self, fn_name: &str, args: &Args, from: &str, to: &str) -> Result<Vec<Input>, EvalError> {
         self.cell(fn_name, args)?;
         let vs = self.inner.read_versions(fn_name, args, from, to)?;
-        self.shared.gate_check_all(&self.function, vs.iter().map(|i| i.receipt_hash.as_str()))?;
+        self.shared.gate_check_all(&self.function, &mut *self.inner, vs.iter().map(|i| i.receipt_hash.as_str()))?;
         Ok(vs)
     }
 
@@ -1730,6 +1746,10 @@ impl Inputs for Through<'_> {
 
     fn asof_compare(&mut self, t: &str) -> Result<std::cmp::Ordering, EvalError> {
         self.inner.asof_compare(t)
+    }
+
+    fn receipt_terms(&mut self, receipt: &str) -> Result<Option<datumesh_engine::ReceiptTerms>, EvalError> {
+        self.inner.receipt_terms(receipt)
     }
 
     fn read_blob(&mut self, sha256: &str, length: u64) -> Result<Vec<u8>, EvalError> {

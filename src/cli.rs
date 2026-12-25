@@ -92,7 +92,8 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   <command> --help (or help <command>) says how a command is used; help formula prints the formula language's reference page.
   (a read fetches the foreign slices it needs, up to slice_fetch_max members per evaluation in config.json,
    default 50000; past it E_SLICE_FETCH_LIMIT, and prefetch holds a slice first;
-   kept_mb in config.json or DATUMESH_KEPT_MB: megabytes of answers kept in memory, default 256, 0 keeps nothing)";
+   kept_mb in config.json: megabytes of answers kept in memory, default 256, 0 keeps nothing; DATUMESH_KEPT_MB, when
+   set, goes before the file, with --home too)";
 
 /// The formula language's reference page (`datumesh help formula`): docs/formula.md as the package carries it.
 pub const FORMULA_PAGE: &str = include_str!("../docs/formula.md");
@@ -686,7 +687,11 @@ fn run_inner(
         }
     }
     let mut config = match home {
-        Some(h) => Config::in_dir(h)?,
+        Some(h) => {
+            let mut c = Config::in_dir(h)?;
+            c.kept_mb_of_environment()?;
+            c
+        }
         None => Config::load()?,
     };
     if offline {

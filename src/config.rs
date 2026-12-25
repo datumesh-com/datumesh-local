@@ -186,13 +186,20 @@ impl Config {
                 cfg.store = Some(s);
             }
         }
-        if let Ok(v) = std::env::var("DATUMESH_KEPT_MB") {
-            cfg.kept_mb = kept_mb_value(&v, "DATUMESH_KEPT_MB")?;
-        }
+        cfg.kept_mb_of_environment()?;
         if std::env::var("DATUMESH_OFFLINE").is_ok_and(|v| v == "1" || v == "true") {
             cfg.offline = true;
         }
         Ok(cfg)
+    }
+
+    /// `DATUMESH_KEPT_MB`, when it is set, in place of the file's `kept_mb`: [`Config::load`] applies it, and the command
+    /// line to a home named with `--home` too.
+    pub(crate) fn kept_mb_of_environment(&mut self) -> Result<(), Error> {
+        if let Ok(v) = std::env::var("DATUMESH_KEPT_MB") {
+            self.kept_mb = kept_mb_value(&v, "DATUMESH_KEPT_MB")?;
+        }
+        Ok(())
     }
 
     /// The configuration in one directory (configuration and data both; tests, portable
