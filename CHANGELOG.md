@@ -2,7 +2,7 @@
 
 ## Unreleased: several figures under one change
 
-- **`whatif` takes several requests** (provisional): `requests` in the MCP tool, more than one request on the command line, `cells` in
+- **`whatif` takes several requests** (provisional): a list as `request` in the MCP tool, more than one request on the command line, `cells` in
   `POST /whatif`; at most 64. All are read under the same change and as of one instant, and what they share is worked out once.
   Each answer carries its request, and its own error if it has one. One request is answered as before.
 - **A scenario of a slice of a computed method** works out what its members share once.

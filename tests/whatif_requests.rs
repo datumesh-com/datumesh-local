@@ -1,9 +1,9 @@
 //! datumesh-local, several what-if requests under one change (tests first; the test writer's; branch what-if-many; provisional; not
-//! compiled or run when written). The MCP tool `whatif` with `requests`, the command line with two requests, and `serve`'s
+//! compiled or run when written). The MCP tool `whatif` with `request` as a list (`request` takes one call or a list; there is no member `requests`), the command line with two requests, and `serve`'s
 //! `POST /whatif` with `cells`.
 //!
 //! * the tool: {"answers": [{request, scenario} or {request, error, detail}]} in order, a text for each (the FIRST content items);
-//!   `request` together with `requests`, `solve` with `requests`, an empty list, no overrides: refused. The same figures as one by one
+//!   a list with `solve`, an empty list, a list holding something that is no string, a list with no overrides: refused. The same figures as one by one
 //!   for local cells, a computed slice (`total` over `curve`), and a mix with one unknown name;
 //! * the command line: two requests give one JSON line each with --json; exit 3 when one fails and the other is still printed; one
 //!   request prints as before;
@@ -37,6 +37,9 @@ const T: &str = "2026-11-15T12:00:00.000000Z";
 const CELLS_TX: &str = "2026-11-15T11:00:00.000000Z";
 const SIG: &str = r#"{"args": {"day": {"type": "date", "valid": true}}, "order": ["day"], "returns": {"type": "number", "unit": "1"}}"#;
 const NO_ARGS_SIG: &str = r#"{"args": {}, "order": [], "returns": {"type": "number", "unit": "1"}}"#;
+const LINE_SIG: &str = r#"{"args": {"line": {"type": "string", "valid": false}}, "order": ["line"], "returns": {"type": "number", "unit": "1"}}"#;
+/// The same with its ids written in the definition (an `extent`), as computed_slices.rs does: an open key of a computed method.
+const LINE_EXT_SIG: &str = r#"{"args": {"line": {"extent": ["a", "b", "c"], "type": "string", "valid": false}}, "order": ["line"], "returns": {"type": "number", "unit": "1"}}"#;
 const FOREIGN: &str = r#"mesh-test.datumesh.com/ecb/fx_rate(base: "EUR", quote: "USD", date: 2026-10-30)"#;
 
 const PV: &str = "local/pv(day: 2026-11-01)";
@@ -67,6 +70,18 @@ fn world() -> (TempDir, Arc<Resolver>, McpServer, std::path::PathBuf) {
         .collect();
     let refs: Vec<&str> = lines.iter().map(|l| l.as_str()).collect();
     r.publish(&jsonl(&tmp, "rate.jsonl", &refs)).unwrap();
+    r.define_stored("local/rate2", &sig(LINE_SIG)).unwrap();
+    let lines2: Vec<String> = [("a", "0.25"), ("b", "0"), ("c", "0.5")]
+        .iter()
+        .map(|(line, v)| {
+            format!(
+                r#"{{"cell": {{"fn": "local/rate2", "args": {{"line": {{"type": "string", "value": "{line}"}}}}}}, "value": {{"type": "number", "value": "{v}"}}, "tx": "{CELLS_TX}", "asof": "{CELLS_TX}", "licence": "CC0-1.0", "summary": "A test cell."}}"#
+            )
+        })
+        .collect();
+    let refs2: Vec<&str> = lines2.iter().map(|l| l.as_str()).collect();
+    r.publish(&jsonl(&tmp, "rate2.jsonl", &refs2)).unwrap();
+    r.define_formula("local/inv_e", "1 / local.invalid/rate2(line: line)", &sig(LINE_EXT_SIG)).unwrap();
     r.define_formula("local/df", "1 / (1 + local.invalid/rate(day: day))", &sig(SIG)).unwrap();
     r.define_formula("local/pv", "100 * local.invalid/df(day: day)", &sig(SIG)).unwrap();
     r.define_formula("local/curve", "local.invalid/rate(day: day) * 2", &sig(SIG)).unwrap();
@@ -80,7 +95,7 @@ fn world() -> (TempDir, Arc<Resolver>, McpServer, std::path::PathBuf) {
 
 fn args(requests: &[&str], extra: &str) -> String {
     let rs: Vec<String> = requests.iter().map(|r| q(r)).collect();
-    format!(r#"{{"requests":[{}],{extra}}}"#, rs.join(","))
+    format!(r#"{{"request":[{}],{extra}}}"#, rs.join(","))
 }
 
 /// The change: the computed middle point df answers 0.5.
@@ -125,27 +140,52 @@ fn the_tool_answers_each_request_in_order_as_one_by_one_does() {
     assert!(answers[3].get("error").is_some(), "the unknown name has its own error");
 }
 
-/// Refused: `request` with `requests`; `solve` with `requests`; an empty list; no overrides.
+/// Refused: a list with `solve`; an empty list; a list holding something that is no string; a list with no overrides. (A member
+/// `requests` is an unknown one now: what happens to it is not pinned.)
 #[test]
 fn the_tool_refuses_the_bad_forms() {
     let (_d, _r, srv, _h) = world();
     let bad = [
-        ("request with requests", format!(r#"{{"request":{},"requests":[{}],{CHANGE}}}"#, q(PV), q(PV))),
         (
-            "solve with requests",
+            "a list with solve",
             format!(
-                r#"{{"requests":[{}],"solve":{{"vary":{},"target":{},"equals":"50","lo":"0","hi":"1"}}}}"#,
+                r#"{{"request":[{}],"solve":{{"vary":{},"target":{},"equals":"50","lo":"0","hi":"1"}}}}"#,
                 q(PV),
                 q(DF),
                 q(PV)
             ),
         ),
-        ("an empty list", format!(r#"{{"requests":[],{CHANGE}}}"#)),
-        ("no overrides", format!(r#"{{"requests":[{}]}}"#, q(PV))),
+        ("an empty list", format!(r#"{{"request":[],{CHANGE}}}"#)),
+        ("a list holding no string", format!(r#"{{"request":[{},5],{CHANGE}}}"#, q(PV))),
+        ("a list with no overrides", format!(r#"{{"request":[{}]}}"#, q(PV))),
     ];
     for (what, a) in bad {
         let v = tool(&srv, "whatif", &a);
         assert!(is_error(&v), "{what}: {}", jcs(&v));
+    }
+}
+
+/// The command line takes several requests before or after the options (usage: `whatif <request> --set ... [<request> ...]`).
+#[test]
+fn the_command_line_takes_the_requests_before_or_after_the_options() {
+    let (_d, r, _s, home) = world();
+    drop(r);
+    let set = "local/df(day: 2026-11-01)=0.5";
+    let orders: [Vec<&str>; 3] = [
+        vec!["whatif", PV, DF, "--set", set, "--json"],
+        vec!["whatif", "--set", set, "--json", PV, DF],
+        vec!["whatif", PV, "--set", set, "--json", DF],
+    ];
+    for argv in orders {
+        let (code, out, err) = dm(&home, &argv);
+        assert_eq!(code, 0, "{argv:?}: {out} {err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "{argv:?}: one JSON line each: {out}");
+        let asked: Vec<String> = lines
+            .iter()
+            .map(|l| json::parse(l.as_bytes()).unwrap().get("request").and_then(Value::as_str).unwrap().to_string())
+            .collect();
+        assert_eq!(asked, [PV, DF], "{argv:?}: in the order given");
     }
 }
 
@@ -255,16 +295,16 @@ fn a_foreign_input_that_cannot_be_fetched_is_that_ones_error_only() {
     assert!(answers[1].get("error").is_some(), "the foreign one has its own error: {}", jcs(&answers[1]));
 }
 
-/// A request that is a call with an open key of a computed method (a day range of `inv(day) = 1 / rate(day)`): in `requests` its item's
-/// `scenario` equals what `whatif` gives for that request alone at the same asof, beside a plain cell that is also right; the members'
-/// values are those of a `whatif` of each member's cell, and the member that faults (rate of the 2nd set to 0) is counted in `omitted`.
+/// A request that is a call with an open key of a computed method with an extent (`inv_e(line: *)` over the ids a, b, c, = 1 / rate2): in
+/// the list its item's `scenario` equals what `whatif` gives for that request alone at the same asof, beside a plain cell that is also
+/// right; the members' values are those of a `whatif` of each member's cell, and the member that faults (rate2 of `b` is 0) is counted in
+/// `omitted`.
 #[test]
-fn a_computed_slice_in_requests_is_what_whatif_gives_it_alone_and_its_members_are_each_right() {
-    let (_d, r, srv, _h) = world();
-    r.define_formula("local/inv", "1 / local.invalid/rate(day: day)", &sig(SIG)).unwrap();
-    const SLICE: &str = "local/inv(day: [2026-11-01..2026-11-03])";
+fn a_computed_slice_in_the_list_is_what_whatif_gives_it_alone_and_its_members_are_each_right() {
+    let (_d, _r, srv, _h) = world();
+    const SLICE: &str = "local/inv_e(line: *)";
     let change =
-        r#""overrides":[{"cell":"local/rate(day: 2026-11-02)","value":"0"}],"asof":"2026-11-15T12:00:00.000000Z""#;
+        r#""overrides":[{"cell":"local/rate2(line: \"c\")","value":"1"}],"asof":"2026-11-15T12:00:00.000000Z""#;
     let v = tool(&srv, "whatif", &args(&[PV, SLICE], change));
     assert!(!is_error(&v), "{}", jcs(&v));
     let answers = match structured(&v).get("answers") {
@@ -272,22 +312,19 @@ fn a_computed_slice_in_requests_is_what_whatif_gives_it_alone_and_its_members_ar
         other => panic!("answers: {other:?}"),
     };
     assert_eq!(answers.len(), 2);
-    // The plain cell beside it is right (pv does not read rate of the 2nd).
     let plain = tool(&srv, "whatif", &format!(r#"{{"request":{},{change}}}"#, q(PV)));
     assert_eq!(answers[0].get("scenario"), Some(structured(&plain)), "the plain cell, as alone");
     assert_eq!(answers[0].get("scenario").and_then(|s| s.get("value")).and_then(Value::as_str), Some("80"));
-    // The slice: the scenario equals what whatif gives for it alone at the same asof.
     let alone = tool(&srv, "whatif", &format!(r#"{{"request":{},{change}}}"#, q(SLICE)));
     assert!(!is_error(&alone), "{}", jcs(&alone));
     let want = structured(&alone).clone();
     let got = answers[1].get("scenario").expect("a scenario for the slice").clone();
     assert_eq!(got, want, "the same as whatif alone");
-    // Its members: each value is that of a whatif of the member's cell; the faulting one is counted in omitted.
     let members = match got.get("members") {
         Some(Value::Array(m)) => m.clone(),
         _ => panic!("members: {}", jcs(&got)),
     };
-    assert_eq!(members.len(), 2, "the 2nd faults and is left out: {}", jcs(&got));
+    assert_eq!(members.len(), 2, "b faults and is left out: {}", jcs(&got));
     for m in &members {
         let call = m.get("call").and_then(Value::as_str).expect("a call");
         let single = tool(&srv, "whatif", &format!(r#"{{"request":{},{change}}}"#, q(call)));

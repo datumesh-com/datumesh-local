@@ -4,9 +4,9 @@
 //! (a what-if keeps nothing, so a part asked first does not help). `get` and `calc` keep their text, which does say so
 //! (`limit_named.rs` stays as it is). The world of `limit_named.rs`.
 //!
-//! 1. the single `whatif` through the MCP tool, the command line and `serve`; 2. `requests` with one figure over the limit among two good
-//! ones, first and last: only that item has the error, with this text, and the good ones have their values; 3. `get` of the same
-//! figure keeps the old text; 4. `solve` keeps its own (limit_solve.rs).
+//! 1. the single `whatif` through the MCP tool, the command line and `serve`; 2. a list of requests with one figure over the limit among two good
+//!    ones, first and last: only that item has the error, with this text, and the good ones have their values; 3. `get` of the same
+//!    figure keeps the old text; 4. `solve` keeps its own (limit_solve.rs).
 
 #![cfg(unix)]
 
@@ -36,6 +36,12 @@ const RANGE_SIG: &str = r#"{"args": {"from": {"type": "date", "valid": true}, "t
 const WHOLE: &str = "local/lowest(from: 2026-01-01, to: 2026-04-30)";
 const FIRST: &str = "local/lowest(from: 2026-01-01, to: 2026-03-01)";
 const SECOND: &str = "local/lowest(from: 2026-03-02, to: 2026-04-30)";
+/// A figure of its own for the list test: two years (730 enumerated days, far under 1,048,576), about 75 million steps: even with the
+/// days its own first try finished it needs far more than a second try can do. Its days are not among the good ones'.
+const HUGE: &str = "local/lowest(from: 2022-01-01, to: 2023-12-31)";
+/// Two good figures whose days are not among the whole's: 60 days each, other days of another year.
+const GOOD1: &str = "local/lowest(from: 2025-01-01, to: 2025-03-01)";
+const GOOD2: &str = "local/lowest(from: 2025-06-01, to: 2025-07-30)";
 const CELL: &str = r#"local/row(id: "r001")"#;
 
 fn row_line(i: usize) -> String {
@@ -155,18 +161,19 @@ fn serve_whatif_over_the_limit_has_the_scenario_text_in_the_detail() {
     rt.block_on(handle).unwrap().unwrap();
 }
 
-/// 2. `requests` with one figure over the limit among two good ones, first and last: only that item has the error, with this text, and
-/// the good ones have their values (each figure has the limit to itself).
+/// 2. A list of requests (`request` takes one call or a list) with one figure over the limit among two good ones, first, in the middle
+///    and last: only that item has the error, with this text, and the good ones have their values (each figure has the limit to itself).
+///    The good ones' days are not the whole's: a part asked in the same list would finish days the whole then reads (below).
 #[test]
-fn requests_with_one_figure_over_the_limit_give_that_item_the_error_only() {
+fn a_list_with_one_figure_over_the_limit_gives_that_item_the_error_only() {
     let (_d, home) = home();
     let srv = McpServer::new(resolver(&home));
-    for order in [[WHOLE, FIRST, SECOND], [FIRST, SECOND, WHOLE], [FIRST, WHOLE, SECOND]] {
+    for order in [[HUGE, GOOD1, GOOD2], [GOOD1, GOOD2, HUGE], [GOOD1, HUGE, GOOD2]] {
         let rs: Vec<String> = order.iter().map(|r| q(r)).collect();
         let v = tool(
             &srv,
             "whatif",
-            &format!(r#"{{"requests":[{}],"overrides":[{{"cell":{},"value":"-1"}}]}}"#, rs.join(","), q(CELL)),
+            &format!(r#"{{"request":[{}],"overrides":[{{"cell":{},"value":"-1"}}]}}"#, rs.join(","), q(CELL)),
         );
         assert!(!is_error(&v), "{order:?}: {}", jcs(&v));
         let answers = match structured(&v).get("answers") {
@@ -175,7 +182,7 @@ fn requests_with_one_figure_over_the_limit_give_that_item_the_error_only() {
         };
         assert_eq!(answers.len(), 3);
         for (i, request) in order.iter().enumerate() {
-            if *request == WHOLE {
+            if *request == HUGE {
                 assert!(answers[i].get("scenario").is_none(), "{order:?} item {i}: {}", jcs(&answers[i]));
                 let detail = answers[i]
                     .get("detail")
@@ -191,6 +198,35 @@ fn requests_with_one_figure_over_the_limit_give_that_item_the_error_only() {
                 );
                 assert!(answers[i].get("error").is_none());
             }
+        }
+    }
+}
+
+/// 2b. The case where the halves are among the others: the two halves make the whole answerable (100 beside them, in any place: the
+/// second try finds their days finished (theirs, and those of its own first try)), while the whole alone is over the limit.
+#[test]
+fn the_halves_in_the_same_list_make_the_whole_answerable_while_the_whole_alone_is_over_the_limit() {
+    let (_d, home) = home();
+    let srv = McpServer::new(resolver(&home));
+    let overrides = format!(r#""overrides":[{{"cell":{},"value":"-1"}}]"#, q(CELL));
+    let alone = tool(&srv, "whatif", &format!(r#"{{"request":{},{overrides}}}"#, q(WHOLE)));
+    assert!(is_error(&alone), "the whole alone is over the limit: {}", jcs(&alone));
+    scenario_text(&everything(&alone));
+    for order in [[WHOLE, FIRST, SECOND], [FIRST, WHOLE, SECOND], [FIRST, SECOND, WHOLE]] {
+        let rs: Vec<String> = order.iter().map(|r| q(r)).collect();
+        let v = tool(&srv, "whatif", &format!(r#"{{"request":[{}],{overrides}}}"#, rs.join(",")));
+        assert!(!is_error(&v), "{order:?}: {}", jcs(&v));
+        let answers = match structured(&v).get("answers") {
+            Some(Value::Array(a)) => a.clone(),
+            other => panic!("answers: {other:?}"),
+        };
+        for (i, request) in order.iter().enumerate() {
+            assert_eq!(
+                answers[i].get("scenario").and_then(|s| s.get("value")).and_then(Value::as_str),
+                Some("100"),
+                "{order:?}: {request} is answered, 100: {}",
+                jcs(&answers[i])
+            );
         }
     }
 }
