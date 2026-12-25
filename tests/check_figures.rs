@@ -70,7 +70,7 @@ fn home() -> (TempDir, PathBuf) {
     .unwrap();
     r.define_formula("local/above", "local/top(id: id)", &sig(SIG_ID)).unwrap();
     r.define_formula("local/above2", "local/above(id: id)", &sig(SIG_ID)).unwrap();
-    r.define_formula("local/e", r#"first(filter([local/lina(id: id)], v -> v = "good"))"#, &sig(SIG_ID)).unwrap();
+    r.define_formula("local/e", r#"first(filter(local/lina(id: [id .. id]), v -> v = "good"))"#, &sig(SIG_ID)).unwrap();
     r.define_formula("local/d", "otherwise(local/e(id: id), local/linb(kb: id))", &sig(SIG_ID)).unwrap();
     r.define_formula("local/p", "local/d(id: id)", &sig(SIG_ID)).unwrap();
     r.define_formula("local/q", "local/p(id: id)", &sig(SIG_ID)).unwrap();
