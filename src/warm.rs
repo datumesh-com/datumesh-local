@@ -619,6 +619,8 @@ impl Resolver {
             };
             if objects.is_empty() {
                 notes.push(format!("entry {name}: nothing to ask: {class_name} has no object to ask for"));
+            } else if pairs.as_ref().is_some_and(|(_, v)| v.is_empty()) {
+                notes.push(format!("entry {name}: nothing to ask: no period of its rule ends in the range"));
             } else if dates.iter().any(|(_, d)| d.is_empty()) || (dates.is_empty() && e.get("dates").is_some()) {
                 notes.push(format!("entry {name}: nothing to ask: no day of its rule is in the range"));
             }
@@ -835,47 +837,49 @@ impl Plan {
                     [(_, d)] => strings(d),
                     many => Value::Object(many.iter().map(|(k, v)| (k.clone(), strings(v))).collect()),
                 };
-                // The arguments, one list for each, all of one length and paired by position: each position is one combination
-                // (the lists of `args` as a product, the first argument slowest, the period pairs innermost).
-                let lists: Vec<Vec<String>> =
-                    e.args.iter().map(|(_, v)| v.iter().map(|x| plain(x)).collect()).collect();
-                let pair_rows: Vec<Vec<String>> = match &e.pairs {
-                    Some((_, v)) => v.iter().map(|p| p.iter().map(|x| plain(x)).collect()).collect(),
-                    None => vec![Vec::new()],
-                };
-                let names: Vec<String> = e
-                    .args
-                    .iter()
-                    .map(|(k, _)| k.clone())
-                    .chain(e.pairs.iter().flat_map(|(n, _)| n.iter().cloned()))
-                    .collect();
-                let rows: Vec<Vec<String>> = product(&lists)
-                    .into_iter()
-                    .flat_map(|c| pair_rows.iter().map(move |p| c.iter().chain(p.iter()).cloned().collect()))
-                    .collect();
-                let args: Vec<(String, Value)> = names
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| {
-                        (n.clone(), strings(&rows.iter().filter_map(|r| r.get(i).cloned()).collect::<Vec<_>>()))
-                    })
-                    .collect();
-                let mut entry: Vec<(&str, Value)> = vec![
-                    ("name", s(e.name.clone())),
-                    ("method", s(e.method.clone())),
-                    ("objects", objects),
-                    ("dates", dates),
-                    ("args", Value::Object(args)),
-                ];
-                if !e.fixed.is_empty() {
-                    entry.push((
-                        "fixed",
-                        Value::Object(e.fixed.iter().map(|(k, v)| (k.clone(), s(plain(v)))).collect()),
-                    ));
+                // The export's own form: an argument is a list, and the lists are every combination; a view argument fixed
+                // once is a list of one. The period pairs are not lists: each period is an entry of its own.
+                let mut args: Vec<(String, Value)> = Vec::new();
+                for (k, lit) in &e.fixed {
+                    args.push((k.clone(), strings(&[plain(lit)])));
                 }
-                obj(entry)
+                for (k, v) in &e.args {
+                    args.push((k.clone(), strings(&v.iter().map(|x| plain(x)).collect::<Vec<_>>())));
+                }
+                let one = |name: String, extra: Vec<(String, Value)>| -> Value {
+                    let mut a = args.clone();
+                    a.extend(extra);
+                    obj(vec![
+                        ("name", s(name)),
+                        ("method", s(e.method.clone())),
+                        ("objects", objects.clone()),
+                        ("dates", dates.clone()),
+                        ("args", Value::Object(a)),
+                    ])
+                };
+                match &e.pairs {
+                    None => vec![one(e.name.clone(), Vec::new())],
+                    Some((names, values)) => values
+                        .iter()
+                        .map(|p| {
+                            let plain_p: Vec<String> = p.iter().map(|x| plain(x)).collect();
+                            let extra =
+                                names.iter().zip(&plain_p).map(|(n, v)| (n.clone(), strings(&[v.clone()]))).collect();
+                            one(
+                                format!(
+                                    "{}, {} to {}",
+                                    e.name,
+                                    plain_p.first().cloned().unwrap_or_default(),
+                                    plain_p.get(1).cloned().unwrap_or_default()
+                                ),
+                                extra,
+                            )
+                        })
+                        .collect(),
+                }
             })
-            .collect();
+            .collect::<Vec<Vec<Value>>>()
+            .concat();
         let mut out = vec![("compute", Value::Array(entries))];
         if !self.notes.is_empty() {
             out.push(("notes", strings(&self.notes)));
