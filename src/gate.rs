@@ -33,6 +33,9 @@
 //! computation gate and nothing uses it; it is still accepted in the configuration file, and
 //! ignored (deprecated).
 
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
 use datumesh_core::{inherit_licence, Declarations, LicenceReason};
 
 /// What the gate decides for one input of an evaluation (see the module documentation).
@@ -86,5 +89,77 @@ impl LicenceGate {
             (Some(_), _) => GateDecision::Compute,
             (None, reason) => GateDecision::Refuse(reason),
         }
+    }
+}
+
+/// What the gate judges an input receipt by: its licence and its signer's host.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Terms {
+    licence: String,
+    signer_host: String,
+}
+
+/// The most receipts [`ReceiptTerms`] holds (about 45 MB); past it, it starts afresh.
+const TERMS_CAPACITY: usize = 900_000;
+
+/// The terms of the receipts the gate has read, by receipt hash: a receipt is opened once in a process, however many
+/// evaluations read it. A receipt never changes under its hash. No decision is held here: whether the terms let a
+/// function be computed (its publisher's declarations, the licences accepted, the moment) is decided by each evaluation.
+#[derive(Default)]
+pub(crate) struct ReceiptTerms {
+    state: Mutex<TermsHeld>,
+}
+
+#[derive(Default)]
+struct TermsHeld {
+    by_receipt: HashMap<[u8; 32], Arc<Terms>>,
+    /// The distinct terms: the receipts under the same ones share them.
+    distinct: HashSet<Arc<Terms>>,
+}
+
+/// A receipt hash as its 32 bytes; `None` for anything else.
+fn hash_bytes(hash: &str) -> Option<[u8; 32]> {
+    let h = hash.as_bytes();
+    if h.len() != 64 {
+        return None;
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    for (o, pair) in out.iter_mut().zip(h.chunks_exact(2)) {
+        *o = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(out)
+}
+
+impl ReceiptTerms {
+    /// The terms of the receipt `hash`, when it was read before.
+    pub(crate) fn get(&self, hash: &str) -> Option<Arc<Terms>> {
+        let key = hash_bytes(hash)?;
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).by_receipt.get(&key).cloned()
+    }
+
+    /// Holds the terms of the receipt `hash`, read from it, and returns them.
+    pub(crate) fn put(&self, hash: &str, licence: &str, signer_host: &str) -> Arc<Terms> {
+        let terms = Terms { licence: licence.to_string(), signer_host: signer_host.to_string() };
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if s.by_receipt.len() >= TERMS_CAPACITY {
+            *s = TermsHeld::default();
+        }
+        let shared = match s.distinct.get(&terms) {
+            Some(t) => t.clone(),
+            None => {
+                let t = Arc::new(terms);
+                s.distinct.insert(t.clone());
+                t
+            }
+        };
+        if let Some(key) = hash_bytes(hash) {
+            s.by_receipt.insert(key, shared.clone());
+        }
+        shared
     }
 }

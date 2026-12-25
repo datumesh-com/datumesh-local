@@ -502,6 +502,7 @@ impl Resolver {
             client,
             index,
             gate,
+            terms: Default::default(),
             acceptance,
             offline,
             files: std::sync::RwLock::new(std::collections::BTreeMap::new()),
@@ -654,18 +655,21 @@ impl Resolver {
     /// ([`datumesh_engine::Engine::memo_known_through`]), so what the request computes is born no later than it,
     /// and a version written after this check is judged by the lineage check of later reads. This process's own
     /// writes tell the mesh of each version they add and are accounted for without a clear when they are the only
-    /// versions since ([`Resolver::own_writes_told`]). A horizon that cannot be read clears every time.
+    /// versions since ([`Resolver::own_writes_told`]). A horizon that cannot be read, or is 0
+    /// (PostgreSQL: a writer is in flight), clears every time.
     fn catch_up(&self, mesh: &Mesh) {
         let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
         match self.shared.store.seq_horizon() {
-            Ok(h) => {
+            Ok(h) if h > 0 => {
                 if *seen != Some(h) {
                     mesh.clear_memo();
                     *seen = Some(h);
                 }
                 mesh.engine().memo_known_through(h);
             }
-            Err(_) => {
+            // 0 says nothing (a writer of a PostgreSQL store is in flight, or the store is empty): two of them in a row
+            // are not "nothing moved".
+            Ok(_) | Err(_) => {
                 mesh.clear_memo();
                 *seen = None;
             }
@@ -704,7 +708,7 @@ impl Resolver {
     /// every version at or below it is behind the clear.
     pub(crate) fn clear_caught_up(&self, mesh: &Mesh) {
         let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
-        let h = self.shared.store.seq_horizon().ok();
+        let h = self.shared.store.seq_horizon().ok().filter(|h| *h > 0);
         mesh.clear_memo();
         *seen = h;
         if let Some(h) = h {
@@ -1652,6 +1656,16 @@ impl Resolver {
     }
 
     pub(crate) fn bind(&self, name: &str, bytes: &[u8], fn_hash: &str, now: &str) -> Result<Defined, Error> {
+        let defined = self.bind_new(name, bytes, fn_hash, now)?;
+        if defined.bound {
+            self.clear_caught_up(&self.mesh_now());
+        }
+        Ok(defined)
+    }
+
+    /// [`Resolver::bind`] for a name made from its own body (a calculation's): what is in memory stays, since nothing
+    /// before the binding can have read the name, and no cell changes.
+    pub(crate) fn bind_new(&self, name: &str, bytes: &[u8], fn_hash: &str, now: &str) -> Result<Defined, Error> {
         let s = &self.shared;
         if !datumesh_formula::names::is_function_name(name) {
             // A segment that is not a canonical name (an uppercase letter in a DNS segment, a DNS
@@ -1678,7 +1692,6 @@ impl Resolver {
             }
         };
         s.index.hold_name(name, host_of(name), now)?;
-        self.clear_caught_up(&self.mesh_now());
         Ok(Defined { name: name.to_string(), fn_hash: h, bound })
     }
 
@@ -1701,6 +1714,8 @@ impl Resolver {
         let mut formulas = Vec::new();
         let mut names = Vec::new();
         let mut cells = Vec::new();
+        // No line defines anything: what is in memory survives, each version being told.
+        let mut cells_only = true;
         let now = s.now();
         for (i, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
@@ -1712,6 +1727,7 @@ impl Resolver {
             };
             let mut formula = None;
             for (k, x) in m.iter_mut() {
+                cells_only &= !matches!(k.as_str(), "function" | "formula" | "class");
                 let full = match (k.as_str(), &*x) {
                     ("function" | "formula" | "class", Value::String(n)) => Some(aliases.expand(n)),
                     _ => None,
@@ -1793,6 +1809,7 @@ impl Resolver {
         // Not caught up here: the versions just written are this process's own, told below.
         let mesh = self.mesh_now();
         let mut published_cells = Vec::new();
+        let mut told: Vec<String> = Vec::new();
         // The index rows of the cells (`hold_cell`) go in one transaction per `INDEX_GROUP` cells, and the lookups
         // the publish already answers are made once: the name's binding at the cell's tx (as the last cell's), and
         // whether the name is bound at all (once a name).
@@ -1838,11 +1855,18 @@ impl Resolver {
                 }
             }
             mesh.stored_version_added(&id);
+            if cells_only && told.len() < TOLD_AT_MOST {
+                told.push(id);
+            }
         }
         if !held_group.is_empty() {
             s.index.hold_cells(&held_group, &s.now())?;
         }
-        self.clear_caught_up(&mesh);
+        if cells_only && told.len() < TOLD_AT_MOST {
+            self.own_writes_told(&mesh, &told);
+        } else {
+            self.clear_caught_up(&mesh);
+        }
         Ok(PublishedCells { counts: published, cells: published_cells })
     }
 
@@ -2620,6 +2644,8 @@ fn s_host(r: &Resolver) -> &str {
     r.shared.config.host.as_str()
 }
 
+/// The most cells a publish accounts for one by one; past it the memory is cleared instead.
+const TOLD_AT_MOST: usize = 10_000;
 /// Index rows written in one transaction (see `Resolver::publish_cells`).
 const INDEX_GROUP: usize = 1_000;
 

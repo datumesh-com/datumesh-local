@@ -370,7 +370,7 @@ impl Resolver {
             _ => return Err(answer_failure(&reply)),
         };
         if !constant {
-            self.bind(&name, &def.bytes, &def.fn_hash, &now)?;
+            self.bind_new(&name, &def.bytes, &def.fn_hash, &now)?;
             s.index.hold_catalogue(&name, LABEL, &canonical, &now)?;
         }
         let mut members = vec![

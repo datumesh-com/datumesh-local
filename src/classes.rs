@@ -668,8 +668,16 @@ impl Resolver {
             }
         };
         s.index.hold_name(&full, host, &now)?;
-        self.mesh().clear_memo();
+        self.class_changed();
         Ok((crate::Defined { name: full, fn_hash: h, bound }, parent))
+    }
+
+    /// A class was bound: what is in memory goes, the lists kept over computed functions too (a member may have been
+    /// reached through the class as it was).
+    fn class_changed(&self) {
+        let mesh = self.mesh();
+        mesh.clear_memo();
+        mesh.engine().clear_kept();
     }
 
     /// A class file with inline methods: one class line to the publish library (the one call that builds the whole
@@ -702,7 +710,7 @@ impl Resolver {
             .map_err(|e| Error::Store(e.to_string()))?
             .ok_or_else(|| Error::Define(format!("{full}: the class is not bound after its definition")))?;
         s.index.hold_name(full, host, now)?;
-        self.mesh().clear_memo();
+        self.class_changed();
         Ok(crate::Defined { name: full.to_string(), fn_hash: h.clone(), bound: before.as_deref() != Some(h.as_str()) })
     }
 
