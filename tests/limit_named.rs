@@ -98,7 +98,10 @@ fn spec_form(body: &str) {
     assert_eq!(v.get("outcome").and_then(Value::as_str), Some("error"), "{body}");
     assert_eq!(v.get("error").and_then(Value::as_str), Some("E_EVAL_UNAVAILABLE"), "{body}");
     for (k, _) in m {
-        assert!(["outcome", "error", "resolved", "fn_hash"].contains(&k.as_str()), "a member the spec does not have: {k}: {body}");
+        assert!(
+            ["outcome", "error", "resolved", "fn_hash"].contains(&k.as_str()),
+            "a member the spec does not have: {k}: {body}"
+        );
     }
 }
 
