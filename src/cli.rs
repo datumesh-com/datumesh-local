@@ -1109,17 +1109,18 @@ fn run_inner(
             };
             for t in &a.positional {
                 let p = r.prefetch(t, page, a.has("--blobs"))?;
-                jline(
-                    out,
-                    Value::Object(vec![
-                        ("blobs".into(), s(p.blobs.to_string())),
-                        ("members".into(), s(p.members.to_string())),
-                        ("names".into(), s(p.names.to_string())),
-                        ("pages".into(), s(p.pages.to_string())),
-                        ("target".into(), s(p.target)),
-                        ("versions".into(), s(p.versions.to_string())),
-                    ]),
-                )?;
+                let mut said: Vec<(String, Value)> = vec![
+                    ("blobs".into(), s(p.blobs.to_string())),
+                    ("members".into(), s(p.members.to_string())),
+                    ("names".into(), s(p.names.to_string())),
+                    ("pages".into(), s(p.pages.to_string())),
+                    ("target".into(), s(p.target)),
+                    ("versions".into(), s(p.versions.to_string())),
+                ];
+                if p.omitted > 0 {
+                    said.push(("omitted".into(), s(p.omitted.to_string())));
+                }
+                jline(out, Value::Object(said))?;
             }
             Ok(0)
         }

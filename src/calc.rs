@@ -22,7 +22,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use datumesh_core::json::{self, Value};
-use datumesh_core::{lexical, Arg, Cell, CellRef, Manifest, Receipt, Slice, Type};
+use datumesh_core::{lexical, Answer, AnswerOutcome, Arg, Cell, CellRef, ErrorCode, Manifest, Receipt, Slice, Type};
 use datumesh_formula::definition::{define_function, Callees as FormulaCallees, Definition};
 use datumesh_formula::{Ast, Code, DefineError, Env, Node, ReadArg, Signature};
 
@@ -162,57 +162,31 @@ fn answer_failure(reply: &Reply) -> Error {
     Error::Client { code, detail }
 }
 
-/// The names a formula reads (its cells and slices), by a walk of the canonical AST from its root. A
-/// class's dispatch is not a calculation here (its class is not in the environment this compiles
-/// in), and is refused.
 /// The functions a formula reads a slice of (an open or a range argument).
 fn slice_read_names(ast: &Ast) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut stack = vec![ast.root()];
     while let Some(id) = stack.pop() {
-        match ast.node(id) {
-            Node::Read { fn_name, args, .. } => {
-                for (_, arg) in args {
-                    match arg {
-                        ReadArg::Expr(n) => stack.push(*n),
-                        ReadArg::Range(lo, hi) => {
-                            names.insert(fn_name.clone());
-                            stack.extend([*lo, *hi]);
-                        }
-                        ReadArg::Open => {
-                            names.insert(fn_name.clone());
-                        }
-                    }
-                }
+        if let Node::Read { fn_name, args, .. } = ast.node(id) {
+            if args.iter().any(|(_, a)| !matches!(a, ReadArg::Expr(_))) {
+                names.insert(fn_name.clone());
             }
-            Node::Op { args, .. } => stack.extend(args.iter().copied()),
-            Node::If { cond, then, els } => stack.extend([*cond, *then, *els]),
-            Node::Let { value, body, .. } => stack.extend([*value, *body]),
-            Node::Call { args, named, .. } => {
-                stack.extend(args.iter().copied());
-                stack.extend(named.iter().map(|(_, n)| *n));
-            }
-            Node::Lambda { body, .. } => stack.push(*body),
-            _ => {}
         }
+        stack.extend(ast.children(id));
     }
     names
 }
 
+/// The names a formula reads (its cells and slices), by a walk of the canonical AST from its root. A
+/// class's dispatch is not a calculation here (its class is not in the environment this compiles
+/// in), and is refused.
 fn read_names(ast: &Ast) -> Result<BTreeSet<String>, Error> {
     let mut names = BTreeSet::new();
     let mut stack = vec![ast.root()];
     while let Some(id) = stack.pop() {
         match ast.node(id) {
-            Node::Read { fn_name, args, .. } => {
+            Node::Read { fn_name, .. } => {
                 names.insert(fn_name.clone());
-                for (_, arg) in args {
-                    match arg {
-                        ReadArg::Expr(n) => stack.push(*n),
-                        ReadArg::Range(lo, hi) => stack.extend([*lo, *hi]),
-                        ReadArg::Open => {}
-                    }
-                }
             }
             Node::Dispatch { .. } => {
                 return Err(Error::Client {
@@ -222,17 +196,9 @@ fn read_names(ast: &Ast) -> Result<BTreeSet<String>, Error> {
                             .into(),
                 })
             }
-            Node::Op { args, .. } => stack.extend(args.iter().copied()),
-            Node::If { cond, then, els } => stack.extend([*cond, *then, *els]),
-            Node::Let { value, body, .. } => stack.extend([*value, *body]),
-            Node::Call { args, named, .. } => {
-                stack.extend(args.iter().copied());
-                stack.extend(named.iter().map(|(_, n)| *n));
-            }
-            Node::Lambda { body, .. } => stack.push(*body),
-            Node::Num { .. } | Node::Str(_) | Node::Bool(_) | Node::Date(_) | Node::Instant(_) | Node::Var(_) => {}
-            Node::Agg(_) | Node::Key(_) => {}
+            _ => {}
         }
+        stack.extend(ast.children(id));
     }
     Ok(names)
 }
@@ -650,18 +616,11 @@ impl Resolver {
         if let Some(cells) = self.computed_cells(cell)? {
             let now = s.now();
             let (members, omitted, source) = self.computed_members(&t, cells, &now)?;
-            let (asof, count) = (t.asof().unwrap_or(&now), members.len());
-            let mut out = slice_body(cell, members, asof, page, per_page);
-            // Its `next` keeps the pin and the instant the request named.
-            out.retain(|(k, _)| *k != "next");
-            let call = call_form_of(&cell.ns, &cell.fn_name, &cell.args, t.pin.as_deref(), None);
-            if let Some(next) = next_page(&call, t.asof(), page, per_page, count) {
-                out.push(("next", next));
-            }
-            if let Some(o) = omitted.value() {
-                out.retain(|(k, _)| *k != "calc");
-                out.push(("omitted", o));
-            }
+            let asof = t.asof().unwrap_or(&now);
+            let left_out = omitted.value();
+            let hint = left_out.is_none() && self.calc_reads(&t, asof)?;
+            let mut out = slice_body(&t, members, asof, page, per_page, hint);
+            out.extend(left_out.map(|o| ("omitted", o)));
             let body = obj(out);
             let mut reply = Reply::new(200, body.to_jcs(), source);
             reply.detail = omitted_text(&body);
@@ -690,7 +649,9 @@ impl Resolver {
         // The store keeps the versions it can (a later version held refuses an older one, datumesh-store NotLater), so
         // an as-of answer the store cannot place for every member is built from the receipts as of the instant: each
         // member's version as of `asof`, fetched and verified as a cell read is (the mesh's answer for it).
-        let values = if t.asof().is_some() && self.slice_needs_fetch(&slice, &asof)? {
+        // A list of an unrooted host has no mesh to ask: the store holds its versions and answers it as of the instant (a
+        // cell with no version by then is not a member).
+        let values = if t.asof().is_some() && !is_unrooted(&host) && self.slice_needs_fetch(&slice, &asof)? {
             self.slice_as_of(&slice, &asof)?
         } else {
             let mut held = Vec::new();
@@ -705,13 +666,21 @@ impl Resolver {
             }
             held
         };
-        let out = slice_body(cell, values, &asof, page, per_page);
+        let out = slice_body(&t, values, &asof, page, per_page, self.calc_reads(&t, &asof)?);
         let source = match s.files_host(&host).ok().flatten() {
             Some(files) => Source::Files { origin: files.origin() },
             None if fetched => Source::Fetched,
             None => Source::Local,
         };
         Ok(Some(Reply::new(200, obj(out).to_jcs(), source)))
+    }
+
+    /// Whether a calc as of `asof` reads the slice `t` is of: a formula names a function without a pin, so a slice pinned
+    /// to another function than the name is bound to then has no `calc` call that answers it.
+    fn calc_reads(&self, t: &datumesh_http::call::Target, asof: &str) -> Result<bool, Error> {
+        let Some(pin) = &t.pin else { return Ok(true) };
+        let bound = self.shared.store.resolve_binding(&t.fn_name(), asof).map_err(|e| Error::Store(e.to_string()))?;
+        Ok(bound.is_some_and(|b| b.fn_hash == *pin))
     }
 
     /// Whether an as-of slice answer must be built from fetched receipts: a member of the slice has no version the store
@@ -727,7 +696,8 @@ impl Resolver {
     }
 
     /// The slice's members as of `asof`: for each member the store holds, its version as of `asof` (held), else that
-    /// version fetched as a cell read as of the instant. A member with no version as of then is not a member.
+    /// version fetched as a cell read as of the instant. One the host says has no value then is not a member; any other
+    /// answer without a receipt fails the read, naming the cell.
     fn slice_as_of(&self, slice: &Slice, asof: &str) -> Result<Vec<Held>, Error> {
         let s = &self.shared;
         let mut out = Vec::new();
@@ -749,10 +719,23 @@ impl Resolver {
                     let mut reference =
                         datumesh_core::Reference::new(cell.ns.clone(), cell.fn_name.clone(), cell.args.clone());
                     reference.asof = Some(asof.to_string());
-                    let f = s.fetch_cell(&host, &reference).map_err(|e| client_error(&e))?;
-                    match f.answer.receipt {
-                        Some(r) if r.cell().id() == id => r,
-                        _ => continue,
+                    let f = s.fetch_cell(&host, &reference).map_err(|e| match client_error(&e) {
+                        Error::Client { code, detail } => {
+                            Error::Client { code, detail: format!("{}: {detail}", call_form(&cell)) }
+                        }
+                        e => e,
+                    })?;
+                    match &f.answer.receipt {
+                        Some(r) if r.cell().id() == id => r.clone(),
+                        Some(_) => {
+                            return Err(Error::Client {
+                                code: ErrorCode::FnHashMismatch.as_str().into(),
+                                detail: format!("{}: {host} answers for another function's cell", call_form(&cell)),
+                            })
+                        }
+                        None if no_value(&f.answer) => continue,
+                        // Not known to have no value: a list without the cell would be silently short.
+                        None => return Err(no_answer(&cell, &host, &f.answer)),
                     }
                 }
             };
@@ -762,15 +745,40 @@ impl Resolver {
     }
 }
 
+/// Whether a host's answer says that the cell has no value as of the instant: `not_covered`, plain, with a withdrawal, or
+/// with its name not bound by then. The codes that say who may answer instead (a listed name, a suspended namespace) do
+/// not say that.
+fn no_value(a: &Answer) -> bool {
+    a.outcome == AnswerOutcome::NotCovered && matches!(a.error, None | Some(ErrorCode::NameUnbound))
+}
+
+/// The error of a list one of whose cells its host did not answer: the answer's code (else its outcome) and the cell.
+fn no_answer(cell: &Cell, host: &str, a: &Answer) -> Error {
+    let outcome = a.outcome.as_str();
+    let code = match (a.error, a.outcome) {
+        (Some(c), _) => c.as_str(),
+        (None, AnswerOutcome::RateLimited) => "E_RATE_LIMITED",
+        (None, _) => outcome,
+    };
+    Error::Client {
+        code: code.to_string(),
+        detail: format!("{}: {host} answers {outcome}, so the list cannot be given whole", call_form(cell)),
+    }
+}
+
 /// The members of a slice's answer (D29): `outcome`, `slice`, `asof`, and the members of `page`, with a `summary`, the
-/// `calc` call and `next` when there are more than a page's. `values` in any order: sorted here by key.
+/// `calc` call and `next` when there are more than a page's. `values` in any order: sorted here by key. `next` asks for
+/// the same slice as `t` does: the pin and the instant the request named are in it. The `calc` call has the instant the
+/// request named (`asof`, as the calc tool takes it), and is left out when `hint` is false.
 fn slice_body(
-    cell: &Cell,
+    t: &datumesh_http::call::Target,
     mut values: Vec<Held>,
     asof: &str,
     page: usize,
     per_page: usize,
+    hint: bool,
 ) -> Vec<(&'static str, Value)> {
+    let cell = &t.cell;
     let open: Vec<String> = cell.args.iter().filter(|(_, a)| matches!(a, Arg::Slice)).map(|(k, _)| k.clone()).collect();
     values.sort_by(|a, b| key_cmp(&key_of(a, &open), &key_of(b, &open)));
     let call = call_form_of(&cell.ns, &cell.fn_name, &cell.args, None, None);
@@ -809,17 +817,13 @@ fn slice_body(
         let aggregate = if numbers.is_some() { "mean" } else { "count" };
         out.push(("summary", obj(summary)));
         out.push(("members", Value::Array(members)));
-        out.push(("calc", obj(vec![("formula", js(format!("{aggregate}({call})")))])));
-        if page * per_page < count {
-            out.push((
-                "next",
-                obj(vec![
-                    ("request", js(format!("{call}?page={}", page + 1))),
-                    ("page", number_of(&(page + 1).to_string())),
-                    ("of", number_of(&count.div_ceil(per_page).to_string())),
-                ]),
-            ));
+        if hint {
+            let mut calc = vec![("formula", js(format!("{aggregate}({call})")))];
+            calc.extend(t.asof().map(|a| ("asof", js(a))));
+            out.push(("calc", obj(calc)));
         }
+        let pinned = call_form_of(&cell.ns, &cell.fn_name, &cell.args, t.pin.as_deref(), None);
+        out.extend(next_page(&pinned, t.asof(), page, per_page, count).map(|n| ("next", n)));
     } else {
         out.push(("members", Value::Array(members)));
     }

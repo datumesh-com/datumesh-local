@@ -253,6 +253,8 @@ pub struct Prefetched {
     pub pages: usize,
     /// Members (cells) seen.
     pub members: usize,
+    /// Cells of a computed method's slice left out by its mesh, having no value (`omitted`, 5.6; provisional).
+    pub omitted: usize,
     /// Versions newly added to the store.
     pub versions: usize,
     /// Blobs fetched.
@@ -2149,16 +2151,19 @@ impl Resolver {
                 None => client_error(&e),
             })?;
             out.pages += 1;
+            let body = json::parse(&f.body).unwrap_or(Value::Null);
             let Some(p) = f.answer.page.as_ref() else {
+                // The code and the detail as the body has them: E_FORMULA_UNBOUNDED (5.6) is a formula's, not core's.
+                let said = |k: &str| body.get(k).and_then(Value::as_str);
+                let why = said("detail").unwrap_or(f.answer.outcome.as_str());
                 return Err(Error::Client {
-                    code: f
-                        .answer
-                        .error
-                        .map(|c| c.as_str().to_string())
-                        .unwrap_or_else(|| "E_INPUT_UNAVAILABLE".into()),
-                    detail: format!("{slice_rest}: {}", f.answer.outcome.as_str()),
+                    code: said("error").unwrap_or("E_INPUT_UNAVAILABLE").to_string(),
+                    detail: format!("{slice_rest}: {why}"),
                 });
             };
+            // What a computed method's page left out (5.6), added up over the pages.
+            let left = body.get("omitted").and_then(|o| o.get("count")).and_then(Value::as_number_text);
+            out.omitted += left.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
             let mut told = Vec::new();
             // A computed method's member is a receipt held, not a version of a stored cell.
             let stored = t.bound.descriptor.lang == "stored";
@@ -2191,7 +2196,15 @@ impl Resolver {
                     after = Some(key);
                     url = next.clone();
                 }
-                _ => break,
+                // A page with no member and a `next` (5.6): the list goes on, after the same member.
+                (Some(next), None) if *next != url => url = next.clone(),
+                (Some(_), None) => {
+                    return Err(Error::Client {
+                        code: "E_ENVELOPE".into(),
+                        detail: format!("{slice_rest}: a page with no member names itself as the next"),
+                    })
+                }
+                (None, _) => break,
             }
         }
         out.members = seen;

@@ -575,6 +575,7 @@ impl core::marker::StructuralPartialEq for datumesh_local::MissingTests
 pub datumesh_local::Prefetched::blobs: usize
 pub datumesh_local::Prefetched::members: usize
 pub datumesh_local::Prefetched::names: usize
+pub datumesh_local::Prefetched::omitted: usize
 pub datumesh_local::Prefetched::pages: usize
 pub datumesh_local::Prefetched::target: alloc::string::String
 pub datumesh_local::Prefetched::versions: usize
