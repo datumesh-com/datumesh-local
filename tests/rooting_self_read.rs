@@ -35,6 +35,8 @@ struct Setup {
     clock: Arc<ManualClock>,
     r: Resolver,
     key: PathBuf,
+    /// The resolver's home: declared last, so that the resolver is dropped before its home is removed.
+    _dir: TempDir,
 }
 
 fn setup() -> Setup {
@@ -56,7 +58,7 @@ fn setup() -> Setup {
     let key = tmp.path().join("namespace.key");
     std::fs::write(&key, format!("{}\n", hex(&[42u8; 32]))).unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    Setup { up, tmp, clock, r, key }
+    Setup { up, tmp, clock, r, key, _dir: dir }
 }
 
 fn plan(t: &Setup, names: &[&str], export: Option<PathBuf>) -> RootPlan {
