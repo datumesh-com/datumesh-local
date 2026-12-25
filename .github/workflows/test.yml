@@ -25,6 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal && rustup default ${{ matrix.toolchain }}
+      # The Linux runner's disk: the class layer's tests link more binaries than its free space holds.
+      - if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL; df -h /
       - run: cargo test --locked --all-features --no-fail-fast
 
   # Brief test 3's refresh against an upstream on PostgreSQL 16, as the test mesh runs.
