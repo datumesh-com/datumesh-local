@@ -1612,6 +1612,18 @@ impl Inputs for Through<'_> {
         Ok(members)
     }
 
+    fn read_slice_at(
+        &mut self,
+        fn_name: &str,
+        pattern: &SlicePattern,
+        cells: &[Args],
+    ) -> Result<Vec<Member>, EvalError> {
+        self.name(fn_name)?;
+        let members = self.inner.read_slice_at(fn_name, pattern, cells)?;
+        self.shared.gate_check_all(&self.function, members.iter().map(|m| m.input.receipt_hash.as_str()))?;
+        Ok(members)
+    }
+
     fn read_versions(&mut self, fn_name: &str, args: &Args, from: &str, to: &str) -> Result<Vec<Input>, EvalError> {
         self.cell(fn_name, args)?;
         let vs = self.inner.read_versions(fn_name, args, from, to)?;

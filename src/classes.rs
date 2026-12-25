@@ -425,6 +425,15 @@ impl Shared {
     }
 }
 
+/// The days a class's overrides apply from, as its author writes them (`applies_from`, 16.3), by method, for the answer of
+/// a definition: no descriptor holds them but in the bodies. `None` when there is none.
+pub(crate) fn days_of(descriptor: &Value) -> Option<Value> {
+    let methods = descriptor.get("methods").and_then(Value::as_object)?;
+    let days: Vec<(String, Value)> =
+        methods.iter().filter_map(|(m, v)| Some((m.clone(), v.get("applies_from")?.clone()))).collect();
+    (!days.is_empty()).then_some(Value::Object(days))
+}
+
 /// Whether a class descriptor names a parent.
 fn members_have_parent(descriptor: &[u8]) -> bool {
     json::parse(descriptor).is_ok_and(|v| v.get("parent").is_some())
@@ -601,7 +610,7 @@ impl Resolver {
     /// Defines a class from its descriptor (JSON, as an author writes it, 16.1) as `name`, under
     /// `local/` only (owner `local.invalid`): `define_class`, `put_class`, `bind_class` from now.
     /// [`crate::Defined::fn_hash`] is the class hash. Since spec-0.5.0. The descriptor is the class file form `publish`
-    /// takes (methods as hashes, `{"stored": ..}` or `{"formula": .., "signature": ..}`; the parent a hash or a bound
+    /// takes (methods as hashes, `{"stored": ..}` or `{"formula": .., "signature": ..}`, an override with an `applies_from` or not; the parent a hash or a bound
     /// class's name), in one step.
     pub fn define_class(&self, name: &str, descriptor: &[u8]) -> Result<crate::Defined, Error> {
         self.define_class_noting(name, descriptor).map(|(d, _)| d)
@@ -660,16 +669,22 @@ impl Resolver {
         let def = datumesh_formula::definition::define_class(&full, &written, host, &Callees::new(s), &now)
             .map_err(|e| Error::Define(e.to_string()))?;
         let h = s.store.put_class(&def.bytes).map_err(|e| Error::Store(e.to_string()))?;
+        let mut warnings = Vec::new();
         let bound = match s.store.resolve_class(&full, END).map_err(|e| Error::Store(e.to_string()))? {
             Some(x) if x == h => false,
-            _ => {
+            before => {
                 s.store.bind_class(&full, &h, &now).map_err(|e| Error::Store(e.to_string()))?;
+                if let Some(old) = before {
+                    // The class is bound: a warning that cannot be worked out refuses nothing.
+                    warnings = datumesh_http::publish::list_warnings(&*s.store, &full, &old, &def.descriptor)
+                        .unwrap_or_else(|e| vec![format!("{full}: whether it still lists objects: {e}")]);
+                }
                 true
             }
         };
         s.index.hold_name(&full, host, &now)?;
         self.class_changed();
-        Ok((crate::Defined { name: full, fn_hash: h, bound }, parent))
+        Ok((crate::Defined { name: full, fn_hash: h, bound, warnings }, parent))
     }
 
     /// A class was bound: what is in memory goes, the lists kept over computed functions too (a member may have been
@@ -700,7 +715,7 @@ impl Resolver {
         std::fs::write(&tmp, text).map_err(|e| Error::Request(e.to_string()))?;
         let out = crate::resolver::publish_local(s, &tmp);
         let _ = std::fs::remove_file(&tmp);
-        out.map_err(|e| match e {
+        let published = out.map_err(|e| match e {
             Error::Request(m) => Error::Define(m),
             other => other,
         })?;
@@ -711,7 +726,8 @@ impl Resolver {
             .ok_or_else(|| Error::Define(format!("{full}: the class is not bound after its definition")))?;
         s.index.hold_name(full, host, now)?;
         self.class_changed();
-        Ok(crate::Defined { name: full.to_string(), fn_hash: h.clone(), bound: before.as_deref() != Some(h.as_str()) })
+        let bound = before.as_deref() != Some(h.as_str());
+        Ok(crate::Defined { name: full.to_string(), fn_hash: h, bound, warnings: published.warnings })
     }
 
     /// describe (SPEC 16.8): `id` is a class name, a cell id, an object id, a short id or an

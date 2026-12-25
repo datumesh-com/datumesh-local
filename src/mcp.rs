@@ -1153,6 +1153,7 @@ impl McpServer {
         let signature = args.get("signature");
         let tests = args.get("tests");
         let mut parent = None;
+        let mut days = None;
         let (kind, defined) = match (formula, stored, class) {
             (Some(source), false, None) => {
                 let sig = signature.ok_or_else(|| ToolError::arg("a formula needs its signature"))?;
@@ -1172,6 +1173,7 @@ impl McpServer {
             (None, false, Some(descriptor)) => {
                 let (d, p) = self.resolver.define_class_noting(name, &descriptor.to_jcs())?;
                 parent = p;
+                days = crate::classes::days_of(descriptor);
                 ("class", d)
             }
             _ => {
@@ -1197,6 +1199,12 @@ impl McpServer {
         // The parent of a class given by name, printed back with its hash.
         if let Some((pname, phash)) = parent {
             members.push(("parent", obj(vec![("name", s(pname)), ("hash", s(phash))])));
+        }
+        if let Some(days) = days {
+            members.push(("applies_from", days));
+        }
+        if !defined.warnings.is_empty() {
+            members.push(("warnings", Value::Array(defined.warnings.iter().map(s).collect())));
         }
         Ok(obj(members))
     }
@@ -1354,13 +1362,17 @@ impl McpServer {
             .iter()
             .map(|c| obj(vec![("call", s(&c.call)), ("uri", s(&c.uri)), ("receipt_hash", s(&c.receipt_hash))]))
             .collect();
-        Ok(obj(vec![
+        let mut members = vec![
             ("functions", num(p.counts.functions as u64)),
             ("classes", num(p.counts.classes as u64)),
             ("cells", num(p.counts.cells as u64)),
             ("versions", num(p.counts.versions as u64)),
             ("published", Value::Array(published)),
-        ]))
+        ];
+        if !p.counts.warnings.is_empty() {
+            members.push(("warnings", Value::Array(p.counts.warnings.iter().map(s).collect())));
+        }
+        Ok(obj(members))
     }
 
     /// The resources of the held names: a name, or a class with its methods.

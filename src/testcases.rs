@@ -179,6 +179,14 @@ impl World for Probe<'_> {
         Ok(m)
     }
 
+    fn members_at(
+        &mut self,
+        slice: &SliceKey,
+        cells: &[FormulaArgs],
+    ) -> Result<Vec<(FormulaArgs, Version)>, Stop<Infallible>> {
+        World::members_at(&mut self.world, slice, cells)
+    }
+
     fn versions(&mut self, cell: &CellKey, from: &str, to: &str) -> Result<Vec<Version>, Stop<Infallible>> {
         World::versions(&mut self.world, cell, from, to)
     }

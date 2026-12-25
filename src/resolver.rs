@@ -241,6 +241,9 @@ pub struct Defined {
     pub fn_hash: String,
     /// Whether the name was newly bound (false: already bound to this function).
     pub bound: bool,
+    /// What the definition did that its author may not have meant, in words: a class whose list of objects
+    /// (`extent.from`, 16.1) has lost its recorded values. Never a refusal.
+    pub warnings: Vec<String>,
 }
 
 /// What a prefetch pulled.
@@ -1689,7 +1692,7 @@ impl Resolver {
             }
         };
         s.index.hold_name(name, host_of(name), now)?;
-        Ok(Defined { name: name.to_string(), fn_hash: h, bound })
+        Ok(Defined { name: name.to_string(), fn_hash: h, bound, warnings: Vec::new() })
     }
 
     /// Publishes local functions and stored cells (`define` plus `put_version`), under
