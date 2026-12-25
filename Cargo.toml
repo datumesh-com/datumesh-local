@@ -1,6 +1,6 @@
 [package]
 name = "datumesh-local"
-version = "0.7.1"
+version = "0.7.2"
 description = "The Datumesh local resolver: the mesh's engine over a local SQLite store, the unrooted local.invalid namespace, explicit fetches, prefetch, a licence gate, export and import, and a localhost endpoint."
 edition = "2021"
 rust-version = "1.97"
@@ -53,10 +53,10 @@ datumesh-formula = { version = "0.8.0", default-features = false }
 # SQLite explicitly (the store's `sqlite` feature), not through the store's defaults; the
 # PostgreSQL backend (a postgres:// store URL) is always in datumesh-store 0.4.0.
 # 0.8.2: `put_descriptor_hashed`, a Python function's descriptor kept by its hash in a build without the `python` feature.
-datumesh-store = { version = "0.8.2", default-features = false, features = ["sqlite"], optional = true }
-datumesh-engine = { version = "0.8.1", default-features = false, optional = true }
+datumesh-store = { version = "0.8.3", default-features = false, features = ["sqlite"], optional = true }
+datumesh-engine = { version = "0.8.2", default-features = false, optional = true }
 # 0.7.1: its client and mesh read a Python function's descriptor in a build without core's `python` feature.
-datumesh-http = { version = "0.7.1", optional = true }
+datumesh-http = { version = "0.7.2", optional = true }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"], optional = true }
 tower = { version = "0.5.3", features = ["util"], optional = true }
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "signal", "sync"], optional = true }
@@ -92,9 +92,3 @@ opt-level = 3
 
 [package.metadata.docs.rs]
 features = ["resolver"]
-
-# CI ON THIS BRANCH ONLY, never in a release: the repair of kept figures, until its versions are on crates.io.
-[patch.crates-io]
-datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "9a267263d92d8d1d788fb3cbd7c958258df22358" }
-datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "ea69eccb12414581c07e20ac12f7737fcfdefa2d" }
-datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "aa708b2df02851a8236cb33647f1e1a5287226aa" }

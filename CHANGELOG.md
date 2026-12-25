@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased: a kept figure that took another way
+## 0.7.2 (2026-12-25)
 
-Needs the unreleased datumesh-store and datumesh-engine of this repair, and datumesh-http with them.
+Needs datumesh-engine 0.8.2, datumesh-http 0.7.2 and datumesh-store 0.8.3.
 
 - **Fixed: an old figure could be given as today's**, in every release from 0.6.0 to 0.7.1. Two ways into it:
   - A formula that chooses (`if a then b else c`) went over to its other input while both were equal, someone asked, and that input
