@@ -10,6 +10,7 @@
 //!      barrier); the lock is released after about 300 ms: A answers 10;
 //!   2. another resolver on the same home publishes 20;
 //!   3. the lock again, A asked on a thread, released after about 300 ms: 20 is right (the old answer was 10).
+//!
 //! The control is the same without the locks. A precondition says so when the horizon is not 0 with the lock held.
 //!
 //! Needs a PostgreSQL server: `DATUMESH_TEST_PG` (a URL with a user that may create databases; the password is part of
