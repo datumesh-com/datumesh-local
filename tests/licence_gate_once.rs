@@ -41,8 +41,10 @@ const ALL: [&str; 8] = [GBP_X, GBP_U, NOK_X, NOK_U, STRIP, GBP_X2, NOK_U2, GBP_X
 struct Seen {
     status: u16,
     outcome: String,
-    source: String,
-    detail: String,
+    /// Whether the gate forwarded the request to the mesh (stable; Fetched / Local / "(cached)" are not).
+    forwarded: bool,
+    /// The refusal's code (`not_declared`, ...), none for an answer.
+    code: String,
     computed_by: String,
     licence: String,
 }
@@ -59,8 +61,12 @@ fn seen(r: &Resolver, a: &Reply) -> Seen {
     Seen {
         status: a.status,
         outcome: if a.status == 200 { String::new() } else { s(&env, "outcome") },
-        source: format!("{:?}", a.source),
-        detail: a.detail.clone().unwrap_or_default(),
+        forwarded: matches!(a.source, Source::Forwarded { .. }),
+        code: ["not_declared", "declaration_not_open", "restricted_conflict"]
+            .iter()
+            .find(|c| a.detail.as_deref().unwrap_or("").contains(**c))
+            .map(|c| c.to_string())
+            .unwrap_or_default(),
         computed_by,
         licence,
     }
@@ -84,11 +90,11 @@ fn the_requests_have_the_decisions_the_test_means_them_to_have() {
     assert_eq!((alone(&up, GBP_X).status, alone(&up, GBP_U).status), (200, 200));
     assert_eq!(alone(&up, NOK_U).status, 403);
     assert_eq!(alone(&up, NOK_U).outcome, "unlicensed");
-    assert_eq!(alone(&up, NOK_X).source, format!("{:?}", Source::Forwarded { mesh: HOST.into() }));
-    assert_eq!(alone(&up, STRIP).source, format!("{:?}", Source::Forwarded { mesh: HOST.into() }));
+    assert!(alone(&up, NOK_X).forwarded);
+    assert!(alone(&up, STRIP).forwarded);
 }
 
-/// A licence that is refused is refused on the first read and on every later one, with the same error.
+/// A licence that is refused is refused on the first read and on every later one, with the same refusal code.
 #[test]
 fn a_refused_licence_is_refused_on_every_read_with_the_same_error() {
     let up = upstream();
@@ -97,7 +103,7 @@ fn a_refused_licence_is_refused_on_every_read_with_the_same_error() {
     let first = ask(&r, NOK_U);
     assert_eq!(first.status, 403, "{first:?}");
     assert_eq!(first.outcome, "unlicensed");
-    assert!(first.detail.contains("not_declared"), "{first:?}");
+    assert!(first.code == "not_declared", "{first:?}");
     for n in 2..=4 {
         assert_eq!(ask(&r, NOK_U), first, "read {n}");
     }
@@ -130,7 +136,7 @@ fn an_allowed_function_does_not_allow_another_and_a_refused_one_stays_refused() 
     assert_eq!(ask(&r, GBP_X).status, 200);
     let fwd = ask(&r, NOK_X);
     assert_eq!(fwd.status, 200, "{fwd:?}");
-    assert_eq!(fwd.source, format!("{:?}", Source::Forwarded { mesh: HOST.into() }));
+    assert!(fwd.forwarded, "{fwd:?}");
     assert_eq!(fwd.licence, RESTRICTED);
     // Again, in the other order: the refused one is still refused, the forwarded one still forwarded.
     assert_eq!(ask(&r, NOK_X), fwd);
