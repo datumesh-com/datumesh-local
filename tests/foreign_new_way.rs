@@ -21,11 +21,11 @@ use datumesh_local::Resolver;
 
 const SIG: &str = r#"{"args": {"k": {"type": "string", "valid": false}}, "order": ["k"], "returns": {"type": "number", "unit": {"of": "USD", "per": "EUR"}}}"#;
 const SRC: &str = r#"if local/sel(k: k) = 1 then local/alt(k: k) else mesh-test.datumesh.com/ecb/fx_rate(base: "EUR", quote: "USD", date: 2026-10-30)"#;
-/// When the functions are defined (before every cell's tx), and the clock after the story's last tx.
-const DEFINED: &str = "2026-01-01T00:00:00.000000Z";
+/// When the functions are defined: after the upstream binds `fx_rate` (2026-09-01) and before every local cell's tx, and the clock after the story's last tx.
+const DEFINED: &str = "2026-09-02T00:00:00.000000Z";
 const LATER: &str = "2026-12-01T00:00:00.000000Z";
-const TX1: &str = "2026-03-02T09:00:00.000000Z";
-const TX2: &str = "2026-03-03T09:00:00.000000Z";
+const TX1: &str = "2026-09-03T09:00:00.000000Z";
+const TX2: &str = "2026-09-04T09:00:00.000000Z";
 const TX3: &str = "2026-11-03T09:00:00.000000Z";
 const TOP: &str = r#"local/top(k: "x")"#;
 

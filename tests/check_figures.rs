@@ -83,7 +83,7 @@ fn home() -> (TempDir, PathBuf) {
     .unwrap();
     r.define_formula(
         "local/plainsum",
-        "sum(map(local/plain(id: *), v -> v))",
+        "sum(over(local.invalid/plain(id: *), local.invalid/row(id: *)))",
         &sig(r#"{"args": {}, "order": [], "returns": {"type": "number", "unit": "1"}}"#),
     )
     .unwrap();
