@@ -8,7 +8,7 @@ use datumesh_core::json::{self, Value};
 use datumesh_core::{
     check_answer, lexical, Answer, Arg, Args, Cell, CellRef, Keys, Request, Scalar, Scenario, Slice, Type,
 };
-use datumesh_engine::{EngineError, Overrides, ScenarioAnswer, Solve};
+use datumesh_engine::{EngineError, NotReached, Overrides, ScenarioAnswer, Solve};
 
 use crate::calc::{js, number_of, obj, split_page, PAGE};
 use crate::computed_slice::{next_page, Omitted};
@@ -255,7 +255,43 @@ fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov]) -> Result<Value, Error> {
         sc = sc.with_solved(vary.clone(), value.clone()).map_err(shape)?;
     }
     let envelope = Answer::scenario(sc).to_value();
-    scenario_result(&envelope.get("scenario").cloned().unwrap_or(Value::Null))
+    let mut result = scenario_result(&envelope.get("scenario").cloned().unwrap_or(Value::Null))?;
+    if let (Value::Object(m), false) = (&mut result, answer.not_reached.is_empty()) {
+        // Kept in the order of the names, as every member.
+        let at = m.iter().position(|(k, _)| k.as_str() > "not_reached").unwrap_or(m.len());
+        m.insert(at, ("not_reached".into(), Value::Array(answer.not_reached.iter().map(not_reached_result).collect())));
+    }
+    Ok(result)
+}
+
+/// A list the figure read that the overrides do not reach, though the cells named belong to it (provisional).
+fn not_reached_result(n: &NotReached) -> Value {
+    let calls = |cells: &[Cell]| Value::Array(cells.iter().map(|c| js(&call_form(c))).collect());
+    obj(vec![
+        ("list", js(&slice_form(&n.list.to_value()))),
+        ("not_added", calls(&n.not_added)),
+        ("not_removed", calls(&n.not_removed)),
+    ])
+}
+
+/// `more` joined to `held`, both as [`not_reached_result`] gives them: each list once, each of its calls once.
+fn join_not_reached(held: &mut Vec<Value>, more: &Value) {
+    let Value::Array(more) = more else { return };
+    for n in more {
+        let Some(Value::Object(m)) = held.iter_mut().find(|h| h.get("list") == n.get("list")) else {
+            held.push(n.clone());
+            continue;
+        };
+        for (k, calls) in m {
+            if let (Value::Array(calls), Some(Value::Array(new))) = (calls, n.get(k)) {
+                for c in new {
+                    if !calls.contains(c) {
+                        calls.push(c.clone());
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Resolver {
@@ -352,7 +388,7 @@ impl Resolver {
         page: usize,
     ) -> Result<Value, Error> {
         let at = asof.map_or_else(|| self.shared.now(), str::to_string);
-        let (mut members, mut omitted) = (Vec::new(), Omitted::default());
+        let (mut members, mut omitted, mut not_reached) = (Vec::new(), Omitted::default(), Vec::new());
         let one = |cell: Cell| {
             let reference = CellRef { args: cell.args.clone(), ..target.reference.clone() };
             Resolved { reference, cell, ty: target.ty }
@@ -360,10 +396,15 @@ impl Resolver {
         let each: Vec<Resolved> = cells.into_iter().map(one).collect();
         for answer in self.whatif_here_each(&each, &at, ovs)? {
             match answer {
-                Ok(sc) => members.push(obj(vec![
-                    ("call", sc.get("call").cloned().unwrap_or(Value::Null)),
-                    ("value", sc.get("value").cloned().unwrap_or(Value::Null)),
-                ])),
+                Ok(sc) => {
+                    if let Some(lists) = sc.get("not_reached") {
+                        join_not_reached(&mut not_reached, lists);
+                    }
+                    members.push(obj(vec![
+                        ("call", sc.get("call").cloned().unwrap_or(Value::Null)),
+                        ("value", sc.get("value").cloned().unwrap_or(Value::Null)),
+                    ]))
+                }
                 Err(Error::Client { code, detail }) if code == "not_covered" => {
                     omitted.add(if detail.is_empty() { code } else { detail })
                 }
@@ -386,6 +427,9 @@ impl Resolver {
         }
         m.extend(next_page(&call, None, page, PAGE, count).map(|n| ("next", n)));
         m.extend(omitted.value().map(|o| ("omitted", o)));
+        if !not_reached.is_empty() {
+            m.push(("not_reached", Value::Array(not_reached)));
+        }
         Ok(obj(m))
     }
 
@@ -714,7 +758,7 @@ fn cell_call(v: Option<&Value>) -> String {
     v.and_then(|c| Cell::from_value(c).ok()).map(|c| call_form(&c)).unwrap_or_default()
 }
 
-/// The call form of a slice object of an envelope: `ns/fn(arg: literal, ..., arg: *)`, sorted.
+/// The call form of a slice object of an envelope: `ns/fn(arg: literal, ..., arg: *, arg: [lo..hi])`, sorted.
 fn slice_form(slice: &Value) -> String {
     let ns = slice.get("ns").and_then(Value::as_str).unwrap_or_default();
     let fname = slice.get("fn").and_then(Value::as_str).unwrap_or_default();
@@ -726,11 +770,18 @@ fn slice_form(slice: &Value) -> String {
                     Value::String(s) if s == "*" => "*".to_string(),
                     Value::Object(_) => {
                         let ty = a.get("type").and_then(Value::as_str).unwrap_or_default();
-                        let v = a.get("value").and_then(literal_text).unwrap_or_default();
-                        if ty == "string" {
-                            format!("\"{}\"", v.replace('"', "\"\""))
+                        let literal = |k: &str| {
+                            let v = a.get(k).and_then(literal_text).unwrap_or_default();
+                            if ty == "string" {
+                                format!("\"{}\"", v.replace('"', "\"\""))
+                            } else {
+                                v
+                            }
+                        };
+                        if a.get("lo").is_some() {
+                            format!("[{}..{}]", literal("lo"), literal("hi"))
                         } else {
-                            v
+                            literal("value")
                         }
                     }
                     _ => "*".to_string(),

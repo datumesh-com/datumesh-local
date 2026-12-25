@@ -18,6 +18,9 @@
 - **`whatif` takes several requests** (provisional): a list as `request` in the MCP tool, more than one request on the command line, `cells` in
   `POST /whatif`; at most 64. All are read under the same change and as of one instant, and what they share is worked out once.
   Each answer carries its request, and its own error if it has one. One request is answered as before.
+- **`whatif` says which lists the change does not reach** (provisional). A change of a list reaches only the reads of exactly that list:
+  a figure that reads another one, to which an added or changed cell belongs too, came out without it and without a word. The answer
+  now names the list and the cells, in the text and as `not_reached`. No value changes. A cell of another mesh is not told so yet.
 - **A scenario of a slice of a computed method** works out what its members share once.
 - **A what-if over the limit of steps gives its own advice**: ask for a part of the figure. It said that what a part works out is kept,
   which is so for `get` and never for a what-if.
