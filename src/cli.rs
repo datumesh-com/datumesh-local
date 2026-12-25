@@ -12,7 +12,7 @@
 //!   explain <request> [--depth <n>]    the lineage, as nested envelopes
 //!   find <text> [--remote]             names held (and, with --remote, the forward mesh's)
 //!   prefetch <slice or function>... [--page <n>] [--blobs]
-//!   whatif <request> [<request> ...] --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
+//!   whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [<request> ...]
 //!                                      a scenario (never a fact): exit 0 for one, 3 otherwise
 //!   refresh                            re-pull the latest versions of what is held
 //!   export [--out <file>]              the working set as a bundle (stdout by default)
@@ -74,7 +74,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   explain <request> [--depth <n>]
   find <text> [--remote]
   prefetch <slice or function>... [--page <n>] [--blobs]
-  whatif <request> [<request> ...] --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
+  whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [<request> ...]
   refresh
   export [--out <file>]
   import <file> [--trust-key <key id>]...
