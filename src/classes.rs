@@ -615,7 +615,10 @@ impl Resolver {
             }
         };
         s.index.hold_name(&full, host, &now)?;
-        self.mesh().clear_memo();
+        let mesh = self.mesh();
+        mesh.clear_memo();
+        // The lists kept over computed functions too: a member may have been reached through the class as it was.
+        mesh.engine().clear_kept();
         Ok(crate::Defined { name: full, fn_hash: h, bound })
     }
 

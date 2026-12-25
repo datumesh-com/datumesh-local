@@ -4,7 +4,7 @@
 //! and every input receipt shown to the licence gate before its value is used.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use datumesh_store::Store;
 
 use crate::acceptance::{accept_hint, is_restricted, Acceptance};
 use crate::config::Config;
-use crate::gate::{is_unrooted, GateDecision, LicenceGate};
+use crate::gate::{is_unrooted, GateDecision, LicenceGate, ReceiptTerms, Terms};
 use crate::index::{HeldCell, Index};
 use crate::key::MachineKey;
 
@@ -40,6 +40,8 @@ pub(crate) struct Shared {
     pub(crate) client: Client,
     pub(crate) index: Index,
     pub(crate) gate: LicenceGate,
+    /// The licence and signer of the input receipts the gate has read, by receipt hash.
+    pub(crate) terms: ReceiptTerms,
     /// The licences this machine accepted (`licences.json`, L4).
     pub(crate) acceptance: Acceptance,
     pub(crate) offline: AtomicBool,
@@ -309,9 +311,10 @@ pub(crate) struct Ctx {
     /// What a Python function's evaluation says about its answer: the fault's or the failure's detail (the engine's
     /// answer carries only the code).
     pub(crate) py_detail: Option<String>,
-    /// The inputs the gate let this evaluation compute over, as `<function> <receipt hash>`: asked once each (a
-    /// function's table answers every row from the same slices, and a row's reads are the table's).
-    pub(crate) gated: HashSet<String>,
+    /// What the gate let this evaluation compute over, by function: the terms (licence and signer) of its inputs, each
+    /// decided once. A refusal ends the evaluation and is not held, and nothing here outlives the evaluation: a changed
+    /// acceptance or declaration is judged by the next one.
+    pub(crate) gated: HashMap<String, HashSet<Arc<Terms>>>,
 }
 
 /// A listed name's refusal (spec-0.7.1 S3): the mesh that lists it (as its describe names it) and the detail a client
@@ -776,19 +779,41 @@ impl Shared {
 
     /// The gate's decision on an input receipt held in the store.
     fn gate_check(&self, function: &str, receipt_hash: &str) -> Result<(), EvalError> {
-        if receipt_hash.starts_with("slice:") {
-            return Ok(());
+        self.gate_check_all(function, std::iter::once(receipt_hash))
+    }
+
+    /// The gate's decision on input receipts held in the store, in order: decided once in an evaluation for each
+    /// (function, licence, signer), and a receipt is opened only when its licence and signer are not known, or to say
+    /// why it is refused.
+    fn gate_check_all<'h>(
+        &self,
+        function: &str,
+        receipt_hashes: impl Iterator<Item = &'h str>,
+    ) -> Result<(), EvalError> {
+        // The terms last let through: a slice's members mostly share them.
+        let mut last: Option<Arc<Terms>> = None;
+        for hash in receipt_hashes {
+            if hash.starts_with("slice:") {
+                continue;
+            }
+            if let Some(t) = self.terms.get(hash) {
+                if last.as_ref().is_some_and(|l| Arc::ptr_eq(l, &t)) {
+                    continue;
+                }
+                if noted(|c| c.gated.get(function).is_some_and(|g| g.contains(&t))) == Some(true) {
+                    last = Some(t);
+                    continue;
+                }
+            }
+            let Some(bytes) = self.store.receipt(hash) else { continue };
+            let Ok(r) = Receipt::from_json(&bytes) else { continue };
+            self.gate_receipt(function, &r)?;
+            let t = self.terms.put(hash, r.licence(), r.signer_host());
+            note(|c| {
+                c.gated.entry(function.to_string()).or_default().insert(t.clone());
+            });
+            last = Some(t);
         }
-        let key = format!("{function} {receipt_hash}");
-        if noted(|c| c.gated.contains(&key)) == Some(true) {
-            return Ok(());
-        }
-        let Some(bytes) = self.store.receipt(receipt_hash) else { return Ok(()) };
-        let Ok(r) = Receipt::from_json(&bytes) else { return Ok(()) };
-        self.gate_receipt(function, &r)?;
-        note(|c| {
-            c.gated.insert(key);
-        });
         Ok(())
     }
 
@@ -1522,9 +1547,7 @@ impl Inputs for Through<'_> {
             }
         }
         let mut members = self.inner.read_slice(fn_name, pattern)?;
-        for m in &members {
-            self.shared.gate_check(&self.function, &m.input.receipt_hash)?;
-        }
+        self.shared.gate_check_all(&self.function, members.iter().map(|m| m.input.receipt_hash.as_str()))?;
         // The fetched members the pattern takes (not held: the store's are read above).
         let fetched: Vec<Receipt> = noted(|c| {
             c.pending
@@ -1554,9 +1577,7 @@ impl Inputs for Through<'_> {
     fn read_versions(&mut self, fn_name: &str, args: &Args, from: &str, to: &str) -> Result<Vec<Input>, EvalError> {
         self.cell(fn_name, args)?;
         let vs = self.inner.read_versions(fn_name, args, from, to)?;
-        for i in &vs {
-            self.shared.gate_check(&self.function, &i.receipt_hash)?;
-        }
+        self.shared.gate_check_all(&self.function, vs.iter().map(|i| i.receipt_hash.as_str()))?;
         Ok(vs)
     }
 
