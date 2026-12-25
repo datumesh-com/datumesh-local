@@ -240,7 +240,7 @@ fn peer_home(label: &str, up: &common::Upstream) -> Home {
     let p = h.path.join("config.json");
     let mut v = read_config(&p);
     if let Value::Object(m) = &mut v {
-        m.retain(|(k, _)| k != "peers");
+        m.retain(|(k, _)| k != "peers" && k != "offline");
         m.push((
             "peers".to_string(),
             datumesh_core::json::parse(format!(r#"{{"{}": "{}"}}"#, common::HOST, up.origin).as_bytes()).unwrap(),
@@ -278,7 +278,8 @@ fn case_19_a_restricted_licence_input_fails_its_entry_and_the_rest_goes_on() {
     )
     .unwrap()]);
     let h = peer_home("warm-c19", &up);
-    let (code, out, _err) = h.warm(&fx_file(r#"["NOK", "GBP"]"#), common::DAY, &[]);
+    // ONLINE: the cells are fetched from the test upstream through the `peers` of the home's config
+    let (code, out, _err) = h.warm_online(&fx_file(r#"["NOK", "GBP"]"#), common::DAY, &[]);
     assert_eq!(code, 1, "{out}");
     let end = end_line(&out);
     let fs = failures(&end);
