@@ -9,6 +9,7 @@
 //!   was asked; it is right (99) when it was not asked; a figure above `top` gives 10 as well. The report's table: 20 for 12, 60 for 36.
 //! * form 2 (tests `form2_*`): `d` right, `p` right, `q` the fallback "10" (the right figure is "good"); on 0.6.0 to 0.7.0 `p` too.
 //! * the numbers of the report (`invoice_*`): price 20 where 12 is right, invoice 60 where 36 is right.
+//!
 //! The tests that are right on 0.7.1 (form 1 without the question; `d` and `p` of form 2) are guards: they must stay green.
 
 mod common;
