@@ -203,7 +203,7 @@ fn mcp_get_calc_and_whatif_over_the_limit_name_it_in_both_profiles() {
             let w = tool(
                 &srv,
                 "whatif",
-                &format!(r#"{{"request":{},"overrides":[{{"cell":{},"value":"2"}}]}}"#, q(WHOLE), q(cell)),
+                &format!(r#"{{"request":{},"overrides":[{{"cell":{},"value":"-1"}}]}}"#, q(WHOLE), q(cell)),
             );
             assert!(is_error(&w), "{profile:?}: {}", jcs(&w));
             names_the_limit(&everything(&w));

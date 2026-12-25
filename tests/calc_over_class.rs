@@ -192,8 +192,15 @@ fn another_hosts_class_is_fetched() {
     let dir = TempDir::new("calc-over-foreign");
     let clock = ManualClock::new("2026-12-01T00:00:00.000000Z");
     let r = Arc::new(common::resolver_at(&dir, &up, &clock));
-    let srv = McpServer::new(r);
+    let srv = McpServer::new(r.clone());
     let ask = |f: &str| tool(&srv, "calc", &format!(r#"{{"formula": {}, "asof": "{}"}}"#, q(f), common::ASOF));
     assert_eq!(value_of(&ask(&format!("sum({fc}/total(row: *))"))), "6");
     assert_eq!(value_of(&ask(&format!("count({fc}/total(row: *))"))), "2");
+    // `define` of a formula over that class (its class and list are fetched too), then a get of its cell: 6
+    let sig = json::parse(br#"{"args": {}, "order": [], "returns": {"type": "number", "unit": "1"}}"#).unwrap();
+    r.define_formula("local/ftot", &format!("sum({fc}/total(row: *))"), &sig).unwrap_or_else(|e| panic!("{e:?}"));
+    let got = r.get(&format!("local/ftot()?asof={}", common::ASOF)).unwrap();
+    assert_eq!(got.status, 200, "{}", String::from_utf8_lossy(&got.body));
+    let v = json::parse(&got.body).unwrap();
+    assert_eq!(v.get("receipt").and_then(|x| x.get("value")).and_then(Value::as_str), Some("6"));
 }

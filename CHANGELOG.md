@@ -2,14 +2,14 @@
 
 ## Unreleased: nothing written in a definition is passed over
 
-- **An inline method with a member it does not have is refused**, naming it and the ones there are (`{"stored": <signature>}` or
-  `{"formula", "signature", "applies_from"?}`), in `publish` and `define --class`. **A change for a file accepted until now:** 0.7.1 took
-  such a member in a `publish` file and ignored it, so a misspelt one defined something else without a word. Take it out.
-- **A class, function or formula line of a `publish` file with a member it does not have is refused**, with the line, the member and the
-  known ones (`bonud`: did you mean `bound`?), in `publish` and `publish --to-folder`. **A change for a file accepted until now:** it was
-  ignored, so a class with a misspelt `bound` began at once. Words about a function or a class go in a `catalog` line.
-- **A cell line is never refused for a member that is not read**; `publish` now warns, once for each such name, with how many lines
-  have it and the first (standard error, and `warnings` of the MCP tool). `valid` is one: it is worked out from the arguments.
+- **A member that is not read is told**, in `publish`, `publish --to-folder` and `define --class`: once for each name, with how many
+  places have it and the first (standard error, and `warnings` of the MCP tools). It was ignored without a word. `description` on a
+  function line is one (words about a function go in a `catalog` line), `valid` on a cell line another (it is worked out from the
+  arguments).
+- **A slip in a definition is refused**, on a class, function or formula line and in an inline method: a member that is a slip of a known
+  one (`bonud`: did you mean `bound`?), or one that says what is defined where it is not read (`applies_from` on a formula line,
+  `source` on a function line), with the line, the member and the known ones. **A change for a file accepted until now:** 0.7.1
+  ignored it, so a class with a misspelt `bound` began at once.
 - **A refusal names the line of the file as it is**, blank lines and formula lines counted.
 - **`applies_from` where there is nothing to apply from is refused**: a class without a parent, a method the parent does not have, a
   recorded method, a value that is no day.
@@ -19,7 +19,7 @@
 
 - **A test's `inputs` take `{"withdrawn": "<reason>"}`** for a cell, in the mesh's form and with its checks: the cell has no value in
   that test. So a function that reads itself and never lacks a value, such as a factorial, can have the test of its absent case that
-  a public mesh asks for, and be rooted and imported.
+  a public mesh asks for, and be rooted and imported. An input may name the function itself at its first definition.
 - **The check before a public publish counts a computed cell that comes to nothing as absent**, as the mesh does: a balance whose
   earlier day has no value was listed as missing its test.
 
@@ -28,7 +28,8 @@
 - **A subclass of another mesh that inherits a method can be read.** Its `describe` was refused (`E_DESCRIBE`, a fault of
   datumesh-core), and every read through the class said `E_NAME_UNBOUND`. The class that defines the inherited methods is now held
   with it; a subclass whose parent is not found that way is `E_INPUT_UNAVAILABLE`, naming the parent.
-- **A class or a name whose fetch failed says so** with its code, not `E_NAME_UNBOUND`.
+- **A class or a name whose fetch failed says so** with its code, not `E_NAME_UNBOUND`. A host that answers `404` for the name has
+  answered: the name is not bound there, as before.
 - **A method read by its cell URI or in a calculation first no longer locks its class out.** The home held the method's name by itself
   and then could not hold the class, so `N(keys).m()` and `describe N` failed from then on; homes in that state are cured too.
 
@@ -44,7 +45,7 @@
   list its objects (`extent.from`): the objects as recorded at the `asof`, or now, those of another host fetched as a slice of them
   is. A scenario's overrides add no object to the list. Another open argument needs its `extent`.
 - **`calc` ranges over a class's objects too** (`sum(<class>/m(k: *))`, `count`, a filter on the list), as a definition does; it
-  answered `E_FORMULA_UNBOUNDED`.
+  answered `E_FORMULA_UNBOUNDED`. The class of another host is fetched for it, in `calc` and in `define`, where only its method was.
 - **An override may say the day it applies from** (`"applies_from"` beside its formula, SPEC 16.3), in `define` and `publish`: before
   that day of the books the parent's method answers. The answer of `define` gives the days back (`applies_from`, only when there is one).
 - **A warning, never a refusal, when a class is defined again and loses its list**: a method of `extent.from` is another function

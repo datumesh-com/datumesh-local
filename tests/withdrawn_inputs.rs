@@ -98,6 +98,15 @@ fn a_test_with_a_withdrawn_input_defines_roots_and_imports() {
     assert_eq!(s(&receipt(&d.body), "value"), "6");
 }
 
+/// A plain value for the function's own cell as an input, at its first definition: `{"local/fact(n: 2)": "2"}`.
+#[test]
+fn a_plain_value_for_the_functions_own_cell_is_an_input_at_first_definition() {
+    let t = setup();
+    let extra = r#",{"call":"local/fact(n: 3)","inputs":{"local/fact(n: 2)":"2"},"expect":"6"}"#;
+    t.r.define_formula_with_tests("local/fact", FACT, &sig(), &tests(extra))
+        .unwrap_or_else(|e| panic!("a plain value as the input of the function's own cell: {e:?}"));
+}
+
 // (b) -------------------------------------------------------------------------------------------------------------------------
 
 fn refused(withdrawn_input: &str, text: &str) {

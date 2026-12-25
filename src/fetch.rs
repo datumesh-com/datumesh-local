@@ -182,6 +182,11 @@ pub(crate) fn code_name(e: &ClientError) -> &'static str {
     }
 }
 
+/// Whether the host's bindings resource answered `404`: it has no such name, which is its answer and no failure.
+pub(crate) fn no_such_binding(e: &ClientError) -> bool {
+    e.code == ErrorCode::InputUnavailable && e.detail.contains("?name=") && e.detail.ends_with(": status 404")
+}
+
 /// Records a failed read of the evaluation in progress.
 fn note_remote(c: &mut Ctx, e: &ClientError) {
     if is_rate_limited(e) {

@@ -156,7 +156,7 @@ impl CallEnv for Env<'_> {
             self.may_fetch(host, name)?;
             match s.import_name(name) {
                 Ok(_) => self.fetched.set(true),
-                Err(e) if e.code == ErrorCode::NameUnbound => {}
+                Err(e) if e.code == ErrorCode::NameUnbound || crate::fetch::no_such_binding(&e) => {}
                 Err(e) => return Err(self.failed(e)),
             }
         }
@@ -437,6 +437,10 @@ impl Shared {
                 }
             })
         })?;
+        // The host has no such name: an answer, not a failure.
+        if status == 404 {
+            return Ok(None);
+        }
         if status != 200 {
             return Err(ce(ErrorCode::InputUnavailable, format!("{url}: status {status}")));
         }
@@ -789,7 +793,9 @@ impl Resolver {
         s.index.hold_name(full, host, now)?;
         self.class_changed();
         let bound = before.as_deref() != Some(h.as_str());
-        Ok(crate::Defined { name: full.to_string(), fn_hash: h, bound, warnings: published.warnings })
+        // The one line is this library's own: no line of the class file is named.
+        let warnings = published.warnings.iter().map(|w| w.replace("(the first: line 1, ", "(the first: ")).collect();
+        Ok(crate::Defined { name: full.to_string(), fn_hash: h, bound, warnings })
     }
 
     /// describe (SPEC 16.8): `id` is a class name, a cell id, an object id, a short id or an
