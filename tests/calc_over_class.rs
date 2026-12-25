@@ -199,7 +199,8 @@ fn another_hosts_class_is_fetched() {
     // `define` of a formula over that class (its class and list are fetched too), then a get of its cell: 6
     let sig = json::parse(br#"{"args": {}, "order": [], "returns": {"type": "number", "unit": "1"}}"#).unwrap();
     r.define_formula("local/ftot", &format!("sum({fc}/total(row: *))"), &sig).unwrap_or_else(|e| panic!("{e:?}"));
-    let got = r.get(&format!("local/ftot()?asof={}", common::ASOF)).unwrap();
+    // no asof: the home's own definition is bound from its clock (2026-12-01), later than `common::ASOF`
+    let got = r.get("local/ftot()").unwrap();
     assert_eq!(got.status, 200, "{}", String::from_utf8_lossy(&got.body));
     let v = json::parse(&got.body).unwrap();
     assert_eq!(v.get("receipt").and_then(|x| x.get("value")).and_then(Value::as_str), Some("6"));
