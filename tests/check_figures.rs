@@ -218,7 +218,7 @@ fn plant(
         input_licences: vec!["CC0-1.0".to_string(); fns.len()],
     };
     let horizon = s.seq_horizon().unwrap();
-    s.put_computed_checked(&cell.id(), like.tx(), &h, &lineage, (horizon, "2026-12-24T00:00:00.000000Z")).unwrap();
+    s.put_computed_checked(&cell.id(), like.tx(), &h, &lineage, (horizon, "2026-11-30T00:00:00.000000Z")).unwrap();
     h
 }
 
@@ -231,9 +231,10 @@ fn kept_over_the_move(home: &Path, id: &str, k: usize) {
     let (_, a1) = get(home, &format!(r#"local/lina(id: "{id}")"#));
     let (_, b) = get(home, &format!(r#"local/linb(kb: "{id}")"#));
     let (_, honest) = get(home, &format!(r#"local/top(id: "{id}")"#));
-    put(home, "local/lina", "id", id, "2", &tx(k + 3));
     let like = receipt_of(&honest);
     let (ra, rb) = (receipt_of(&a1), receipt_of(&b));
+    // The figure was first worked out BEFORE a became 2 (born at the horizon then); only its check moves afterwards, by the store's own move
+    // (which keeps the mark good).
     plant(
         home,
         &like,
@@ -243,6 +244,10 @@ fn kept_over_the_move(home: &Path, id: &str, k: usize) {
         &[ra.cell().fn_hash.clone(), rb.cell().fn_hash.clone()],
         &[("local/lina", &ra.cell().fn_hash), ("local/linb", &rb.cell().fn_hash)],
     );
+    put(home, "local/lina", "id", id, "2", &tx(k + 3));
+    let s = store(home);
+    let h2 = s.seq_horizon().unwrap();
+    s.record_checked(&like.cell().id(), like.tx(), like.tx(), h2, "2026-12-24T00:00:00.000000Z").unwrap();
     put(home, "local/linc", "kc", id, "99", &tx(k + 4));
 }
 
