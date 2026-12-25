@@ -69,6 +69,7 @@ fn home() -> (TempDir, PathBuf) {
     )
     .unwrap();
     r.define_formula("local/above", "local/top(id: id)", &sig(SIG_ID)).unwrap();
+    r.define_formula("local/above2", "local/above(id: id)", &sig(SIG_ID)).unwrap();
     r.define_formula("local/e", r#"first(filter([local/lina(id: id)], v -> v = "good"))"#, &sig(SIG_ID)).unwrap();
     r.define_formula("local/d", "otherwise(local/e(id: id), local/linb(kb: id))", &sig(SIG_ID)).unwrap();
     r.define_formula("local/p", "local/d(id: id)", &sig(SIG_ID)).unwrap();
@@ -334,10 +335,26 @@ fn c2_a_spoiled_home_is_named_with_the_lowest() {
     assert_eq!(value_of(&wrong), "999", "setup: get gives the wrong value");
     let (_, above) = get(&home, r#"local/above(id: "u")"#);
     assert_eq!(value_of(&above), "999", "setup: the figure above is made from it");
+    let (_, above2) = get(&home, r#"local/above2(id: "u")"#);
+    assert_eq!(value_of(&above2), "999", "setup: and the figure two above it");
     let (code, v) = check(&home, &["--all"]);
     assert_eq!(code, 1, "{v:?}");
     let diffs = differences(&v);
-    assert!(diffs.len() >= 2, "the spoiled figure and the one above are named: {v:?}");
+    assert!(diffs.len() >= 3, "the spoiled figure and the two above are named: {v:?}");
+    let two_above = diffs
+        .iter()
+        .find(|d| str_of(d, "cell").is_some_and(|c| c.contains("above2")))
+        .unwrap_or_else(|| panic!("the figure two above is named: {v:?}"));
+    let lowest = two_above.get("lowest").unwrap_or_else(|| panic!("a figure two above names `lowest`: {two_above:?}"));
+    assert!(
+        str_of(lowest, "cell").is_some_and(|c| c.contains("local/top")),
+        "`lowest` is the spoiled figure: {two_above:?}"
+    );
+    assert_eq!(
+        (str_of(lowest, "held").as_deref(), str_of(lowest, "anew").as_deref()),
+        (Some("999"), Some("10")),
+        "{two_above:?}"
+    );
     for d in &diffs {
         assert_eq!(str_of(d, "held").as_deref(), Some("999"), "{d:?}");
         assert_eq!(str_of(d, "anew").as_deref(), Some("10"), "{d:?}");
