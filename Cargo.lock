@@ -707,7 +707,7 @@ dependencies = [
 [[package]]
 name = "datumesh-http"
 version = "0.7.1"
-source = "git+https://github.com/datumesh-com/datumesh-http?rev=e63f055d2fe22d5af8e8aba526624e5d7debb7c5#e63f055d2fe22d5af8e8aba526624e5d7debb7c5"
+source = "git+https://github.com/datumesh-com/datumesh-http?rev=c3326f1f632b0851f7c3e51d6d297424ebb6fec0#c3326f1f632b0851f7c3e51d6d297424ebb6fec0"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
