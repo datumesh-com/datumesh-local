@@ -98,5 +98,5 @@ features = ["resolver"]
 datumesh-core = { git = "https://github.com/datumesh-com/datumesh-core", rev = "043c88ba6e2fa4f1fd8635917ff1460dd9a3c942" }
 datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "4aae4afbbd04365ffad9eb1bea1c37805dc681ce" }
 datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "86da065ff2ecc7ed554bc7bb71f2854de5af295a" }
-datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "288fcbd7a568628531498ab64bfc58b18d6c1f8b" }
-datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "ba50d06fcaa3f7314dddf56198eaa59c5f4a6948" }
+datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "868fe5588484fd056194b7b8062cad1f1e069c6e" }
+datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "d0cbe1d462bc9c0d5ea3d821915e06fe17a84b57" }
