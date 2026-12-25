@@ -193,6 +193,11 @@ fn cell_with_id(like: &Receipt, id: &str) -> datumesh_core::Cell {
     c
 }
 
+/// The full name of a receipt's function (`local.invalid/lina`): the form a check's names are in, which the store resolves.
+fn full(r: &Receipt) -> String {
+    format!("{}/{}", r.cell().ns, r.cell().fn_name)
+}
+
 fn plant(
     home: &Path,
     like: &Receipt,
@@ -238,37 +243,74 @@ fn plant(
 /// The kept-over-the-move store state of 0.7.1 for the figure `local/top(id: <id>)`: a 1, b 10, c 10, then a 2 (the figure kept: its receipt
 /// cites the old a and b, its check names only the functions of a and b, born after a 2), then c 99. `k` is the first free second of txs.
 fn kept_over_the_move(home: &Path, id: &str, k: usize) {
-    put(home, "local/lina", "id", id, "1", &tx(k));
-    put(home, "local/linb", "kb", id, "10", &tx(k + 1));
-    put(home, "local/linc", "kc", id, "10", &tx(k + 2));
-    let (_, a1) = get(home, &format!(r#"local/lina(id: "{id}")"#));
-    let (_, b) = get(home, &format!(r#"local/linb(kb: "{id}")"#));
-    // The receipt's shape comes from an honest figure of ANOTHER id (the figure planted is the one the store must not hold already: a second
-    // receipt at its key is a Conflict).
-    let shape = format!("{id}-shape");
-    put(home, "local/lina", "id", &shape, "1", &tx(k));
-    put(home, "local/linb", "kb", &shape, "10", &tx(k + 1));
-    put(home, "local/linc", "kc", &shape, "10", &tx(k + 2));
-    let (_, honest) = get(home, &format!(r#"local/top(id: "{shape}")"#));
-    let like = receipt_of(&honest);
-    let cell = cell_with_id(&like, id);
-    let (ra, rb) = (receipt_of(&a1), receipt_of(&b));
-    // The figure was first worked out BEFORE a became 2 (born at the horizon then); only its check moves afterwards, by the store's own move
-    // (which keeps the mark good).
-    plant(
-        home,
-        &like,
-        cell.clone(),
-        "10",
-        vec![ra.hash().to_string(), rb.hash().to_string()],
-        &[ra.cell().fn_hash.clone(), rb.cell().fn_hash.clone()],
-        &[("local/lina", &ra.cell().fn_hash), ("local/linb", &rb.cell().fn_hash)],
-    );
-    put(home, "local/lina", "id", id, "2", &tx(k + 3));
+    kept_over_the_moves(home, &[id], k);
+}
+
+/// The same for several ids, in PHASES over all of them (each later write of `lina` or `linb` moves the function's high-water that every earlier
+/// figure's check names, so one id after the other would leave the earlier checks out of date, and `get` would work them out right): all rows and
+/// shapes, all plants, all `a` = 2, then every check moved to the horizon taken AFTER the last write to `lina` and `linb`, and last all `c` = 99.
+fn kept_over_the_moves(home: &Path, ids: &[&str], k: usize) {
+    struct Planted {
+        cell: datumesh_core::Cell,
+        tx: String,
+    }
+    // Phase 1: every id's rows, and the shape's rows (an honest figure of another id gives the receipt its form).
+    for id in ids {
+        let shape = format!("{id}-shape");
+        for who in [*id, shape.as_str()] {
+            put(home, "local/lina", "id", who, "1", &tx(k));
+            put(home, "local/linb", "kb", who, "10", &tx(k + 1));
+            put(home, "local/linc", "kc", who, "10", &tx(k + 2));
+        }
+    }
+    // Phase 2: every figure planted (born at the horizon now: before any `a` = 2).
+    let mut planted = Vec::new();
+    for id in ids {
+        let (_, a1) = get(home, &format!(r#"local/lina(id: "{id}")"#));
+        let (_, b) = get(home, &format!(r#"local/linb(kb: "{id}")"#));
+        let shape = format!("{id}-shape");
+        let (_, honest) = get(home, &format!(r#"local/top(id: "{shape}")"#));
+        let like = receipt_of(&honest);
+        let cell = cell_with_id(&like, id);
+        let (ra, rb) = (receipt_of(&a1), receipt_of(&b));
+        plant(
+            home,
+            &like,
+            cell.clone(),
+            "10",
+            vec![ra.hash().to_string(), rb.hash().to_string()],
+            &[ra.cell().fn_hash.clone(), rb.cell().fn_hash.clone()],
+            &[(full(&ra).as_str(), &ra.cell().fn_hash), (full(&rb).as_str(), &rb.cell().fn_hash)],
+        );
+        planted.push(Planted { cell, tx: like.tx().to_string() });
+    }
+    // Phase 3: every `a` becomes 2, and every check moves to the horizon after the last of those writes.
+    for id in ids {
+        put(home, "local/lina", "id", id, "2", &tx(k + 3));
+    }
     let s = store(home);
     let h2 = s.seq_horizon().unwrap();
-    s.record_checked(&cell.id(), like.tx(), like.tx(), h2, "2026-12-24T00:00:00.000000Z").unwrap();
-    put(home, "local/linc", "kc", id, "99", &tx(k + 4));
+    for p in &planted {
+        s.record_checked(&p.cell.id(), &p.tx, &p.tx, h2, "2026-12-24T00:00:00.000000Z").unwrap();
+    }
+    // Phase 4: `c` = 99 (not named by any check).
+    for id in ids {
+        put(home, "local/linc", "kc", id, "99", &tx(k + 4));
+    }
+}
+
+/// A copy of a directory tree (files and directories).
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &target);
+        } else {
+            std::fs::copy(e.path(), &target).unwrap();
+        }
+    }
 }
 
 fn tables(home: &Path) -> Vec<String> {
@@ -354,7 +396,7 @@ fn c2_a_spoiled_home_is_named_with_the_lowest() {
         "999",
         vec![ra.hash().to_string(), rb.hash().to_string()],
         &[ra.cell().fn_hash.clone(), rb.cell().fn_hash.clone()],
-        &[("local/lina", &ra.cell().fn_hash), ("local/linb", &rb.cell().fn_hash)],
+        &[(full(&ra).as_str(), &ra.cell().fn_hash), (full(&rb).as_str(), &rb.cell().fn_hash)],
     );
     let (_, wrong) = get(&home, r#"local/top(id: "u")"#);
     assert_eq!(value_of(&wrong), "999", "setup: get gives the wrong value");
@@ -372,7 +414,7 @@ fn c2_a_spoiled_home_is_named_with_the_lowest() {
         .unwrap_or_else(|| panic!("the figure two above is named: {v:?}"));
     let lowest = two_above.get("lowest").unwrap_or_else(|| panic!("a figure two above names `lowest`: {two_above:?}"));
     assert!(
-        str_of(lowest, "cell").is_some_and(|c| c.contains("local/top")),
+        str_of(lowest, "cell").is_some_and(|c| c.contains("/top?")),
         "`lowest` is the spoiled figure: {two_above:?}"
     );
     assert_eq!(
@@ -451,8 +493,15 @@ fn c6_the_sample_leans_to_the_figures_with_an_if() {
     put_rows(&home, 2000, &tx(1));
     let (code, _) = get(&home, "local/plainsum()");
     assert_eq!(code, 0, "the 2,000 plain figures are held");
-    for i in 0..10 {
-        kept_over_the_move(&home, &format!("k{i}"), 10 + i * 10);
+    let ids: Vec<String> = (0..10).map(|i| format!("k{i}")).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    kept_over_the_moves(&home, &refs, 10);
+    // Setup: with the good marks `get` is wrong (10) for each of the ten, asked on a COPY of the home so that what is checked stays as it is.
+    let copy = TempDir::new("check-figures-copy");
+    copy_dir(&home, &copy.path().join("home"));
+    for id in &ids {
+        let (code, v) = get(&copy.path().join("home"), &format!(r#"local/top(id: "{id}")"#));
+        assert_eq!((code, value_of(&v).as_str()), (0, "10"), "setup: get of {id} is wrong, 10");
     }
     let (code, v) = check(&home, &["--sample", "40", "--seed", "5"]);
     assert_eq!(code, 1, "{v:?}");
