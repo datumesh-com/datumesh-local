@@ -15,6 +15,7 @@
 //!   whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
 //!                                      a scenario (never a fact): exit 0 for one, 3 otherwise
 //!   refresh                            re-pull the latest versions of what is held
+//!   warm <file> --day <date>           ask the pack's regular figures, in parts under the limit, and keep them (provisional)
 //!   export [--out <file>]              the working set as a bundle (stdout by default)
 //!   import <file> [--trust-key <key id>]...
 //!   verify <file or ->                 SPEC 10.1 with this machine's keys
@@ -57,7 +58,7 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 /// The test mesh: the forward mesh of a home made before 0.5.1 (its configuration is not rewritten).
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
-const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|run|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
+const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|run|publish|check-folder|describe|explain|find|prefetch|whatif|refresh|warm|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
   get <request>...
   calc <formula> [--asof <instant>] [--remote]
   units [query] [--json] [--path]   the units of spec-0.7.3 with their meanings
@@ -76,6 +77,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   prefetch <slice or function>... [--page <n>] [--blobs]
   whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
   refresh
+  warm <file> --day <date> [--list] [--only <entry>] [--first-part <days>]   ask the pack's regular figures (figures/1) so that they are kept
   export [--out <file>]
   import <file> [--trust-key <key id>]...
   verify <file or ->
@@ -87,7 +89,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   root --namespace <ns> --key <file> [--export <file>] <name>...
   allow <add|list|remove> [<domain>]   the allowlist in config.json (comments kept)
   peers <add|list|remove> [<host> [<origin>]]   the peers in config.json: the origin that serves a host's files (peers --help)
-  offline (no network needed): units, define, calc, get, describe, explain, export, import, verify, key, publish, check-folder, licence, trust, allow, peers
+  offline (no network needed): units, define, calc, get, warm, describe, explain, export, import, verify, key, publish, check-folder, licence, trust, allow, peers
   <command> --help (or help <command>) says how a command is used; help formula prints the formula language's reference page.
   (a read fetches the foreign slices it needs, up to slice_fetch_max members per evaluation in config.json,
    default 50000; past it E_SLICE_FETCH_LIMIT, and prefetch holds a slice first;
@@ -489,6 +491,7 @@ fn help_target(args: &[String]) -> String {
         "prefetch",
         "whatif",
         "refresh",
+        "warm",
         "export",
         "import",
         "import-table",
@@ -1194,6 +1197,30 @@ fn run_inner(
                 ]),
             )?;
             Ok(if f.failed.is_empty() { 0 } else { 3 })
+        }
+        "warm" => {
+            let a = Args::parse(rest, &["--day", "--only", "--first-part"], &["--list"])?;
+            let [file] = a.positional.as_slice() else {
+                return Err(Failure::Usage("warm: one file".into()));
+            };
+            let day = a.value("--day").ok_or_else(|| {
+                Failure::Usage("warm: --day <date> is needed (the file holds no date of today)".into())
+            })?;
+            let first: usize = match a.value("--first-part") {
+                Some(n) => n.parse().map_err(|_| Failure::Usage("--first-part: a whole number of days".into()))?,
+                None => 0,
+            };
+            let text = std::fs::read_to_string(file).map_err(|e| Failure::Usage(format!("{file}: {e}")))?;
+            let plan = r.warm_plan(&text, day, a.value("--only")).map_err(Failure::Usage)?;
+            if a.has("--list") {
+                jline(out, plan.to_json())?;
+                return Ok(0);
+            }
+            let report = r.warm_run(&plan, first, &mut |line| {
+                let _ = writeln!(err, "{line}");
+            });
+            jline(out, report.to_json())?;
+            Ok(if report.failures.is_empty() && report.hit_limit.is_empty() { 0 } else { 1 })
         }
         "export" => {
             let a = Args::parse(rest, &["--out"], &[])?;

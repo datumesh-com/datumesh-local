@@ -73,10 +73,29 @@ pub struct Config {
     /// The megabytes of answers and lists the engine keeps between requests (config member `kept_mb`, environment
     /// `DATUMESH_KEPT_MB`; a whole number, 1 MB = 1,048,576 bytes; 0 keeps nothing). Default 256. Provisional.
     pub kept_mb: usize,
+    /// The steps one question may take (config member `fuel`; a whole number above 0). Default 10,000,000 (SPEC 15.12). A test
+    /// switch: it exists only in a build with the cargo feature `test-switches`, which no release has; elsewhere the member is
+    /// unknown and the file is refused. There is no environment variable for it.
+    #[cfg(feature = "test-switches")]
+    pub fuel: u64,
 }
+
+/// The default of the `fuel` test switch: the engine's, 10,000,000 steps (SPEC 15.12).
+#[cfg(feature = "test-switches")]
+const DEFAULT_FUEL: u64 = 10_000_000;
 
 /// The default of [`Config::kept_mb`].
 pub const DEFAULT_KEPT_MB: usize = 256;
+
+/// A whole number of steps above 0 (`fuel`, a test switch).
+#[cfg(feature = "test-switches")]
+fn fuel_value(text: &str, what: &str) -> Result<u64, Error> {
+    text.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| Error::Config(format!("{what}: not a whole number of steps above 0")))
+}
 
 /// A whole number of megabytes that fits a byte count (`kept_mb`, `DATUMESH_KEPT_MB`).
 fn kept_mb_value(text: &str, what: &str) -> Result<usize, Error> {
@@ -230,6 +249,8 @@ impl Config {
             slice_fetch_max: 50_000,
             python_fuel: crate::python::DEFAULT_FUEL,
             kept_mb: DEFAULT_KEPT_MB,
+            #[cfg(feature = "test-switches")]
+            fuel: DEFAULT_FUEL,
         };
         let m = v.as_object().ok_or_else(|| Error::Config(format!("{}: not an object", path.display())))?;
         let path_of = |x: &Value, k: &str| -> Result<Option<PathBuf>, Error> {
@@ -320,6 +341,10 @@ impl Config {
                         .and_then(|n| n.parse::<u64>().ok())
                         .filter(|n| *n > 0)
                         .ok_or_else(|| Error::Config("python_fuel: not a positive whole number".into()))?;
+                }
+                #[cfg(feature = "test-switches")]
+                "fuel" => {
+                    c.fuel = fuel_value(x.as_number_text().unwrap_or("-"), "fuel")?;
                 }
                 "kept_mb" => {
                     c.kept_mb = kept_mb_value(x.as_number_text().unwrap_or("-"), "kept_mb")?;
