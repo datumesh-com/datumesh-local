@@ -28,6 +28,9 @@
 - **A value recorded before** is not answered and not calculated with, in a formula or a Python function: `E_RETURN_TYPE`.
   Publish it again with its declared type; the new version answers.
 
+- **A chain or a label over such a value says so.** A link refused for its value (`x.link().rate()`) was answered as if the
+  name were not bound.
+
 ## Unreleased: a list of worked-out figures
 
 - **`get` answers a slice of a computed method** whose definition lists the ids of its open arguments (`extent`), such as

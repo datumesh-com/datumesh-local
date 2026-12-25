@@ -378,7 +378,7 @@ fn upstream_with_a_wrong_link() -> Upstream {
         .asof(TV)
         .tx(TV)
         .issued(TV)
-        .publisher(&format!("{HOST}/ecb"))
+        .publisher(&ns)
         .signer_host(HOST)
         .licence("CC0-1.0")
         .summary("A link.")
@@ -417,7 +417,7 @@ fn a_chain_without_an_asof_keeps_the_foreign_link_it_fetched() {
 /// fetch checks every version's value against its function (`check_return_value`, datumesh-http `foreign.rs`) and answers
 /// `E_KEY_ENCODING`, with no value, before anything is written; offline afterwards nothing of it is held. (The formula fault
 /// `E_FORMULA_DISPATCH_KEY` is for such a link already in this machine's own store; no test of that here, the class and its
-/// method would have to be bound locally first.) The code is read from the library, not run.
+/// method would have to be bound locally first.)
 #[test]
 fn a_key_outside_the_declared_classes_is_refused_when_fetched() {
     let up = upstream_with_a_wrong_link();
