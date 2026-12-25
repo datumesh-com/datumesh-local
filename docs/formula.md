@@ -6,7 +6,7 @@ prints this page. A body has no clock, no randomness and no loop: iteration is o
 lookups and scans. A function returns one scalar.
 
 ```text
-offline (no network needed): units, define, calc, get, describe, explain, export, import, verify, key, publish, check-folder, licence, trust, allow, peers
+offline (no network needed): units, define, calc, get, warm, describe, explain, export, import, verify, key, publish, check-folder, licence, trust, allow, peers
 ```
 
 The commands on that line need no network: with `--offline` they read only this machine's store and files (and `publish`

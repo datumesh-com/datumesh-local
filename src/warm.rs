@@ -189,11 +189,7 @@ impl Resolver {
 
     /// The members of a slice read of `method` with the key values `fixed` (and every other argument open), pages
     /// followed: for each, its call's arguments and its value (the lexical text).
-    fn warm_members(
-        &self,
-        method: &str,
-        fixed: &[(String, String)],
-    ) -> Result<Vec<(Vec<(String, String)>, String)>, String> {
+    fn warm_members(&self, method: &str, fixed: &[(String, String)]) -> Result<Vec<Member>, String> {
         let d = self.warm_function(method)?;
         let mut parts = Vec::new();
         for (k, ad) in &d.signature.args {
@@ -222,7 +218,7 @@ impl Resolver {
                     .iter()
                     .filter_map(|(k, a)| a.scalar().map(|v| (k.clone(), v.lexical().to_string())))
                     .collect();
-                out.push((args, value));
+                out.push(Member { args, value });
             }
             match v.get("next").and_then(|n| n.get("request")).and_then(Value::as_str) {
                 Some(next) => request = next.to_string(),
@@ -352,7 +348,8 @@ impl Resolver {
                 }
             } else if let Some(Value::String(m)) = rule.get("given_by") {
                 let m = aliases.expand(m);
-                for (_, value) in self.warm_members(&m, &keys)? {
+                for member in self.warm_members(&m, &keys)? {
+                    let value = member.value;
                     if let Some(z) = day_number(&value).filter(|z| (start..=today).contains(z)) {
                         list.insert(z);
                     }
@@ -445,14 +442,14 @@ impl Resolver {
                 Some(o @ Value::Object(_)) => {
                     only_members(o, &["has", "where", "is"], &format!("{name}: objects"))?;
                     if let Some(Value::String(h)) = o.get("has") {
-                        for (call, _) in self.warm_members(&aliases.expand(h), &fixed_keys)? {
-                            objects.extend(last_keys(&call));
+                        for member in self.warm_members(&aliases.expand(h), &fixed_keys)? {
+                            objects.extend(last_keys(&member.args));
                         }
                     } else if let (Some(Value::String(w)), Some(is)) = (o.get("where"), o.get("is")) {
                         let want = key_text(is)?;
-                        for (call, value) in self.warm_members(&aliases.expand(w), &fixed_keys)? {
-                            if value == want {
-                                objects.extend(last_keys(&call));
+                        for member in self.warm_members(&aliases.expand(w), &fixed_keys)? {
+                            if member.value == want {
+                                objects.extend(last_keys(&member.args));
                             }
                         }
                     } else {
@@ -636,7 +633,7 @@ impl Resolver {
         class_name: &str,
         class: &ClassDescriptor,
         fixed_keys: &[(String, String)],
-        last_keys: &dyn Fn(&[(String, String)]) -> Option<Vec<String>>,
+        last_keys: LastKeys<'_>,
         objects: &mut Vec<Vec<String>>,
         notes: &mut Vec<String>,
     ) -> Result<(), String> {
@@ -680,8 +677,8 @@ impl Resolver {
             }
         };
         for f in from {
-            for (call, _) in self.warm_members(&f, fixed_keys)? {
-                objects.extend(last_keys(&call));
+            for member in self.warm_members(&f, fixed_keys)? {
+                objects.extend(last_keys(&member.args));
             }
         }
         Ok(())
@@ -851,6 +848,15 @@ fn product(lists: &[Vec<String>]) -> Vec<Vec<String>> {
     }
     out
 }
+
+/// A member of a slice read: the arguments of its call (names and lexical values) and its value (lexical text).
+struct Member {
+    args: Vec<(String, String)>,
+    value: String,
+}
+
+/// The key values an object has from the arguments of a cell's call, in class order; `None` when one is missing.
+type LastKeys<'a> = &'a dyn Fn(&[(String, String)]) -> Option<Vec<String>>;
 
 /// The outcome of one question.
 enum Asked {
