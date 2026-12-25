@@ -136,13 +136,10 @@ pub(crate) fn publish_to_folder(
             }
         }
     }
-    // A definition line's member that is not read is refused; a cell line's is told, once for each name.
+    // A member that is not read is told, once for each name; a definition's that is a slip of a known one is refused.
     let mut unread = datumesh_http::publish::UnreadMembers::default();
-    for (l, at) in lines.iter().zip(&places) {
-        datumesh_http::publish::check_definition_line(l).map_err(|e| Error::Request(format!("{at}: {e}")))?;
-        if l.get("cell").is_some() {
-            unread.see(l, || at.clone());
-        }
+    for (l, at) in lines.iter_mut().zip(&places) {
+        unread.take(l, || at.clone()).map_err(|e| Error::Request(format!("{at}: {e}")))?;
     }
     // Without --own, every cell line says where its data came from (a relay's `source`); checked before a key is made.
     if !own {

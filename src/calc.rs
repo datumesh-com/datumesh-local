@@ -474,10 +474,26 @@ impl Resolver {
         }
     }
 
+    /// The definition of `name` (see [`Resolver::calc_defined`]); a read over the objects of another host's class is tried
+    /// again with the class held.
+    fn calc_definition(&self, name: &str, canonical: &str, now: &str) -> Result<Definition, Error> {
+        match self.calc_defined(name, canonical, now) {
+            Err(Error::Client { code, detail }) if code == Code::Unbounded.as_str() => {
+                let read = datumesh_formula::read_names(canonical).unwrap_or_default();
+                if Callees::new(&self.shared).hold_lists(read.iter().map(String::as_str))? {
+                    self.calc_defined(name, canonical, now)
+                } else {
+                    Err(Error::Client { code, detail })
+                }
+            }
+            other => other,
+        }
+    }
+
     /// The definition of `name` (a formula with no arguments), its return type and unit inferred:
     /// the body is compiled against its callees as they are bound now (nothing is bound), and the
     /// result is declared as the function's returns, which the definition then checks (15.2 to 15.10).
-    fn calc_definition(&self, name: &str, canonical: &str, now: &str) -> Result<Definition, Error> {
+    fn calc_defined(&self, name: &str, canonical: &str, now: &str) -> Result<Definition, Error> {
         let s = &self.shared;
         let aliases = self.aliases_at(None).bare();
         let ast = datumesh_formula::canonical_ast(canonical, None).map_err(formula_error)?;
