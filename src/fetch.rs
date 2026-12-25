@@ -402,6 +402,8 @@ thread_local! {
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
     /// The instant the evaluation in progress reads at (the request's as-of), if it has one.
     static EVAL_AT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The function a receipt was last checked against (`Shared::check_value`), by its hash: a slice's are all one's.
+    static RETURNS: RefCell<Option<(String, std::rc::Rc<datumesh_core::FunctionDescriptor>)>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` with `at` as the instant its input fetches read at: a request's as-of is the instant of every input it reads
@@ -729,7 +731,35 @@ impl Shared {
         self.store.put_version(id, tx, &h).map_err(store_err)
     }
 
+    /// A value is of its function's type (8.1): a receipt another host serves or a bundle carries is held to its
+    /// function's descriptor before it is stored, and refused with the code and the cell. One whose descriptor is not held
+    /// here cannot be checked, and is not read by an evaluation, which needs the descriptor too.
+    pub(crate) fn check_value(&self, r: &Receipt) -> Result<(), ClientError> {
+        let hash = &r.cell().fn_hash;
+        let held = RETURNS.with(|c| c.borrow().as_ref().filter(|(h, _)| h == hash).map(|(_, d)| d.clone()));
+        let d = match held {
+            Some(d) => d,
+            None => {
+                let Some(bytes) = self.store.descriptor(hash) else { return Ok(()) };
+                let d =
+                    parse_signature_of(&bytes).map_err(|e| ClientError { code: e.code(), detail: e.to_string() })?;
+                let d = std::rc::Rc::new(d);
+                RETURNS.with(|c| *c.borrow_mut() = Some((hash.clone(), d.clone())));
+                d
+            }
+        };
+        // The rule is for recorded values: a computed one is its evaluation's, typed there.
+        if d.lang != "stored" {
+            return Ok(());
+        }
+        datumesh_core::check_return_value(&d, r.value()).map_err(|e| ClientError {
+            code: e.code(),
+            detail: format!("{}: {}", crate::resolver::call_form(r.cell()), e.detail()),
+        })
+    }
+
     pub(crate) fn import_receipt(&self, r: &Receipt, stored: bool, slice: Option<&str>) -> Result<bool, ClientError> {
+        self.check_value(r)?;
         let bytes = datumesh_http::publish::receipt_json(r);
         self.ensure_namespace(r.signer_host())?;
         let h = self.store.put_receipt(&bytes).map_err(store_err)?;

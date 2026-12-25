@@ -480,9 +480,17 @@ pub(crate) fn check_folder(folder: &Path, host: &str) -> Result<FolderCheck, Err
             Ok(v) if !descriptors.contains(&v.cell.fn_hash) => {
                 failures.push(format!("{rel}: E_DESCRIPTOR_MISSING its descriptor is not in the folder"))
             }
-            Ok(_) => {
+            Ok(v) => {
                 let before = failures.len();
                 check_inputs(rel, bytes, &files, &good, &mut failures);
+                // A value is of its function's type (8.1); a withdrawal has none.
+                let d = files.get(&format!("descriptors/{}.json", v.cell.fn_hash));
+                let d = d.and_then(|d| crate::fetch::parse_signature_of(d).ok());
+                if let (Some(d), Ok(r)) = (d.filter(|d| d.lang == "stored"), datumesh_core::Receipt::from_json(bytes)) {
+                    if let Err(e) = datumesh_core::check_return_value(&d, r.value()) {
+                        failures.push(format!("{rel}: {} {}", e.code(), e.detail()));
+                    }
+                }
                 if failures.len() == before {
                     check.verified += 1;
                 }

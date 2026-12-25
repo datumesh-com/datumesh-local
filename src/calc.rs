@@ -666,6 +666,19 @@ impl Resolver {
             }
             held
         };
+        // A value recorded before the rule of 8.1, of another type than its function's, is not served.
+        let ty = t.bound.descriptor.signature.returns.ty;
+        if let Some(bad) = values.iter().find(|m| m.receipt.value().ty() != ty) {
+            return Err(Error::Client {
+                code: ErrorCode::ReturnType.as_str().into(),
+                detail: format!(
+                    "{}: the function returns {}, and the value held is of type {}",
+                    call_form(&bad.cell),
+                    ty.as_str(),
+                    bad.receipt.value().ty().as_str()
+                ),
+            });
+        }
         let out = slice_body(&t, values, &asof, page, per_page, self.calc_reads(&t, &asof)?);
         let source = match s.files_host(&host).ok().flatten() {
             Some(files) => Source::Files { origin: files.origin() },

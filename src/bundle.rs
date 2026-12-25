@@ -408,6 +408,11 @@ impl Resolver {
                 out.quarantined.push(r.hash().to_string());
                 continue;
             }
+            // A value is of its function's type (8.1): the descriptors are stored above.
+            if let Err(e) = s.check_value(&r) {
+                out.failed.push(format!("receipt {}: {}: {}", r.hash(), e.code.as_str(), e.detail));
+                continue;
+            }
             match store.put_receipt(text.as_bytes()) {
                 Ok(h) => {
                     s.index.release(&h)?;

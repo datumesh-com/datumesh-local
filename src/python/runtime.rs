@@ -533,6 +533,25 @@ impl Gate<'_> {
         }
     }
 
+    /// A stored value read of `full` is of its declared type (8.1), or the evaluation ends with `E_RETURN_TYPE`, which the
+    /// script cannot catch.
+    fn typed(&mut self, what: &str, full: &str, declared: Type, value: &Scalar) -> Result<(), Fail> {
+        if value.ty() == declared {
+            return Ok(());
+        }
+        let detail = format!(
+            "{full} returns {}, and a stored value of it is of type {}",
+            declared.as_str(),
+            value.ty().as_str()
+        );
+        self.pending.get_or_insert(EvalError::InvalidInput(datumesh_core::Error::new(
+            datumesh_core::ErrorCode::ReturnType,
+            "$.value",
+            detail.clone(),
+        )));
+        Err(Fail { code: "E_PY_GATE", detail: format!("{what}: {detail}") })
+    }
+
     /// One gate call, and the digest of what it gave (what a replay compares).
     fn exec(&mut self, kind: &str, name: &str, args_json: &str) -> Result<(Out, String), Fail> {
         self.exec_for(kind, name, args_json, true)
@@ -583,6 +602,9 @@ impl Gate<'_> {
                 pattern.insert(k.clone(), p);
             }
             let members = self.inputs.read_slice(&full, &pattern).map_err(|e| self.engine_error(&what, e))?;
+            for m in &members {
+                self.typed(&what, &full, target.signature.returns.ty, &m.input.value)?;
+            }
             if !text {
                 let mut digest = String::new();
                 for m in &members {
@@ -620,6 +642,7 @@ impl Gate<'_> {
             cell_args.insert(k.clone(), Arg::Value(s));
         }
         let input = self.inputs.read_cell(&full, &cell_args).map_err(|e| self.engine_error(&what, e))?;
+        self.typed(&what, &full, target.signature.returns.ty, &input.value)?;
         if kind == "blob" {
             let Scalar::Blob(b) = &input.value else {
                 return Err(fail(format!("{what}: the cell's value is a {}, not a blob", input.value.ty().as_str())));
