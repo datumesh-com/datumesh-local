@@ -97,6 +97,6 @@ features = ["resolver"]
 [patch.crates-io]
 datumesh-core = { git = "https://github.com/datumesh-com/datumesh-core", rev = "11a79c83f02a237536006b8ae1209b97c9ea6813" }
 datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "51a0d71b685700772e63188c80fb43a8be709b26" }
-datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "0f1792a9b8fd05f5dcade406f8c043358422cfda" }
-datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "ac0dd59d1b657dfe7523c412dea93e5046afbb5d" }
-datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "e936e1d0f1470e28a4c556e24ef04d1ef181d756" }
+datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "0455e444b7856e70927285bd1e179af522d4dde5" }
+datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "b7e0ac3b50a17d1d9beebd92cee3919c83305682" }
+datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "69f5d1b23b76a2786b51b9a27c55da93336f4e9a" }
