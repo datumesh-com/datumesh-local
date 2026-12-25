@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 
 use datumesh_core::json::{self, Value};
 use datumesh_core::{lexical, Answer, AnswerOutcome, Arg, Cell, CellRef, ErrorCode, Manifest, Receipt, Slice, Type};
-use datumesh_formula::definition::{define_function, Callees as FormulaCallees, Definition};
+use datumesh_formula::definition::{add_object_lists, define_function, Callees as FormulaCallees, Definition};
 use datumesh_formula::{Ast, Code, DefineError, Env, Node, ReadArg, Signature};
 
 use crate::computed_slice::{next_page, omitted_text};
@@ -244,7 +244,10 @@ fn inferred_returns(
     name: &str,
     canonical: &str,
     functions: &[(String, Value)],
+    callees: &Callees<'_>,
+    now: &str,
 ) -> Result<(String, Option<String>), Error> {
+    let mut held: Option<Env> = None;
     for ty in RETURNS {
         let sig = obj(vec![
             ("args", Value::Object(Vec::new())),
@@ -252,11 +255,25 @@ fn inferred_returns(
             ("returns", obj(vec![("type", js(ty))])),
         ]);
         let signature = Signature::from_value(&sig).map_err(|e| Error::Define(e.0))?;
-        let mut env = Env::new(name, signature);
-        for (fn_name, descriptor) in functions {
-            env.add_function(fn_name, descriptor).map_err(|e| Error::Define(e.0))?;
-        }
-        match datumesh_formula::define(canonical, &env) {
+        let env = match &mut held {
+            Some(env) => {
+                env.signature = signature;
+                env
+            }
+            None => {
+                let mut env = Env::new(name, signature);
+                for (fn_name, descriptor) in functions {
+                    env.add_function(fn_name, descriptor).map_err(|e| Error::Define(e.0))?;
+                }
+                // How the objects of the classes read are listed, as a definition has it (15.13, 16.1).
+                add_object_lists(&mut env, callees, now).map_err(|e| match callees.untrusted.take() {
+                    Some(input) => Error::UntrustedInput { function: name.to_string(), input },
+                    None => define_error(e),
+                })?;
+                held.insert(env)
+            }
+        };
+        match datumesh_formula::define(canonical, env) {
             Ok(c) => return Ok((c.returns.ty.as_str().to_string(), c.returns.unit.clone())),
             Err(e) if e.code == Code::ReturnType => continue,
             Err(e) => return Err(formula_error(e)),
@@ -457,10 +474,26 @@ impl Resolver {
         }
     }
 
+    /// The definition of `name` (see [`Resolver::calc_defined`]); a read over the objects of another host's class is tried
+    /// again with the class held.
+    fn calc_definition(&self, name: &str, canonical: &str, now: &str) -> Result<Definition, Error> {
+        match self.calc_defined(name, canonical, now) {
+            Err(Error::Client { code, detail }) if code == Code::Unbounded.as_str() => {
+                let read = datumesh_formula::read_names(canonical).unwrap_or_default();
+                if Callees::new(&self.shared).hold_lists(read.iter().map(String::as_str))? {
+                    self.calc_defined(name, canonical, now)
+                } else {
+                    Err(Error::Client { code, detail })
+                }
+            }
+            other => other,
+        }
+    }
+
     /// The definition of `name` (a formula with no arguments), its return type and unit inferred:
     /// the body is compiled against its callees as they are bound now (nothing is bound), and the
     /// result is declared as the function's returns, which the definition then checks (15.2 to 15.10).
-    fn calc_definition(&self, name: &str, canonical: &str, now: &str) -> Result<Definition, Error> {
+    fn calc_defined(&self, name: &str, canonical: &str, now: &str) -> Result<Definition, Error> {
         let s = &self.shared;
         let aliases = self.aliases_at(None).bare();
         let ast = datumesh_formula::canonical_ast(canonical, None).map_err(formula_error)?;
@@ -472,7 +505,7 @@ impl Resolver {
                 functions.push((fn_name, c.descriptor));
             }
         }
-        let (ty, unit) = inferred_returns(name, canonical, &functions)?;
+        let (ty, unit) = inferred_returns(name, canonical, &functions, &callees, now)?;
         // A number's returns is an object with its unit; any other type is written as its name (SPEC 7.1),
         // as the body's type is found (item 33).
         let returns = if ty == "number" {
@@ -613,7 +646,8 @@ impl Resolver {
         let Ok(t) = mesh.resolve(&base, true) else { return Ok(None) };
         let cell: &Cell = &t.cell;
         let host = host_of(&cell.ns).to_string();
-        if let Some(cells) = self.computed_cells(cell)? {
+        // The clock is read after what the list needs is fetched: the answer is of an instant that has it.
+        if let Some(cells) = self.computed_cells(cell, t.asof())? {
             let now = s.now();
             let (members, omitted, source) = self.computed_members(&t, cells, &now)?;
             let asof = t.asof().unwrap_or(&now);
@@ -626,46 +660,7 @@ impl Resolver {
             reply.detail = omitted_text(&body);
             return Ok(Some(reply));
         }
-        let mut fetched = false;
-        if !is_unrooted(&host) && !s.index.slice_held(t.rest())? {
-            s.may_fetch(&host).map_err(Error::ForeignUnavailable)?;
-            if let Some(at) = t.asof() {
-                if let Some(why) = s.files_rebound_refusal(&format!("{}/{}", cell.ns, cell.fn_name), at) {
-                    return Err(Error::Request(why));
-                }
-            }
-            // Bound by slice_fetch_max as calc's fetch is (datumesh-local 0.5.3): a slice over it is refused.
-            s.fetch_slice_read(&format!("{}/{}", cell.ns, cell.fn_name), &cell.args, t.rest())
-                .map_err(|e| e.into_error())?;
-            fetched = true;
-        }
-        let now = s.now();
-        let asof = t.asof().unwrap_or(&now).to_string();
-        let slice_json = crate::calculus::slice_value(
-            &CellRef { ns: cell.ns.clone(), fn_name: cell.fn_name.clone(), args: cell.args.clone(), asof: None },
-            &cell.fn_hash,
-        );
-        let slice = Slice::from_value(&slice_json).map_err(|e| Error::Request(format!("slice: {e}")))?;
-        // The store keeps the versions it can (a later version held refuses an older one, datumesh-store NotLater), so
-        // an as-of answer the store cannot place for every member is built from the receipts as of the instant: each
-        // member's version as of `asof`, fetched and verified as a cell read is (the mesh's answer for it).
-        // A list of an unrooted host has no mesh to ask: the store holds its versions and answers it as of the instant (a
-        // cell with no version by then is not a member).
-        let values = if t.asof().is_some() && !is_unrooted(&host) && self.slice_needs_fetch(&slice, &asof)? {
-            self.slice_as_of(&slice, &asof)?
-        } else {
-            let mut held = Vec::new();
-            for m in s.store.slice_values(&slice, &asof).map_err(|e| Error::Store(e.to_string()))? {
-                let bytes = s
-                    .store
-                    .receipt(&m.version.receipt_hash)
-                    .map(|b| b.into_owned())
-                    .ok_or_else(|| Error::Store(format!("the receipt {} is not held", m.version.receipt_hash)))?;
-                let receipt = Receipt::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?;
-                held.push(Held { cell: m.cell, receipt });
-            }
-            held
-        };
+        let (values, asof, fetched) = self.stored_members(cell, t.rest(), t.asof())?;
         // A value recorded before the rule of 8.1, of another type than its function's, is not served.
         let ty = t.bound.descriptor.signature.returns.ty;
         if let Some(bad) = values.iter().find(|m| m.receipt.value().ty() != ty) {
@@ -686,6 +681,59 @@ impl Resolver {
             None => Source::Local,
         };
         Ok(Some(Reply::new(200, obj(out).to_jcs(), source)))
+    }
+
+    /// The members of a stored function's slice `cell`, whose URI is `rest`, as of `asked` or now, those of another host
+    /// fetched first: with the instant they are of, and whether they were fetched.
+    pub(crate) fn stored_members(
+        &self,
+        cell: &Cell,
+        rest: &str,
+        asked: Option<&str>,
+    ) -> Result<(Vec<Held>, String, bool), Error> {
+        let s = &self.shared;
+        let host = host_of(&cell.ns).to_string();
+        let mut fetched = false;
+        if !is_unrooted(&host) && !s.index.slice_held(rest)? {
+            s.may_fetch(&host).map_err(Error::ForeignUnavailable)?;
+            if let Some(at) = asked {
+                if let Some(why) = s.files_rebound_refusal(&format!("{}/{}", cell.ns, cell.fn_name), at) {
+                    return Err(Error::Request(why));
+                }
+            }
+            // Bound by slice_fetch_max as calc's fetch is (datumesh-local 0.5.3): a slice over it is refused.
+            s.fetch_slice_read(&format!("{}/{}", cell.ns, cell.fn_name), &cell.args, rest)
+                .map_err(|e| e.into_error())?;
+            fetched = true;
+        }
+        let now = s.now();
+        let asof = asked.unwrap_or(&now).to_string();
+        let slice_json = crate::calculus::slice_value(
+            &CellRef { ns: cell.ns.clone(), fn_name: cell.fn_name.clone(), args: cell.args.clone(), asof: None },
+            &cell.fn_hash,
+        );
+        let slice = Slice::from_value(&slice_json).map_err(|e| Error::Request(format!("slice: {e}")))?;
+        // The store keeps the versions it can (a later version held refuses an older one, datumesh-store NotLater), so
+        // an as-of answer the store cannot place for every member is built from the receipts as of the instant: each
+        // member's version as of `asof`, fetched and verified as a cell read is (the mesh's answer for it).
+        // A list of an unrooted host has no mesh to ask: the store holds its versions and answers it as of the instant (a
+        // cell with no version by then is not a member).
+        let values = if asked.is_some() && !is_unrooted(&host) && self.slice_needs_fetch(&slice, &asof)? {
+            self.slice_as_of(&slice, &asof)?
+        } else {
+            let mut held = Vec::new();
+            for m in s.store.slice_values(&slice, &asof).map_err(|e| Error::Store(e.to_string()))? {
+                let bytes = s
+                    .store
+                    .receipt(&m.version.receipt_hash)
+                    .map(|b| b.into_owned())
+                    .ok_or_else(|| Error::Store(format!("the receipt {} is not held", m.version.receipt_hash)))?;
+                let receipt = Receipt::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?;
+                held.push(Held { cell: m.cell, receipt });
+            }
+            held
+        };
+        Ok((values, asof, fetched))
     }
 
     /// Whether a calc as of `asof` reads the slice `t` is of: a formula names a function without a pin, so a slice pinned

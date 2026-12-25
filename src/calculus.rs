@@ -8,7 +8,7 @@ use datumesh_core::json::{self, Value};
 use datumesh_core::{
     check_answer, lexical, Answer, Arg, Args, Cell, CellRef, Keys, Request, Scalar, Scenario, Slice, Type,
 };
-use datumesh_engine::{EngineError, Overrides, Solve};
+use datumesh_engine::{EngineError, Overrides, ScenarioAnswer, Solve};
 
 use crate::calc::{js, number_of, obj, split_page, PAGE};
 use crate::computed_slice::{next_page, Omitted};
@@ -66,6 +66,20 @@ pub(crate) struct WhatifArgs {
     pub(crate) asof: Option<String>,
     /// The solve, when given.
     pub(crate) solve: Option<SolveArg>,
+}
+
+/// The most requests one `whatif` may ask under one set of overrides (provisional).
+const MAX_REQUESTS: usize = 64;
+
+/// Several requests under one set of overrides (provisional).
+#[derive(Clone, Debug)]
+pub(crate) struct WhatifMany {
+    /// The cells asked for, each a call (or a cell URI).
+    pub(crate) requests: Vec<String>,
+    /// The overrides, in the order given.
+    pub(crate) overrides: Vec<OverrideArg>,
+    /// The instant, when given: one for all.
+    pub(crate) asof: Option<String>,
 }
 
 /// A cell with its reference, its cell and its function's return type.
@@ -216,6 +230,34 @@ fn engine_error(e: EngineError) -> Error {
     }
 }
 
+/// The overrides as the engine takes them.
+fn engine_overrides(ovs: &[Ov]) -> Overrides {
+    let mut overrides = Overrides::new();
+    for o in ovs {
+        overrides = match o {
+            Ov::Value { cell, value } => overrides.value(cell.reference.clone(), value.clone()),
+            Ov::Slice { slice, add, remove, .. } => overrides.slice(
+                slice.reference.clone(),
+                add.iter().map(|(c, v)| (c.reference.clone(), v.clone())).collect(),
+                remove.iter().map(|c| c.reference.clone()).collect(),
+            ),
+        };
+    }
+    overrides
+}
+
+/// The engine's scenario answer, as [`scenario_result`] gives it.
+fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov]) -> Result<Value, Error> {
+    let shape = |e: datumesh_core::Error| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() };
+    let mut sc =
+        Scenario::new(answer.cell.clone(), answer.value.clone(), &answer.asof, &core_overrides(ovs)?).map_err(shape)?;
+    if let Some((vary, value)) = &answer.solved {
+        sc = sc.with_solved(vary.clone(), value.clone()).map_err(shape)?;
+    }
+    let envelope = Answer::scenario(sc).to_value();
+    scenario_result(&envelope.get("scenario").cloned().unwrap_or(Value::Null))
+}
+
 impl Resolver {
     /// The reference of a call, its function's hash as bound at `asof` (or now), and its return type.
     fn resolve_fn(&self, text: &str, asof: Option<&str>) -> Result<(CellRef, String, Type), Error> {
@@ -259,34 +301,7 @@ impl Resolver {
         // A slice's page past the first (`?page=<n>`), as `get` takes it.
         let (request, page) = if is_slice_page(&a.request) { split_page(&a.request)? } else { (a.request.clone(), 1) };
         let target = self.resolve_cell(&request, asof)?;
-        let mut ovs = Vec::new();
-        for o in &a.overrides {
-            ovs.push(match o {
-                OverrideArg::Value { cell, value } => {
-                    let c = self.resolve_cell(cell, asof)?;
-                    let v = typed_literal(c.ty, value)?;
-                    Ov::Value { cell: c, value: v }
-                }
-                OverrideArg::Slice { slice, add, remove } => {
-                    let (reference, fn_hash, _) = self.resolve_fn(slice, asof)?;
-                    let id = slice_id(&reference, &fn_hash)?;
-                    let mut members = Vec::new();
-                    for (c, v) in add {
-                        let r = self.resolve_cell(c, asof)?;
-                        let value = typed_literal(r.ty, v)?;
-                        members.push((r, value));
-                    }
-                    let mut gone = Vec::new();
-                    for c in remove {
-                        gone.push(self.resolve_cell(c, asof)?);
-                    }
-                    members.sort_by_key(|(r, _)| r.cell.id());
-                    gone.sort_by_key(|r| r.cell.id());
-                    Ov::Slice { slice: SliceRef { reference, fn_hash }, id, add: members, remove: gone }
-                }
-            });
-        }
-        ovs.sort_by_key(Ov::id);
+        let ovs = self.overrides_of(&a.overrides, asof)?;
         let solve = match &a.solve {
             None => None,
             Some(s) => Some(SolveReq {
@@ -297,19 +312,31 @@ impl Resolver {
                 hi: typed_literal(Type::Number, &s.hi)?,
             }),
         };
+        self.whatif_of(&target, asof, &ovs, solve.as_ref(), page)
+    }
+
+    /// The scenario of `target` (of page `page` of it, when it is a slice of a computed method).
+    fn whatif_of(
+        &self,
+        target: &Resolved,
+        asof: Option<&str>,
+        ovs: &[Ov],
+        solve: Option<&SolveReq>,
+        page: usize,
+    ) -> Result<Value, Error> {
         if target.cell.is_slice() {
-            if let Some(cells) = self.computed_cells(&target.cell)? {
+            if let Some(cells) = self.computed_cells(&target.cell, asof)? {
                 if solve.is_some() || !is_unrooted(host_of(&target.cell.ns)) {
                     let why = if solve.is_some() { "with solve" } else { "of another mesh's method" };
                     return Err(Error::Request(format!("whatif {why} takes one cell, not a slice: name one member")));
                 }
-                return self.whatif_slice(&target, cells, asof, &ovs, page);
+                return self.whatif_slice(target, cells, asof, ovs, page);
             }
         }
         if is_unrooted(host_of(&target.cell.ns)) {
-            self.whatif_here(&target, asof, &ovs, solve.as_ref())
+            self.whatif_here(target, asof, ovs, solve)
         } else {
-            self.whatif_remote(&target, asof, &ovs, solve.as_ref())
+            self.whatif_remote(target, asof, ovs, solve)
         }
     }
 
@@ -326,10 +353,13 @@ impl Resolver {
     ) -> Result<Value, Error> {
         let at = asof.map_or_else(|| self.shared.now(), str::to_string);
         let (mut members, mut omitted) = (Vec::new(), Omitted::default());
-        for cell in cells {
+        let one = |cell: Cell| {
             let reference = CellRef { args: cell.args.clone(), ..target.reference.clone() };
-            let one = Resolved { reference, cell, ty: target.ty };
-            match self.whatif_here(&one, Some(&at), ovs, None) {
+            Resolved { reference, cell, ty: target.ty }
+        };
+        let each: Vec<Resolved> = cells.into_iter().map(one).collect();
+        for answer in self.whatif_here_each(&each, &at, ovs)? {
+            match answer {
                 Ok(sc) => members.push(obj(vec![
                     ("call", sc.get("call").cloned().unwrap_or(Value::Null)),
                     ("value", sc.get("value").cloned().unwrap_or(Value::Null)),
@@ -359,6 +389,107 @@ impl Resolver {
         Ok(obj(m))
     }
 
+    /// The overrides of a request, resolved and in the canonical order.
+    fn overrides_of(&self, given: &[OverrideArg], asof: Option<&str>) -> Result<Vec<Ov>, Error> {
+        let mut ovs = Vec::new();
+        for o in given {
+            ovs.push(match o {
+                OverrideArg::Value { cell, value } => {
+                    let c = self.resolve_cell(cell, asof)?;
+                    let v = typed_literal(c.ty, value)?;
+                    Ov::Value { cell: c, value: v }
+                }
+                OverrideArg::Slice { slice, add, remove } => {
+                    let (reference, fn_hash, _) = self.resolve_fn(slice, asof)?;
+                    let id = slice_id(&reference, &fn_hash)?;
+                    let mut members = Vec::new();
+                    for (c, v) in add {
+                        let r = self.resolve_cell(c, asof)?;
+                        let value = typed_literal(r.ty, v)?;
+                        members.push((r, value));
+                    }
+                    let mut gone = Vec::new();
+                    for c in remove {
+                        gone.push(self.resolve_cell(c, asof)?);
+                    }
+                    members.sort_by_key(|(r, _)| r.cell.id());
+                    gone.sort_by_key(|r| r.cell.id());
+                    Ov::Slice { slice: SliceRef { reference, fn_hash }, id, add: members, remove: gone }
+                }
+            });
+        }
+        ovs.sort_by_key(Ov::id);
+        Ok(ovs)
+    }
+
+    /// The scenarios of several requests under one set of overrides and as of one instant (provisional): one answer for
+    /// each, in the order asked, with its own error. Local cells are evaluated together, so what they share is evaluated
+    /// once; a slice and a cell of another mesh are asked on their own. An override that cannot be read refuses them all.
+    pub(crate) fn whatif_many(&self, a: &WhatifMany) -> Result<Vec<Result<Value, Error>>, Error> {
+        if a.overrides.is_empty() {
+            return Err(Error::Request("whatif: several requests need overrides".into()));
+        }
+        if a.requests.len() > MAX_REQUESTS {
+            let detail = format!("{} requests in one whatif; at most {MAX_REQUESTS}", a.requests.len());
+            return Err(Error::Client { code: "E_CANON_LIMIT".into(), detail });
+        }
+        if let Some(t) = &a.asof {
+            lexical::check_instant(t, "$.asof").map_err(|e| Error::Request(e.to_string()))?;
+        }
+        let ovs = self.overrides_of(&a.overrides, a.asof.as_deref())?;
+        let at = a.asof.clone().unwrap_or_else(|| self.shared.now());
+        let mut answers: Vec<Option<Result<Value, Error>>> = Vec::new();
+        let (mut here, mut places) = (Vec::new(), Vec::new());
+        for (i, request) in a.requests.iter().enumerate() {
+            let read = || -> Result<(Resolved, usize), Error> {
+                let (request, page) = if is_slice_page(request) { split_page(request)? } else { (request.clone(), 1) };
+                Ok((self.resolve_cell(&request, a.asof.as_deref())?, page))
+            };
+            answers.push(match read() {
+                Err(e) => Some(Err(e)),
+                Ok((target, _)) if !target.cell.is_slice() && is_unrooted(host_of(&target.cell.ns)) => {
+                    here.push(target);
+                    places.push(i);
+                    None
+                }
+                Ok((target, page)) => Some(self.whatif_of(&target, Some(&at), &ovs, None, page)),
+            });
+        }
+        for (i, answer) in places.into_iter().zip(self.whatif_here_each(&here, &at, &ovs)?) {
+            answers[i] = Some(answer);
+        }
+        Ok(answers.into_iter().flatten().collect())
+    }
+
+    /// The scenario of each of `targets`, local cells, as of `at`: evaluated in one request of the engine. When a foreign
+    /// input could not be had for one of them, each is asked on its own instead, so that the failure is that one's.
+    fn whatif_here_each(&self, targets: &[Resolved], at: &str, ovs: &[Ov]) -> Result<Vec<Result<Value, Error>>, Error> {
+        if targets.len() > 1 {
+            let refs: Vec<CellRef> = targets.iter().map(|t| t.reference.clone()).collect();
+            let overrides = engine_overrides(ovs);
+            let engine = self.mesh().engine().clone();
+            if let Ok((answers, ctx)) = self.shared.evaluating(|| engine.whatif_many(&refs, Some(at), &overrides)) {
+                if ctx.unavailable.is_none() {
+                    self.whatif_wrote(&ctx.added);
+                    let answers = answers.map_err(engine_error)?;
+                    return Ok(answers.into_iter().map(|a| scenario_of(&a.map_err(engine_error)?, ovs)).collect());
+                }
+                self.whatif_wrote(&ctx.added);
+            }
+        }
+        Ok(targets.iter().map(|t| self.whatif_here(t, Some(at), ovs, None)).collect())
+    }
+
+    /// The versions a scenario's fetches kept, this process's own writes: told, then accounted for (not caught up, which
+    /// would clear the memo).
+    fn whatif_wrote(&self, added: &[String]) {
+        let mesh = self.mesh_now();
+        for c in added {
+            mesh.stored_version_added(c);
+        }
+        self.own_writes_told(&mesh, added);
+    }
+
     /// A scenario of a local cell, evaluated by the shared engine: nothing is written.
     fn whatif_here(
         &self,
@@ -367,17 +498,7 @@ impl Resolver {
         ovs: &[Ov],
         solve: Option<&SolveReq>,
     ) -> Result<Value, Error> {
-        let mut overrides = Overrides::new();
-        for o in ovs {
-            overrides = match o {
-                Ov::Value { cell, value } => overrides.value(cell.reference.clone(), value.clone()),
-                Ov::Slice { slice, add, remove, .. } => overrides.slice(
-                    slice.reference.clone(),
-                    add.iter().map(|(c, v)| (c.reference.clone(), v.clone())).collect(),
-                    remove.iter().map(|c| c.reference.clone()).collect(),
-                ),
-            };
-        }
+        let overrides = engine_overrides(ovs);
         let solve = solve.map(|s| {
             Solve::new(
                 s.vary.reference.clone(),
@@ -398,21 +519,8 @@ impl Resolver {
             return Err(Error::ForeignUnavailable(why));
         }
         let answer = answer.map_err(engine_error)?;
-        // This process's own writes: told, then accounted for (not caught up, which would clear the memo).
-        let mesh = self.mesh_now();
-        for c in &ctx.added {
-            mesh.stored_version_added(c);
-        }
-        self.own_writes_told(&mesh, &ctx.added);
-        let mut sc = Scenario::new(answer.cell.clone(), answer.value.clone(), &answer.asof, &core_overrides(ovs)?)
-            .map_err(|e| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() })?;
-        if let Some((vary, value)) = &answer.solved {
-            sc = sc
-                .with_solved(vary.clone(), value.clone())
-                .map_err(|e| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() })?;
-        }
-        let envelope = Answer::scenario(sc).to_value();
-        scenario_result(&envelope.get("scenario").cloned().unwrap_or(Value::Null))
+        self.whatif_wrote(&ctx.added);
+        scenario_of(&answer, ovs)
     }
 
     /// A scenario of a foreign cell: the answering mesh's `whatif` endpoint is asked (its URL from

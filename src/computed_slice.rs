@@ -1,4 +1,5 @@
-//! A slice of a computed method as a list: the ids its definition lists (`extent`, SPEC 15.13), each answered as its own
+//! A slice of a computed method as a list: the ids its definition lists (`extent`, SPEC 15.13), or for the keys of a class
+//! that lists its objects (`extent.from`, 16.1) the objects as they are recorded at the instant, each answered as its own
 //! question, as `get` of that one cell answers it (its own receipt, fuel, fetches and licence gate), or, under `whatif`,
 //! as the scenario of that one cell. The list claims nothing about a total (5.6).
 //!
@@ -7,14 +8,18 @@
 //! `summary.count` does, since the list is evaluated before it is cut. (A mesh's `/slice`, `serve`'s included, evaluates a
 //! page at a time, and its `omitted` counts the page.) It is absent when no id was left out.
 
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashSet};
 
 use datumesh_core::json::{self, Value};
 use datumesh_core::{Arg, Cell, Receipt};
-use datumesh_formula::eval::{extent_cells, PatternArg, SliceKey};
+use datumesh_formula::eval::{cmp_scalar, extent_cells, PatternArg, SliceKey};
 use datumesh_formula::{Code, Function};
 
 use crate::calc::{js, number_of, obj, Held};
+use crate::fetch::{host_of, END};
+use crate::gate::is_unrooted;
+use crate::resolver::{client_error, Callees};
 use crate::{Error, Resolver, Source};
 
 /// The ids that gave no member, and why.
@@ -53,10 +58,14 @@ pub(crate) fn omitted_text(answer: &Value) -> Option<String> {
     Some(format!("{count} {ids} left out of the whole list for having no value ({})", reasons.join(", ")))
 }
 
+/// A class's keys, and its objects as its lists give them.
+type ObjectsOf = (Vec<String>, Vec<datumesh_core::Args>);
+
 impl Resolver {
     /// The cells of a computed method's slice, in key order; `None` for a stored function's slice. An open argument
-    /// with no ids is refused with what to do.
-    pub(crate) fn computed_cells(&self, slice: &Cell) -> Result<Option<Vec<Cell>>, Error> {
+    /// with no ids is refused with what to do. `asof` is the instant the request named: a class's objects are those of it,
+    /// or of now. A scenario's overrides add no object to the list.
+    pub(crate) fn computed_cells(&self, slice: &Cell, asof: Option<&str>) -> Result<Option<Vec<Cell>>, Error> {
         let Some(bytes) = self.shared.store.descriptor(&slice.fn_hash) else { return Ok(None) };
         let bad = |e: String| Error::Store(format!("descriptor {}: {e}", slice.fn_hash));
         let f = json::parse(&bytes).map_err(|e| bad(e.to_string()))?;
@@ -66,27 +75,55 @@ impl Resolver {
         }
         let name = format!("{}/{}", slice.ns, slice.fn_name);
         let unbounded = |detail: String| Error::Client { code: Code::Unbounded.as_str().to_string(), detail };
-        let mut args = BTreeMap::new();
-        for (k, a) in &slice.args {
-            let p = match a {
-                Arg::Value(v) => PatternArg::Value(v.clone()),
-                Arg::Slice if f.signature.args.get(k).is_some_and(|d| d.extent.is_some()) => PatternArg::Open,
-                Arg::Slice => {
-                    return Err(unbounded(format!(
-                        "{name} is computed, and its definition lists no ids for the argument {k}: give the argument a \
-                         value, or define {name} again with an extent on {k} (\"extent\": [\"...\"], or {{\"hi\": ..., \
-                         \"lo\": ...}})"
-                    )))
+        let no_ids = |k: &str| {
+            unbounded(format!(
+                "{name} is computed, and its definition lists no ids for the argument {k}: give the argument a value, or \
+                 define {name} again with an extent on {k} (\"extent\": [\"...\"], or {{\"hi\": ..., \"lo\": ...}}), or, where \
+                 {k} is a key of its class, name in the class's extent.from the recorded methods that list its objects"
+            ))
+        };
+        let without = |k: &str| f.signature.args.get(k).is_none_or(|d| d.extent.is_none());
+        let open = |k: &String| matches!(slice.args.get(k), Some(Arg::Slice));
+        // The objects, each its keys; one with no key when every open argument has its ids.
+        let objects = match slice.args.keys().find(|k| open(k) && without(k)) {
+            None => vec![datumesh_core::Args::new()],
+            Some(k) => match self.objects_of(slice, &f, asof)? {
+                None => return Err(no_ids(k)),
+                Some((keys, objects)) => {
+                    if let Some(k) = slice.args.keys().find(|k| open(k) && without(k) && !keys.contains(k)) {
+                        return Err(no_ids(k));
+                    }
+                    objects
                 }
+            },
+        };
+        let mut cells = Vec::new();
+        for object in objects {
+            let args = slice.args.iter().map(|(k, a)| {
+                let p = match object.get(k).unwrap_or(a) {
+                    Arg::Value(v) => PatternArg::Value(v.clone()),
+                    Arg::Slice => PatternArg::Open,
+                };
+                (k.clone(), p)
+            });
+            let at = SliceKey { name: name.clone(), args: args.collect() };
+            let too_many = || {
+                unbounded(format!(
+                    "the slice of {name} lists more than 1,048,576 cells: give one of its open arguments a value"
+                ))
             };
-            args.insert(k.clone(), p);
+            cells.extend(extent_cells(&f, &at).map_err(|c| match c {
+                Code::Unbounded => too_many(),
+                c => Error::Client { code: c.as_str().to_string(), detail: format!("the extent of {name}") },
+            })?);
+            if cells.len() > 1_048_576 {
+                return Err(too_many());
+            }
         }
-        let cells = extent_cells(&f, &SliceKey { name: name.clone(), args }).map_err(|c| match c {
-            Code::Unbounded => unbounded(format!(
-                "the slice of {name} lists more than 1,048,576 cells by its extent: give one of its open arguments a value"
-            )),
-            c => Error::Client { code: c.as_str().to_string(), detail: format!("the extent of {name}") },
-        })?;
+        // Key order (15.13): the arguments in ascending name order.
+        cells.sort_by(|a, b| {
+            a.values().zip(b.values()).map(|(x, y)| cmp_scalar(x, y)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+        });
         let cell = |args: datumesh_formula::eval::Args| Cell {
             ns: slice.ns.clone(),
             fn_name: slice.fn_name.clone(),
@@ -94,6 +131,51 @@ impl Resolver {
             args: args.into_iter().map(|(k, v)| (k, Arg::Value(v))).collect(),
         };
         Ok(Some(cells.into_iter().map(cell).collect()))
+    }
+
+    /// The objects of the class whose method `f` the slice is of, by its keys as the slice gives them, each once, and the
+    /// class's keys: the keys of the cells recorded, as of the instant, in the methods the class names in `extent.from`
+    /// (16.1). Another host's are fetched as a slice of them is. `None` when the function is no computed method of such
+    /// a class that takes all its keys.
+    fn objects_of(&self, slice: &Cell, f: &Function, asof: Option<&str>) -> Result<Option<ObjectsOf>, Error> {
+        let s = &self.shared;
+        // A function straight under a host (`local/f`) is no method: its host is not a class name (2.3).
+        if !datumesh_formula::names::is_function_name(&slice.ns) {
+            return Ok(None);
+        }
+        let host = host_of(&slice.ns);
+        if !is_unrooted(host) && s.held_class(&slice.ns, END).map_err(|e| client_error(&e))?.is_none() {
+            s.may_fetch(host).map_err(Error::ForeignUnavailable)?;
+            s.hold_class(host, &slice.ns).map_err(|e| client_error(&e))?;
+        }
+        let now = s.now();
+        let list = datumesh_formula::definition::object_list(&slice.ns, &Callees::new(s), asof.unwrap_or(&now))
+            .map_err(Error::Store)?;
+        let Some(list) = list.filter(|l| {
+            f.signature.order.as_ref().is_some_and(|o| o.starts_with(&l.keys))
+                && l.methods.get(&slice.fn_name) == Some(&slice.fn_hash)
+        }) else {
+            return Ok(None);
+        };
+        let keys: datumesh_core::Args =
+            slice.args.iter().filter(|(k, _)| list.keys.contains(k)).map(|(k, a)| (k.clone(), a.clone())).collect();
+        let (mut objects, mut seen) = (Vec::new(), HashSet::new());
+        for (name, hash) in list.functions() {
+            let Some((ns, fn_name)) = name.rsplit_once('/') else { continue };
+            let cell = Cell { ns: ns.into(), fn_name: fn_name.into(), fn_hash: hash.into(), args: keys.clone() };
+            let mut reference = datumesh_core::Reference::new(cell.ns.clone(), cell.fn_name.clone(), keys.clone());
+            reference.asof = asof.map(str::to_string);
+            let uri = datumesh_core::format_reference(&reference);
+            let rest = uri.strip_prefix("cell://").unwrap_or(&uri);
+            for m in self.stored_members(&cell, rest, asof)?.0 {
+                let key: Vec<String> =
+                    m.cell.args.values().filter_map(|a| a.scalar().map(|v| v.lexical().to_string())).collect();
+                if seen.insert(key) {
+                    objects.push(m.cell.args);
+                }
+            }
+        }
+        Ok(Some((list.keys, objects)))
     }
 
     /// Each of `cells` answered as `get` answers it: the members, what was left out, and where the first one not held

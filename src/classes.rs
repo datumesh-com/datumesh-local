@@ -31,6 +31,9 @@ use crate::resolver::{call_form_of, client_error, listed_error, Callees, Reply, 
 use crate::testcases::TestsListing;
 use crate::{Error, FOREIGN_UNAVAILABLE_STATUS};
 
+/// The most classes one above the other that a fetch of a class holds with it.
+const PARENTS_MAX: usize = 16;
+
 /// The largest document a class or describe fetch reads.
 const MAX: u64 = 16 << 20;
 
@@ -88,10 +91,11 @@ impl Env<'_> {
         if crate::files_read::files_code(&e).is_some() {
             return self.unavailable(crate::files_read::error_reply(&e));
         }
-        match network_failure(&e) {
-            Some(why) => self.unavailable(Reply::unavailable(why)),
-            None => e.detail,
-        }
+        // An answer that could not be read is told as that, never as a name that is not bound.
+        self.unavailable(match network_failure(&e) {
+            Some(why) => Reply::unavailable(why),
+            None => Reply::client_failure(&e),
+        })
     }
 
     /// Whether `name` (of `host`) may be fetched: a refusal is the answer the request gives. A name the allowed
@@ -152,7 +156,7 @@ impl CallEnv for Env<'_> {
             self.may_fetch(host, name)?;
             match s.import_name(name) {
                 Ok(_) => self.fetched.set(true),
-                Err(e) if e.code == ErrorCode::NameUnbound => {}
+                Err(e) if e.code == ErrorCode::NameUnbound || crate::fetch::no_such_binding(&e) => {}
                 Err(e) => return Err(self.failed(e)),
             }
         }
@@ -370,9 +374,55 @@ impl Shared {
 
     /// Holds the class `name` of `host` (SPEC 9.7, 16.8): the class hash and its binding from the
     /// host's bindings resource, the flattened descriptor from its describe endpoint (checked against
-    /// that hash), the method functions, then the class bound in the store from the host's `since`.
+    /// that hash), the method functions, then the class bound in the store from the host's `since`. The classes it
+    /// inherits methods from are held first ([`Shared::hold_parent`]).
     /// `Ok(None)` when the host binds no class to the name (a function, or nothing).
     pub(crate) fn hold_class(&self, host: &str, name: &str) -> Result<Option<ClassDescriptor>, ClientError> {
+        self.hold_class_at(host, name, 0)
+    }
+
+    /// Holds the classes that the class answer `answer` of `name` (its descriptor `d`) names as the ones that define
+    /// its inherited methods (16.8: the `fn` of a method), `depth` classes below the one asked for. The store tells an
+    /// inherited method from the class's own by the parent's descriptor (16.3): without it every method would be bound
+    /// as the class's own, so a class whose parent is still not known is refused
+    /// (a parent that writes no method that the class inherits: the answer then names the parent's own ancestor).
+    fn hold_parent(&self, name: &str, d: &ClassDescriptor, answer: &Value, depth: usize) -> Result<(), ClientError> {
+        let Some(parent) = &d.parent else { return Ok(()) };
+        let known = || self.store.class(parent).map(|c| c.is_some()).map_err(crate::fetch::store_err);
+        if known()? {
+            return Ok(());
+        }
+        let methods = answer.get("methods").and_then(Value::as_object).unwrap_or_default();
+        let defining: std::collections::BTreeSet<&str> = methods
+            .iter()
+            .filter_map(|(_, e)| e.get("fn")?.as_str()?.rsplit_once('/').map(|(class, _)| class))
+            .filter(|class| *class != name)
+            .collect();
+        for class in defining {
+            let host = host_of(class);
+            // A host that may not be read, or one of plain files (9.10: no classes there), gives none.
+            if depth >= PARENTS_MAX
+                || self.may_fetch(host).is_err()
+                || self.files_host(host).map_err(crate::files_read::client_err)?.is_some()
+            {
+                continue;
+            }
+            self.hold_class_at(host, class, depth + 1)?;
+            if known()? {
+                return Ok(());
+            }
+        }
+        Err(ce(
+            ErrorCode::InputUnavailable,
+            format!(
+                "{name} cannot be read here: {} gives its parent class by its hash only ({parent}), and none of its \
+                 methods names that class. Ask for the parent by its name first (describe <parent class>), then again",
+                host_of(name)
+            ),
+        ))
+    }
+
+    fn hold_class_at(&self, host: &str, name: &str, depth: usize) -> Result<Option<ClassDescriptor>, ClientError> {
         if let Some(d) = self.held_class(name, END)? {
             return Ok(Some(d));
         }
@@ -387,6 +437,10 @@ impl Shared {
                 }
             })
         })?;
+        // The host has no such name: an answer, not a failure.
+        if status == 404 {
+            return Ok(None);
+        }
         if status != 200 {
             return Err(ce(ErrorCode::InputUnavailable, format!("{url}: status {status}")));
         }
@@ -419,11 +473,14 @@ impl Shared {
         if descriptor.hash() != class_hash {
             return Err(ce(ErrorCode::Describe, format!("{describe}: not the class {host} binds")));
         }
+        self.hold_parent(name, &descriptor, &doc_answer, depth)?;
         self.ensure_publisher(host)?;
         self.store.put_class(&descriptor.canonical()).map_err(crate::fetch::store_err)?;
         for h in descriptor.methods.values() {
             self.import_descriptor(host, h)?;
         }
+        // From the host's own `since`, as its bindings resource says it. A method read by its plain name before its class
+        // is bound already, from that same instant, and the store leaves it so.
         self.store.bind_class(name, class_hash, &since).map_err(crate::fetch::store_err)?;
         self.index.hold_name(name, host, &self.now()).map_err(crate::fetch::store_err)?;
         Ok(Some(descriptor))
@@ -432,6 +489,15 @@ impl Shared {
     fn get_text(&self, url: &str) -> Result<(u16, Vec<u8>), ClientError> {
         self.client.get(url, MAX).map_err(|e| ce(ErrorCode::InputUnavailable, format!("{url}: {e}")))
     }
+}
+
+/// The days a class's overrides apply from, as its author writes them (`applies_from`, 16.3), by method, for the answer of
+/// a definition: no descriptor holds them but in the bodies. `None` when there is none.
+pub(crate) fn days_of(descriptor: &Value) -> Option<Value> {
+    let methods = descriptor.get("methods").and_then(Value::as_object)?;
+    let days: Vec<(String, Value)> =
+        methods.iter().filter_map(|(m, v)| Some((m.clone(), v.get("applies_from")?.clone()))).collect();
+    (!days.is_empty()).then_some(Value::Object(days))
 }
 
 /// Whether a class descriptor names a parent.
@@ -610,7 +676,7 @@ impl Resolver {
     /// Defines a class from its descriptor (JSON, as an author writes it, 16.1) as `name`, under
     /// `local/` only (owner `local.invalid`): `define_class`, `put_class`, `bind_class` from now.
     /// [`crate::Defined::fn_hash`] is the class hash. Since spec-0.5.0. The descriptor is the class file form `publish`
-    /// takes (methods as hashes, `{"stored": ..}` or `{"formula": .., "signature": ..}`; the parent a hash or a bound
+    /// takes (methods as hashes, `{"stored": ..}` or `{"formula": .., "signature": ..}`, an override with an `applies_from` or not; the parent a hash or a bound
     /// class's name), in one step.
     pub fn define_class(&self, name: &str, descriptor: &[u8]) -> Result<crate::Defined, Error> {
         self.define_class_noting(name, descriptor).map(|(d, _)| d)
@@ -669,16 +735,22 @@ impl Resolver {
         let def = datumesh_formula::definition::define_class(&full, &written, host, &Callees::new(s), &now)
             .map_err(|e| Error::Define(e.to_string()))?;
         let h = s.store.put_class(&def.bytes).map_err(|e| Error::Store(e.to_string()))?;
+        let mut warnings = Vec::new();
         let bound = match s.store.resolve_class(&full, END).map_err(|e| Error::Store(e.to_string()))? {
             Some(x) if x == h => false,
-            _ => {
+            before => {
                 s.store.bind_class(&full, &h, &now).map_err(|e| Error::Store(e.to_string()))?;
+                if let Some(old) = before {
+                    // The class is bound: a warning that cannot be worked out refuses nothing.
+                    warnings = datumesh_http::publish::list_warnings(&*s.store, &full, &old, &def.descriptor)
+                        .unwrap_or_else(|e| vec![format!("{full}: whether it still lists objects: {e}")]);
+                }
                 true
             }
         };
         s.index.hold_name(&full, host, &now)?;
         self.class_changed();
-        Ok((crate::Defined { name: full, fn_hash: h, bound }, parent))
+        Ok((crate::Defined { name: full, fn_hash: h, bound, warnings }, parent))
     }
 
     /// A class was bound: what is in memory goes, the lists kept over computed functions too (a member may have been
@@ -709,7 +781,7 @@ impl Resolver {
         std::fs::write(&tmp, text).map_err(|e| Error::Request(e.to_string()))?;
         let out = crate::resolver::publish_local(s, &tmp);
         let _ = std::fs::remove_file(&tmp);
-        out.map_err(|e| match e {
+        let published = out.map_err(|e| match e {
             Error::Request(m) => Error::Define(m),
             other => other,
         })?;
@@ -720,7 +792,10 @@ impl Resolver {
             .ok_or_else(|| Error::Define(format!("{full}: the class is not bound after its definition")))?;
         s.index.hold_name(full, host, now)?;
         self.class_changed();
-        Ok(crate::Defined { name: full.to_string(), fn_hash: h.clone(), bound: before.as_deref() != Some(h.as_str()) })
+        let bound = before.as_deref() != Some(h.as_str());
+        // The one line is this library's own: no line of the class file is named.
+        let warnings = published.warnings.iter().map(|w| w.replace("(the first: line 1, ", "(the first: ")).collect();
+        Ok(crate::Defined { name: full.to_string(), fn_hash: h, bound, warnings })
     }
 
     /// describe (SPEC 16.8): `id` is a class name, a cell id, an object id, a short id or an

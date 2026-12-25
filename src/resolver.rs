@@ -241,6 +241,9 @@ pub struct Defined {
     pub fn_hash: String,
     /// Whether the name was newly bound (false: already bound to this function).
     pub bound: bool,
+    /// What the definition did that its author may not have meant, in words: a class whose list of objects
+    /// (`extent.from`, 16.1) has lost its recorded values. Never a refusal.
+    pub warnings: Vec<String>,
 }
 
 /// What a prefetch pulled.
@@ -1468,14 +1471,24 @@ impl Resolver {
         let now = s.now();
         let start = start.unwrap_or(&now).to_string();
         let callees = Callees::new(s);
-        let def = match datumesh_formula::definition::define_function(
-            &name,
-            &source,
-            signature,
-            &aliases.bare(),
-            &callees,
-            &now,
-        ) {
+        let bare = aliases.bare();
+        let define = || datumesh_formula::definition::define_function(&name, &source, signature, &bare, &callees, &now);
+        let defined = match define() {
+            Err(datumesh_formula::DefineError::Formula(e)) if e.code == datumesh_formula::Code::Unbounded => {
+                let read = datumesh_formula::read_names(&source).unwrap_or_default();
+                let names = read.iter().filter_map(|n| match n.strip_prefix('@') {
+                    Some(a) => bare.get(a).map(String::as_str),
+                    None => Some(n.as_str()),
+                });
+                if callees.hold_lists(names)? {
+                    define()
+                } else {
+                    Err(e.into())
+                }
+            }
+            other => other,
+        };
+        let def = match defined {
             Ok(d) => d,
             Err(e) => {
                 // A callee under an unrooted host that is neither this machine's nor trusted here.
@@ -1692,7 +1705,7 @@ impl Resolver {
             }
         };
         s.index.hold_name(name, host_of(name), now)?;
-        Ok(Defined { name: name.to_string(), fn_hash: h, bound })
+        Ok(Defined { name: name.to_string(), fn_hash: h, bound, warnings: Vec::new() })
     }
 
     /// Publishes local functions and stored cells (`define` plus `put_version`), under
@@ -1714,17 +1727,30 @@ impl Resolver {
         let mut formulas = Vec::new();
         let mut names = Vec::new();
         let mut cells = Vec::new();
+        let mut unread = datumesh_http::publish::UnreadMembers::default();
         // No line defines anything: what is in memory survives, each version being told.
         let mut cells_only = true;
         let now = s.now();
         for (i, line) in text.lines().enumerate() {
+            // A line that is not kept leaves an empty one, so that the publish library counts the lines as the file does.
             if line.trim().is_empty() {
+                kept.push('\n');
                 continue;
             }
             let v = json::parse(line.as_bytes()).map_err(|e| Error::Request(format!("line {}: {e}", i + 1)))?;
             let Value::Object(mut m) = v else {
                 return Err(Error::Request(format!("line {}: not an object", i + 1)));
             };
+            // A line is a function or a formula, not both: with a formula it is a formula line.
+            if m.iter().any(|(k, _)| k == "formula") {
+                m.retain(|(k, _)| k != "function");
+            }
+            // What is not read is taken out here, and told once for the whole file: the publish library sees no formula line.
+            let mut v = Value::Object(m);
+            unread
+                .take(&mut v, || format!("line {}", i + 1))
+                .map_err(|e| Error::Request(format!("line {}: {e}", i + 1)))?;
+            let Value::Object(mut m) = v else { continue };
             let mut formula = None;
             for (k, x) in m.iter_mut() {
                 cells_only &= !matches!(k.as_str(), "function" | "formula" | "class");
@@ -1775,6 +1801,7 @@ impl Resolver {
                     return Err(Error::StartBeforeNow { name, start, now: now.clone() });
                 }
                 formulas.push((name, v, start));
+                kept.push('\n');
                 continue;
             }
             if v.get("cell").is_some() {
@@ -1795,6 +1822,7 @@ impl Resolver {
         let out = publish_local(s, &tmp);
         let _ = std::fs::remove_file(&tmp);
         let mut published = out?;
+        published.warnings.splice(0..0, unread.warnings());
         for n in &names {
             s.index.hold_name(n, &host, &s.now())?;
         }
@@ -2740,6 +2768,41 @@ pub(crate) struct Callees<'a> {
 impl<'a> Callees<'a> {
     pub(crate) fn new(shared: &'a Shared) -> Callees<'a> {
         Callees { shared, untrusted: RefCell::new(None) }
+    }
+
+    /// Holds the classes of other hosts whose computed methods are among `names` (the names a body reads, held already), for
+    /// a read over a class's objects that found no list (15.13, 16.1): a method read by its plain name does not bring its
+    /// class. Whether one was held that was not; asked only then, since it costs a request to the host.
+    pub(crate) fn hold_lists<'n>(&self, names: impl Iterator<Item = &'n str>) -> Result<bool, Error> {
+        let s = self.shared;
+        fn store(e: impl std::fmt::Display) -> Error {
+            Error::Store(e.to_string())
+        }
+        let mut held = false;
+        for name in names {
+            let host = host_of(name);
+            let Some((class, _)) = name.rsplit_once('/') else { continue };
+            if is_unrooted(host)
+                || !datumesh_formula::names::is_function_name(class)
+                || s.store.resolve_class_binding(class, END).map_err(store)?.is_some()
+                || s.may_fetch(host).is_err()
+            {
+                continue;
+            }
+            let computed = match s.store.resolve_binding(name, END).map_err(store)? {
+                Some(b) => s.store.descriptor(&b.fn_hash).is_some_and(|d| {
+                    json::parse(&d).is_ok_and(|v| {
+                        v.get("code").and_then(|c| c.get("lang")).and_then(Value::as_str).is_some_and(|l| l != "stored")
+                    })
+                }),
+                None => false,
+            };
+            // A host of plain files holds no classes (9.10).
+            if computed && !matches!(s.files_host(host), Ok(Some(_))) {
+                held |= s.hold_class(host, class).map_err(|e| client_error(&e))?.is_some();
+            }
+        }
+        Ok(held)
     }
 }
 

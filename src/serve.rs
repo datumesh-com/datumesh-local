@@ -27,7 +27,7 @@ use axum::Router;
 use datumesh_core::json::{self, Value};
 use datumesh_http::Mesh;
 
-use crate::calculus::{OverrideArg, SolveArg, WhatifArgs};
+use crate::calculus::{OverrideArg, SolveArg, WhatifArgs, WhatifMany};
 use crate::{Error, Resolver};
 
 /// Percent-encodes what a URI path cannot carry as itself (spaces, quotes, non-ASCII).
@@ -112,27 +112,76 @@ async fn whatif(State(r): State<Arc<Resolver>>, req: Request, next: Next) -> Res
         Ok(b) => b,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
+    if json::parse(&bytes).is_ok_and(|v| v.get("cells").is_some()) {
+        let answer = tokio::task::spawn_blocking(move || {
+            let many = whatif_cells(&bytes)?;
+            let requests = many.requests.clone();
+            r.whatif_many(&many).map(|answers| (requests, answers))
+        })
+        .await;
+        return match answer {
+            Ok(Ok((requests, answers))) => {
+                let items = requests.into_iter().zip(answers).map(|(request, answer)| {
+                    let (status, envelope) = scenario_envelope(answer);
+                    Value::Object(vec![
+                        ("envelope".into(), envelope),
+                        ("request".into(), Value::String(request)),
+                        ("status".into(), crate::calc::number_of(status.as_str())),
+                    ])
+                });
+                json_response(StatusCode::OK, Value::Array(items.collect()).to_jcs())
+            }
+            Ok(Err(e)) => {
+                let (status, body) = scenario_envelope(Err(e));
+                json_response(status, body.to_jcs())
+            }
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
+    }
     let answer = tokio::task::spawn_blocking(move || {
         let args = whatif_request(&bytes)?;
         r.whatif(&args)
     })
     .await;
     match answer {
-        Ok(Ok(sc)) => {
-            let body =
-                Value::Object(vec![("outcome".into(), Value::String("scenario".into())), ("scenario".into(), sc)]);
-            json_response(StatusCode::OK, body.to_jcs())
-        }
-        Ok(Err(e)) => {
-            let detail = e.to_string();
-            let code = crate::mcp::tool_code_of(e);
-            let status = if code == "E_REQUEST" { StatusCode::BAD_REQUEST } else { StatusCode::UNPROCESSABLE_ENTITY };
-            let body =
-                Value::Object(vec![("error".into(), Value::String(code)), ("detail".into(), Value::String(detail))]);
+        Ok(answer) => {
+            let (status, body) = scenario_envelope(answer);
             json_response(status, body.to_jcs())
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// A scenario, or its refusal, as `POST /whatif` answers it, with its status.
+fn scenario_envelope(answer: Result<Value, Error>) -> (StatusCode, Value) {
+    match answer {
+        Ok(sc) => {
+            let body = vec![("outcome".into(), Value::String("scenario".into())), ("scenario".into(), sc)];
+            (StatusCode::OK, Value::Object(body))
+        }
+        Err(e) => {
+            let detail = e.to_string();
+            let code = crate::mcp::tool_code_of(e);
+            let status = if code == "E_REQUEST" { StatusCode::BAD_REQUEST } else { StatusCode::UNPROCESSABLE_ENTITY };
+            let body = vec![("error".into(), Value::String(code)), ("detail".into(), Value::String(detail))];
+            (status, Value::Object(body))
+        }
+    }
+}
+
+/// The body with `cells`, a list of calls, in place of `cell` (provisional): several requests under one set of overrides.
+fn whatif_cells(bytes: &[u8]) -> Result<WhatifMany, Error> {
+    let bad = |m: &str| Error::Request(format!("whatif body: {m}"));
+    let v = json::parse(bytes).map_err(|e| bad(&e.to_string()))?;
+    if v.get("cell").is_some() || v.get("solve").is_some() {
+        return Err(bad("cells: in place of cell, and without solve"));
+    }
+    let requests = match v.get("cells") {
+        Some(Value::Array(a)) => a.iter().map(|c| c.as_str().map(str::to_string)).collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let (asof, overrides) = whatif_change(&v)?;
+    Ok(WhatifMany { requests: requests.ok_or_else(|| bad("cells: an array of calls"))?, overrides, asof })
 }
 
 fn json_response(status: StatusCode, body: Vec<u8>) -> Response {
@@ -149,33 +198,8 @@ fn whatif_request(bytes: &[u8]) -> Result<WhatifArgs, Error> {
     let bad = |m: &str| Error::Request(format!("whatif body: {m}"));
     let v = json::parse(bytes).map_err(|e| bad(&e.to_string()))?;
     let text = |x: Option<&Value>| x.and_then(Value::as_str).map(str::to_string);
-    // A typed scalar's lexical form, or a plain literal as it is.
-    let literal = |x: &Value| -> Option<Value> {
-        match x {
-            Value::Object(_) => x.get("value").and_then(Value::as_str).map(|s| Value::String(s.to_string())),
-            Value::String(s) => Some(Value::String(s.clone())),
-            Value::Bool(b) => Some(Value::String(b.to_string())),
-            other => other.as_number_text().map(|n| Value::String(n.to_string())),
-        }
-    };
     let request = text(v.get("cell")).ok_or_else(|| bad("cell: a call"))?;
-    let asof = match v.get("asof") {
-        None => None,
-        Some(Value::String(a)) => Some(a.clone()),
-        Some(_) => return Err(bad("asof: an instant")),
-    };
-    let mut overrides = Vec::new();
-    match v.get("overrides") {
-        None => {}
-        Some(Value::Array(items)) => {
-            for o in items {
-                let cell = text(o.get("cell")).ok_or_else(|| bad("overrides: each has a cell"))?;
-                let value = o.get("value").and_then(literal).ok_or_else(|| bad("overrides: each has a value"))?;
-                overrides.push(OverrideArg::Value { cell, value });
-            }
-        }
-        Some(_) => return Err(bad("overrides: an array")),
-    }
+    let (asof, overrides) = whatif_change(&v)?;
     let solve = match v.get("solve") {
         None => None,
         Some(sv) => {
@@ -190,6 +214,40 @@ fn whatif_request(bytes: &[u8]) -> Result<WhatifArgs, Error> {
         }
     };
     Ok(WhatifArgs { request, overrides, asof, solve })
+}
+
+/// A typed scalar's lexical form, or a plain literal as it is.
+fn literal(x: &Value) -> Option<Value> {
+    match x {
+        Value::Object(_) => x.get("value").and_then(Value::as_str).map(|s| Value::String(s.to_string())),
+        Value::String(s) => Some(Value::String(s.clone())),
+        Value::Bool(b) => Some(Value::String(b.to_string())),
+        other => other.as_number_text().map(|n| Value::String(n.to_string())),
+    }
+}
+
+/// The instant and the overrides of a `POST /whatif` body.
+fn whatif_change(v: &Value) -> Result<(Option<String>, Vec<OverrideArg>), Error> {
+    let bad = |m: &str| Error::Request(format!("whatif body: {m}"));
+    let asof = match v.get("asof") {
+        None => None,
+        Some(Value::String(a)) => Some(a.clone()),
+        Some(_) => return Err(bad("asof: an instant")),
+    };
+    let mut overrides = Vec::new();
+    match v.get("overrides") {
+        None => {}
+        Some(Value::Array(items)) => {
+            for o in items {
+                let cell =
+                    o.get("cell").and_then(Value::as_str).ok_or_else(|| bad("overrides: each has a cell"))?.to_string();
+                let value = o.get("value").and_then(literal).ok_or_else(|| bad("overrides: each has a value"))?;
+                overrides.push(OverrideArg::Value { cell, value });
+            }
+        }
+        Some(_) => return Err(bad("overrides: an array")),
+    }
+    Ok((asof, overrides))
 }
 
 /// The answer's `poll` and `next` members that name this machine's host, rewritten onto the
