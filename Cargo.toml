@@ -96,7 +96,7 @@ features = ["resolver"]
 # THIS BRANCH ONLY, never in a release: the class-layer branches of the libraries, until they are on crates.io.
 [patch.crates-io]
 datumesh-core = { git = "https://github.com/datumesh-com/datumesh-core", rev = "043c88ba6e2fa4f1fd8635917ff1460dd9a3c942" }
-datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "c759c26066d18eb32429e7fcbe46f1c9edaa83b8" }
-datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "db2664d4586a94c15678c24fe98c544ed20fb335" }
-datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "868fe5588484fd056194b7b8062cad1f1e069c6e" }
-datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "891fa52da6b1ed1c694f7ed69ae834a747d4d621" }
+datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "f9d79124956825c7e5e54232d530e5ee5fe87877" }
+datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "f4eec05fd86a2fb7f882334354e021efc5b15a5a" }
+datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "2b21dabef181c7ea661849cba75beb02f42c4406" }
+datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "56720a73ba8b5d4036e9111d57f068eaf1281abc" }
