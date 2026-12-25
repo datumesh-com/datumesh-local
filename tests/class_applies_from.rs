@@ -102,7 +102,7 @@ fn the_cli_defines_the_class_and_get_gives_the_figures() {
         assert_eq!(got(&dir, &format!("local.invalid/sacct(a).balance({d})")), want, "{d}");
     }
     // a subclass without a day: no member
-    let t = define(&dir, "local/tacct", &sub_file(None).replace("local/acct", "local/acct"));
+    let t = define(&dir, "local/tacct", &sub_file(None));
     assert!(t.get("applies_from").is_none(), "{}", jcs(&t));
 }
 
