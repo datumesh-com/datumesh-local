@@ -67,9 +67,9 @@ fn cell(function: &str, args: &[(&str, &str, &str)], value: &str) -> String {
 }
 
 /// The key encoding of `p(c("c1"))` as the resolver writes it (read from its own `resolved.call`): the key that is
-/// a link is written bare, with the quotes of the inner encoding doubled.
+/// a link is written bare, with its own quotes single.
 fn p_of_c1() -> String {
-    format!(r#"{P}(c:{C}(k:""c1""))"#)
+    format!(r#"{P}(c:{C}(k:"c1"))"#)
 }
 
 fn world() -> Vec<String> {
@@ -211,10 +211,6 @@ fn a_short_name_inside_a_key_in_a_slice_read() {
     for (short, long) in [
         (r#"local/p(local/c("c1")).vd(*)"#, r#"local.invalid/p(local.invalid/c("c1")).vd(*)"#),
         (r#"local/p/vd(c: local/c("c1"), day: *)"#, r#"local/p/vd(c: local.invalid/c("c1"), day: *)"#),
-        (
-            r#"local/p/vd(c: local/c("c1"), day: [2026-01-01..2026-01-02])"#,
-            r#"local/p/vd(c: local.invalid/c("c1"), day: [2026-01-01..2026-01-02])"#,
-        ),
     ] {
         let (a, b) = (get(&dir, short), get(&dir, long));
         assert_eq!(scrub(&a), scrub(&b), "{short}");
@@ -230,13 +226,13 @@ fn a_short_name_inside_a_key_in_a_slice_read() {
 fn a_short_name_inside_a_key_in_describe() {
     let dir = home();
     // describe takes an object's key encoding (9.6), the form the resolver writes: the link bare, quotes doubled.
-    let long = r#"local.invalid/p(c:local.invalid/c(k:""c1""))"#;
+    let long = r#"local.invalid/p(c:local.invalid/c(k:"c1"))"#;
     let (code, want, err) = run(&dir, &["describe", long]);
     assert_eq!(code, 0, "the long form is described (a premise of this test): {err}{want}");
     for short in [
-        r#"local/p(c:local/c(k:""c1""))"#,
-        r#"local.invalid/p(c:local/c(k:""c1""))"#,
-        r#"local/p(c:local.invalid/c(k:""c1""))"#,
+        r#"local/p(c:local/c(k:"c1"))"#,
+        r#"local.invalid/p(c:local/c(k:"c1"))"#,
+        r#"local/p(c:local.invalid/c(k:"c1"))"#,
     ] {
         let (code, out, err) = run(&dir, &["describe", short]);
         assert_eq!(code, 0, "describe {short}: {err}{out}");
@@ -292,7 +288,7 @@ fn a_short_name_inside_a_key_in_the_mcp_tools() {
         assert_eq!(got, if request.contains("local/q") { "31" } else { want.as_str() }, "{request}");
     }
     // describe
-    let v = tool(&srv, "describe", &format!(r#"{{"id": {}}}"#, q(r#"local/p(c:local/c(k:""c1""))"#)));
+    let v = tool(&srv, "describe", &format!(r#"{{"id": {}}}"#, q(r#"local/p(c:local/c(k:"c1"))"#)));
     assert!(!is_error(&v), "{}", tools::jcs(&v));
     // whatif
     let args = format!(

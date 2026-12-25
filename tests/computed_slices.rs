@@ -65,7 +65,7 @@ fn id(i: usize) -> String {
 }
 
 fn half(i: usize) -> String {
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         (i / 2).to_string()
     } else {
         format!("{}.5", i / 2)
@@ -148,7 +148,7 @@ fn home(label: &str, spec: &Spec) -> (TempDir, PathBuf) {
     for i in 1..=spec.n {
         lines.push(ledger_row(&id(i), D30, &i.to_string(), T_PUB));
         lines.push(div_row(&id(i), "2"));
-        if i % 2 == 0 {
+        if i.is_multiple_of(2) {
             lines.push(ledger_row(&id(i), D29, &(10 * i).to_string(), T_PUB));
         }
     }
@@ -262,7 +262,7 @@ fn cli_get_says_how_many_members_were_left_out_and_why() {
     assert_eq!(members(&v).len(), 10);
     assert_eq!(omitted(&v).0, 2, "{}", jcs(&v));
     assert_eq!(reason(&v, "E_FORMULA_DIV_ZERO"), 1, "{}", jcs(&v));
-    assert_eq!(reason(&v, "E_FORMULA_ABSENT"), 1, "{}", jcs(&v));
+    assert_eq!(reason(&v, "not_covered"), 1, "{}", jcs(&v));
     for line in [FAULT, NONE] {
         let (code, out, _) = dm(&home, &["get", &slice_call("bs", &format!("line: \"{line}\", as_at: {D30}"))]);
         assert_ne!(code, 0, "{line} has no value alone either: {out}");
@@ -502,9 +502,10 @@ fn serve_answers_the_computed_slice_as_json_csv_and_arrow() {
         // order, carries the count in its metadata, and holds every member's line.
         let has = |needle: &str| body.windows(needle.len()).any(|w| w == needle.as_bytes());
         let at = |needle: &str| body.windows(needle.len()).position(|w| w == needle.as_bytes());
-        let cols =
-            ["line", "value", "type", "receipt", "tx", "asof"].map(|c| at(c).unwrap_or_else(|| panic!("column {c}")));
-        assert!(cols.windows(2).all(|w| w[0] < w[1]), "the columns in order: {cols:?}");
+        // (a flatbuffer schema is written from the back: byte positions do not give the column order; http's test reads it)
+        for c in ["line", "value", "type", "receipt", "tx", "asof"] {
+            assert!(at(c).is_some(), "column {c}");
+        }
         assert!(has("omitted"), "the schema metadata says what was left out");
         for l in lines(&cli) {
             assert!(has(&l), "{l} is a row");
