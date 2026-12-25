@@ -224,7 +224,7 @@ fn engine_error(e: EngineError) -> Error {
             Error::Client { code: "not_covered".into(), detail: "E_WHATIF_NO_SOLUTION".into() }
         }
         EngineError::BudgetExceeded { fuel } => {
-            Error::Client { code: "E_EVAL_UNAVAILABLE".into(), detail: crate::fetch::over_the_limit(fuel) }
+            Error::Client { code: "E_EVAL_UNAVAILABLE".into(), detail: crate::fetch::scenario_over_the_limit(fuel) }
         }
         other => Error::Client { code: "E_EVAL_UNAVAILABLE".into(), detail: other.to_string() },
     }
@@ -518,7 +518,13 @@ impl Resolver {
         if let Some(why) = ctx.unavailable {
             return Err(Error::ForeignUnavailable(why));
         }
-        let answer = answer.map_err(engine_error)?;
+        let answer = answer.map_err(|e| match (e, ctx.limit) {
+            // The engine's answer is the same for a search that found nothing and one the limit ended (5.9).
+            (EngineError::WhatifNoSolution, Some(fuel)) => {
+                Error::Client { code: "not_covered".into(), detail: crate::fetch::search_over_the_limit(fuel) }
+            }
+            (e, _) => engine_error(e),
+        })?;
         self.whatif_wrote(&ctx.added);
         scenario_of(&answer, ovs)
     }
