@@ -92,3 +92,11 @@ opt-level = 3
 
 [package.metadata.docs.rs]
 features = ["resolver"]
+
+# THIS BRANCH ONLY, never in a release: the class-layer branches of the libraries, until they are on crates.io.
+[patch.crates-io]
+datumesh-core = { git = "https://github.com/datumesh-com/datumesh-core", rev = "d305d90141ddea9850d9fb0d26a50639e98fa57d" }
+datumesh-store = { git = "https://github.com/datumesh-com/datumesh-store", rev = "e9a9d438df58519a1253f6b4eeb7a32869e3cd5d" }
+datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "8f65ac6c2c9e4a9d41e363d65f1505d7d43de7be" }
+datumesh-formula = { git = "https://github.com/datumesh-com/datumesh-formula", rev = "9e05b6b8e206e0c58cc4a27216326c8ebd9c57a9" }
+datumesh-http = { git = "https://github.com/datumesh-com/datumesh-http", rev = "24c181b5788bed76cb8a70bb3bfe6fbe738706f2" }
