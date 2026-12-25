@@ -305,10 +305,7 @@ fn case_19_a_restricted_licence_input_fails_its_entry_and_the_rest_goes_on() {
     r.define_class("local/fxc", class.as_bytes())
         .unwrap_or_else(|e| panic!("a local class over a foreign cell: {e:?}"));
     drop(r);
-    let f = format!(
-        r#"{{"form": "figures/1", "keys": {{"base": "EUR"}}, "days": {{"d": {{"every": "day", "back": "1 day"}}}},
-        "compute": [{{"name": "fx", "method": "local.invalid/fxc/r", "objects": ["NOK", "GBP"], "dates": "d"}}]}}"#
-    );
+    let f = r#"{"form": "figures/1", "keys": {"base": "EUR"}, "days": {"d": {"every": "day", "back": "1 day"}}, "compute": [{"name": "fx", "method": "local.invalid/fxc/r", "objects": ["NOK", "GBP"], "dates": "d"}]}"#;
     // ONLINE: the cells are fetched from the test upstream through the `peers` of the home's config
     let (code, out, err) = h.warm_online(&f, common::DAY, &[]);
     assert_eq!(code, 1, "{out}{err}");
