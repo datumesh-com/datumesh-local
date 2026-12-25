@@ -254,3 +254,50 @@ fn a_foreign_input_that_cannot_be_fetched_is_that_ones_error_only() {
     );
     assert!(answers[1].get("error").is_some(), "the foreign one has its own error: {}", jcs(&answers[1]));
 }
+
+/// A request that is a call with an open key of a computed method (a day range of `inv(day) = 1 / rate(day)`): in `requests` its item's
+/// `scenario` equals what `whatif` gives for that request alone at the same asof, beside a plain cell that is also right; the members'
+/// values are those of a `whatif` of each member's cell, and the member that faults (rate of the 2nd set to 0) is counted in `omitted`.
+#[test]
+fn a_computed_slice_in_requests_is_what_whatif_gives_it_alone_and_its_members_are_each_right() {
+    let (_d, r, srv, _h) = world();
+    r.define_formula("local/inv", "1 / local.invalid/rate(day: day)", &sig(SIG)).unwrap();
+    const SLICE: &str = "local/inv(day: [2026-11-01..2026-11-03])";
+    let change =
+        r#""overrides":[{"cell":"local/rate(day: 2026-11-02)","value":"0"}],"asof":"2026-11-15T12:00:00.000000Z""#;
+    let v = tool(&srv, "whatif", &args(&[PV, SLICE], change));
+    assert!(!is_error(&v), "{}", jcs(&v));
+    let answers = match structured(&v).get("answers") {
+        Some(Value::Array(a)) => a.clone(),
+        other => panic!("answers: {other:?}"),
+    };
+    assert_eq!(answers.len(), 2);
+    // The plain cell beside it is right (pv does not read rate of the 2nd).
+    let plain = tool(&srv, "whatif", &format!(r#"{{"request":{},{change}}}"#, q(PV)));
+    assert_eq!(answers[0].get("scenario"), Some(structured(&plain)), "the plain cell, as alone");
+    assert_eq!(answers[0].get("scenario").and_then(|s| s.get("value")).and_then(Value::as_str), Some("80"));
+    // The slice: the scenario equals what whatif gives for it alone at the same asof.
+    let alone = tool(&srv, "whatif", &format!(r#"{{"request":{},{change}}}"#, q(SLICE)));
+    assert!(!is_error(&alone), "{}", jcs(&alone));
+    let want = structured(&alone).clone();
+    let got = answers[1].get("scenario").expect("a scenario for the slice").clone();
+    assert_eq!(got, want, "the same as whatif alone");
+    // Its members: each value is that of a whatif of the member's cell; the faulting one is counted in omitted.
+    let members = match got.get("members") {
+        Some(Value::Array(m)) => m.clone(),
+        _ => panic!("members: {}", jcs(&got)),
+    };
+    assert_eq!(members.len(), 2, "the 2nd faults and is left out: {}", jcs(&got));
+    for m in &members {
+        let call = m.get("call").and_then(Value::as_str).expect("a call");
+        let single = tool(&srv, "whatif", &format!(r#"{{"request":{},{change}}}"#, q(call)));
+        assert!(!is_error(&single), "{call}: {}", jcs(&single));
+        assert_eq!(
+            m.get("value").and_then(Value::as_str),
+            structured(&single).get("value").and_then(Value::as_str),
+            "{call}: the member's value is that of a whatif of its cell"
+        );
+    }
+    let count = got.get("omitted").and_then(|o| o.get("count")).and_then(Value::as_number_text).map(str::to_string);
+    assert_eq!(count.as_deref(), Some("1"), "the member that faults is counted in omitted: {}", jcs(&got));
+}
