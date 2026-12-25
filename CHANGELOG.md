@@ -55,6 +55,9 @@
   hash (at most 900,000 receipts, about 45 MB), and an evaluation decides once for each (function, licence, signer)
   instead of once for each member of a list. No decision outlives the evaluation, so an acceptance, a declaration or a
   binding changed by another process is judged by the next one, as before.
+- **Fixed: a change missed on a PostgreSQL home.** While another process was writing, the store's order number reads as
+  unknown (0); two such readings in a row were taken for "nothing changed", and a version committed in between was not
+  seen until the next one. An unknown number now always makes the process look again.
 - **A calculation no longer empties the memory.** Every new `calc` binds a name of its own, and each binding cleared the
   engine's memo, so a long `mcp` or `serve` process began every question afresh. A calculation's name is new and nothing
   can have read it: its binding clears nothing. A definition still does, when it binds something.

@@ -177,7 +177,8 @@ fn check(name: &str, questions: usize, from: usize) {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "the child\n{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
-    let line = stdout.lines().find_map(|l| l.strip_prefix("LP_RSSANON_KB=")).expect("the child's measurement");
+    let line = stdout.lines().find_map(|l| l.split_once("LP_RSSANON_KB=").map(|p| p.1));
+    let line = line.expect("the child's measurement");
     let (a, b) = line.split_once(',').unwrap();
     let (a, b): (u64, u64) = (a.trim().parse().unwrap(), b.trim().parse().unwrap());
     assert!(

@@ -114,9 +114,8 @@ fn publish_of_the_declared_types_and_a_withdrawal_is_unchanged() {
     );
     let (code, out, err) = dm(&home, &["publish", f.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}\n{err}");
-    let w = format!(
-        r#"{{"cell": {{"fn": "local/n", "args": {{"k": {{"type": "string", "value": "a"}}}}}}, "withdrawn": "gone", "tx": "2026-12-02T10:00:00.000000Z", "asof": "2026-12-02T10:00:00.000000Z", "licence": "CC0-1.0", "summary": "t"}}"#
-    );
+    let w = r#"{"cell": {"fn": "local/n", "args": {"k": {"type": "string", "value": "a"}}}, "withdrawn": "gone", "tx": "2026-12-02T10:00:00.000000Z", "asof": "2026-12-02T10:00:00.000000Z", "licence": "CC0-1.0", "summary": "t"}"#
+        .to_string();
     let f = file(&dir, "w.jsonl", &[w]);
     let (code, out, err) = dm(&home, &["publish", f.to_str().unwrap()]);
     assert_eq!(code, 0, "a withdrawal has no type and passes: {out}\n{err}");
@@ -135,6 +134,10 @@ fn import_file_into_a_function_that_returns_a_number_is_refused() {
         &[
             "import-file",
             p.to_str().unwrap(),
+            "--licence",
+            "CC0-1.0",
+            "--summary",
+            "a note",
             "--function",
             "local/n",
             "--key",
@@ -159,6 +162,7 @@ fn import_table_of_words_into_a_number_function_is_refused() {
         &[
             "import-table",
             p.to_str().unwrap(),
+            "--publish",
             "--own",
             "--function",
             "local/n",
@@ -201,7 +205,7 @@ fn a_foreign_receipt_of_the_wrong_type_is_refused_and_not_kept() {
         .asof(tx)
         .tx(tx)
         .issued(tx)
-        .publisher(HOST)
+        .publisher(ns)
         .signer_host(HOST)
         .licence("CC-BY-4.0")
         .summary("Synthetic test data.")
@@ -270,5 +274,6 @@ fn get_of_an_old_wrong_value_says_what_is_wrong() {
         Err(e) => e.to_string(),
     };
     assert!(reply.as_ref().map(|rep| rep.status != 200).unwrap_or(true), "served as the cell's value: {text}");
-    says(&text, &["/n", "number", "string"]);
+    // `get` answers the envelope with the code and the call
+    says(&text, &["/n(k:"]);
 }

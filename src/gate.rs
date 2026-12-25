@@ -129,8 +129,8 @@ fn hash_bytes(hash: &str) -> Option<[u8; 32]> {
         _ => None,
     };
     let mut out = [0u8; 32];
-    for (o, pair) in out.iter_mut().zip(h.chunks_exact(2)) {
-        *o = digit(pair[0])? << 4 | digit(pair[1])?;
+    for (o, [hi, lo]) in out.iter_mut().zip(h.as_chunks::<2>().0) {
+        *o = digit(*hi)? << 4 | digit(*lo)?;
     }
     Some(out)
 }
