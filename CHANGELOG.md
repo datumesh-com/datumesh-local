@@ -35,6 +35,14 @@
   `Published::warnings`, the member `warnings` of the MCP tools' answers (only when there is one), `warning: ...` on the command
   line's standard error.
 
+## Unreleased: an answer names the limit it reached
+
+- **A question over the fuel of one question says so.** It answered a bare `E_EVAL_UNAVAILABLE`. The code stays, as SPEC 5.5
+  and 15.12 have it, and beside the envelope the answer now names the limit (`E_FORMULA_BUDGET`, 10,000,000 steps)
+  and what to do: ask it in parts, whose figures are kept. The command line says it on stderr, the MCP tools in the error's
+  text, `serve` in the `Datumesh-Detail` header; `calc` and `whatif` say it too. The limit is as it was.
+- The MCP `get` no longer works a failed question out a second time to look for a note about it.
+
 ## Unreleased: a value is of its function's type (SPEC 8.1; provisional)
 
 - **A silent wrong figure is gone.** A number recorded in a function that returns a string compared equal to every string.

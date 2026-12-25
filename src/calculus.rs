@@ -209,6 +209,9 @@ fn engine_error(e: EngineError) -> Error {
         EngineError::WhatifNoSolution => {
             Error::Client { code: "not_covered".into(), detail: "E_WHATIF_NO_SOLUTION".into() }
         }
+        EngineError::BudgetExceeded { fuel } => {
+            Error::Client { code: "E_EVAL_UNAVAILABLE".into(), detail: crate::fetch::over_the_limit(fuel) }
+        }
         other => Error::Client { code: "E_EVAL_UNAVAILABLE".into(), detail: other.to_string() },
     }
 }

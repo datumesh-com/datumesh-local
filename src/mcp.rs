@@ -767,7 +767,9 @@ impl McpServer {
 
     /// The note a failed get gives (datumesh-local 0.5.5, items 21 and 23), from the call it was asked.
     fn failure_note(&self, reply: &Reply, request: &str) -> Option<String> {
-        if reply.status < 400 || !request.contains('(') {
+        // The mesh's own failure (a limit reached, an input not had) is not about the call's name, key or date, and asking
+        // again would do the same work again.
+        if reply.status < 400 || !request.contains('(') || reply.outcome().as_deref() == Some("error") {
             return None;
         }
         self.candidate_note(request)
@@ -778,6 +780,10 @@ impl McpServer {
     fn calc_note(&self, formula: &str, failure: &ToolError) -> Option<String> {
         if failure.code.as_deref() == Some("E_FORMULA_UNKNOWN_FUNCTION") {
             return self.unqualified_note(&failure.detail);
+        }
+        // A limit reached is not about a name, a key or a date.
+        if failure.detail.contains("E_FORMULA_BUDGET") {
+            return None;
         }
         calls_in(formula).iter().find_map(|c| self.candidate_note(c))
     }
