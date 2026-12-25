@@ -168,6 +168,13 @@ fn snapshot_071() -> Value {
     json::parse(&std::fs::read(data("mcp/full-profile-0.7.1.json")).unwrap()).unwrap()
 }
 
+/// The full profile as the unreleased version gives it (25 December 2026, planner's note 25-23): 0.7.1's but for `whatif`, whose description
+/// ends with " request may be a list of calls: ..." and whose `request` is a string or a list of strings. The 0.7.1 snapshot stays as it
+/// was; this file (name provisional) takes the version's name at the release.
+fn snapshot_unreleased() -> Value {
+    json::parse(&std::fs::read(data("mcp/full-profile-unreleased.json")).unwrap()).unwrap()
+}
+
 /// The full profile as 0.5.1 gave it (item 18's baseline).
 fn snapshot_051() -> Value {
     json::parse(&std::fs::read(data("mcp/full-profile-0.5.1.json")).unwrap()).unwrap()
@@ -271,17 +278,55 @@ fn the_full_profile_is_today_s_surface_and_the_default() {
     // every tool's name, order, schema and description (get's and explain's too), and the
     // instructions. Only the paging check keeps 0.5.2's unpaged explain as its baseline.
     let (_prod, dir) = world();
-    let want = snapshot_071();
+    // 25 December 2026 (planner's note 25-23): the live surface is the unreleased snapshot's (whatif takes a list of calls); 0.7.1's is
+    // history and is compared in the test after this one.
+    let want = snapshot_unreleased();
     let (_, explain_052) = without_explain(&snapshot());
     let (code, lines, err) = mcp_cli(&dir, &[]);
     assert_eq!(code, 0, "{err}");
     let default = surface(&lines);
-    assert_eq!(jcs(&default), jcs(&want), "the default is the 0.7.1 snapshot, whole");
+    assert_eq!(jcs(&default), jcs(&want), "the default is the unreleased snapshot, whole");
     assert_paged_explain(&without_explain(&default).1, &explain_052);
     let (code, lines, err) = mcp_cli(&dir, &["--profile", "full"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(jcs(&surface(&lines)), jcs(&default), "--profile full is the default's surface");
     assert_eq!(tools_of(&want).len(), 12);
+}
+
+/// The unreleased picture differs from 0.7.1's in `whatif` and nowhere else: the clause at the end of its description, and `request` in its
+/// schema (a string or a list of strings).
+#[test]
+fn the_unreleased_snapshot_differs_from_0_7_1_s_only_in_whatif_s_list_of_calls() {
+    let (old, new) = (snapshot_071(), snapshot_unreleased());
+    assert_eq!(s(&old, "instructions"), s(&new, "instructions"));
+    let (x, y) = (tools_of(&old), tools_of(&new));
+    assert_eq!(x.len(), y.len());
+    for (p, q) in x.iter().zip(y) {
+        if matches!(p, Value::String(_)) || s(p, "name") != "whatif" {
+            assert_eq!(jcs(p), jcs(q), "{}", s(p, "name"));
+            continue;
+        }
+        let clause = " request may be a list of calls: each is answered under the same change, with its own error if it has one.";
+        assert_eq!(
+            format!("{}{clause}", s(p, "description")),
+            s(q, "description"),
+            "whatif's description gains the clause"
+        );
+        let (sp, sq) = (p.get("inputSchema").unwrap(), q.get("inputSchema").unwrap());
+        let props = |v: &Value| v.get("properties").unwrap().clone();
+        let (pp, pq) = (props(sp), props(sq));
+        assert_eq!(jcs(pq.get("request").unwrap()), r#"{"items":{"type":"string"},"type":["string","array"]}"#);
+        // The schema without `request` is the same, and so is everything else of the tool.
+        let without = |v: &Value| match v {
+            Value::Object(m) => Value::Object(m.iter().filter(|(k, _)| k != "request").cloned().collect()),
+            other => other.clone(),
+        };
+        assert_eq!(jcs(&without(&pp)), jcs(&without(&pq)), "the other properties");
+        for k in ["$schema", "additionalProperties", "required", "type"] {
+            assert_eq!(sp.get(k).map(jcs), sq.get(k).map(jcs), "whatif's schema: {k}");
+        }
+        assert_eq!(s(p, "name"), s(q, "name"));
+    }
 }
 
 #[test]
