@@ -36,6 +36,9 @@ const RANGE_SIG: &str = r#"{"args": {"from": {"type": "date", "valid": true}, "t
 const WHOLE: &str = "local/lowest(from: 2026-01-01, to: 2026-04-30)";
 const FIRST: &str = "local/lowest(from: 2026-01-01, to: 2026-03-01)";
 const SECOND: &str = "local/lowest(from: 2026-03-02, to: 2026-04-30)";
+/// A figure of its own for the list test: two years (730 enumerated days, far under 1,048,576), about 75 million steps: even with the
+/// days its own first try finished it needs far more than a second try can do. Its days are not among the good ones'.
+const HUGE: &str = "local/lowest(from: 2022-01-01, to: 2023-12-31)";
 /// Two good figures whose days are not among the whole's: 60 days each, other days of another year.
 const GOOD1: &str = "local/lowest(from: 2025-01-01, to: 2025-03-01)";
 const GOOD2: &str = "local/lowest(from: 2025-06-01, to: 2025-07-30)";
@@ -165,7 +168,7 @@ fn serve_whatif_over_the_limit_has_the_scenario_text_in_the_detail() {
 fn a_list_with_one_figure_over_the_limit_gives_that_item_the_error_only() {
     let (_d, home) = home();
     let srv = McpServer::new(resolver(&home));
-    for order in [[WHOLE, GOOD1, GOOD2], [GOOD1, GOOD2, WHOLE], [GOOD1, WHOLE, GOOD2]] {
+    for order in [[HUGE, GOOD1, GOOD2], [GOOD1, GOOD2, HUGE], [GOOD1, HUGE, GOOD2]] {
         let rs: Vec<String> = order.iter().map(|r| q(r)).collect();
         let v = tool(
             &srv,
@@ -179,7 +182,7 @@ fn a_list_with_one_figure_over_the_limit_gives_that_item_the_error_only() {
         };
         assert_eq!(answers.len(), 3);
         for (i, request) in order.iter().enumerate() {
-            if *request == WHOLE {
+            if *request == HUGE {
                 assert!(answers[i].get("scenario").is_none(), "{order:?} item {i}: {}", jcs(&answers[i]));
                 let detail = answers[i]
                     .get("detail")
@@ -200,7 +203,7 @@ fn a_list_with_one_figure_over_the_limit_gives_that_item_the_error_only() {
 }
 
 /// 2b. The case where the halves are among the others: the two halves make the whole answerable (100 beside them, in any place: the
-/// second try finds their days finished), while the whole alone is over the limit.
+/// second try finds their days finished (theirs, and those of its own first try)), while the whole alone is over the limit.
 #[test]
 fn the_halves_in_the_same_list_make_the_whole_answerable_while_the_whole_alone_is_over_the_limit() {
     let (_d, home) = home();
