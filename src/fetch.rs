@@ -182,6 +182,11 @@ pub(crate) fn code_name(e: &ClientError) -> &'static str {
     }
 }
 
+/// Whether the host's bindings resource answered `404`: it has no such name, which is its answer and no failure.
+pub(crate) fn no_such_binding(e: &ClientError) -> bool {
+    e.code == ErrorCode::InputUnavailable && e.detail.contains("?name=") && e.detail.ends_with(": status 404")
+}
+
 /// Records a failed read of the evaluation in progress.
 fn note_remote(c: &mut Ctx, e: &ClientError) {
     if is_rate_limited(e) {
@@ -311,8 +316,8 @@ pub(crate) struct Ctx {
     /// What a Python function's evaluation says about its answer: the fault's or the failure's detail (the engine's
     /// answer carries only the code).
     pub(crate) py_detail: Option<String>,
-    /// The evaluation reached the limit of what one question may do: the limit and what to do ([`over_the_limit`]).
-    pub(crate) limit: Option<String>,
+    /// The last evaluation reached the limit of what one question may do, its fuel: the limit ([`over_the_limit`]).
+    pub(crate) limit: Option<u64>,
     /// What the gate let this evaluation compute over, by function: the terms (licence and signer) of its inputs, each
     /// decided once. A refusal ends the evaluation and is not held, and nothing here outlives the evaluation: a changed
     /// acceptance or declaration is judged by the next one.
@@ -948,18 +953,44 @@ impl Gated {
 /// `E_EVAL_UNAVAILABLE` and it has no member for more (5.5); the formula's own code for it is `E_FORMULA_BUDGET` (15.11).
 /// A figure already worked out is an input held, whose own reads are not counted again, so asking in parts helps.
 pub(crate) fn over_the_limit(fuel: u64) -> String {
-    let digits = fuel.to_string();
-    let mut limit = String::new();
+    format!(
+        "E_FORMULA_BUDGET: one question may take {} steps, and this one needs more. Ask it in parts first (a shorter \
+         range of dates, fewer rows): what a part works out is kept and not counted again.",
+        thousands(fuel)
+    )
+}
+
+/// What a figure of a `whatif` says when it reached the limit: a scenario keeps nothing, so no part asked first helps, and each
+/// figure of a request has the limit to itself, so fewer of them do not help either.
+pub(crate) fn scenario_over_the_limit(fuel: u64) -> String {
+    format!(
+        "E_FORMULA_BUDGET: one figure may take {} steps, and this one needs more. Ask for a part of it (a shorter range of \
+         dates, fewer rows): a what-if keeps nothing, so asking the same again does the same work.",
+        thousands(fuel)
+    )
+}
+
+/// What a `whatif` with `solve` says when the limit ended its search. Its fault is `E_WHATIF_NO_SOLUTION`, as when there is
+/// no solution within the bounds (5.9): the words tell the two apart.
+pub(crate) fn search_over_the_limit(fuel: u64) -> String {
+    format!(
+        "E_WHATIF_NO_SOLUTION: the search stopped at the limit of one question, {} steps; there may be a solution. Give \
+         bounds closer together, or a target that reads fewer rows.",
+        thousands(fuel)
+    )
+}
+
+/// `10000000` as `10,000,000`.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            limit.push(',');
+            out.push(',');
         }
-        limit.push(c);
+        out.push(c);
     }
-    format!(
-        "E_FORMULA_BUDGET: one question may take {limit} steps, and this one needs more. Ask it in parts first (a shorter \
-         range of dates, fewer rows): what a part works out is kept and not counted again."
-    )
+    out
 }
 
 impl Runtime for Gated {
@@ -980,7 +1011,7 @@ impl Runtime for Gated {
         // The engine's own reason: the fuel, and not the work, which is another bound. The request's own cell is evaluated
         // last, so what stands is why the request stopped.
         let stopped = matches!(out, Err(EvalError::BudgetExceeded { .. })) && budget.is_out_of_fuel();
-        note(|c| c.limit = stopped.then(|| over_the_limit(budget.limit())));
+        note(|c| c.limit = stopped.then(|| budget.limit()));
         // An answer that read fetched members from memory is not the engine's to keep: its stored
         // inputs would omit them. The evaluation runs again once they are kept (item 12).
         match out {
@@ -1636,6 +1667,18 @@ impl Inputs for Through<'_> {
             members.push(Member::new(r.cell().args.clone(), input));
         }
         members.sort_by(|a, b| cmp_args(&a.args, &b.args));
+        Ok(members)
+    }
+
+    fn read_slice_at(
+        &mut self,
+        fn_name: &str,
+        pattern: &SlicePattern,
+        cells: &[Args],
+    ) -> Result<Vec<Member>, EvalError> {
+        self.name(fn_name)?;
+        let members = self.inner.read_slice_at(fn_name, pattern, cells)?;
+        self.shared.gate_check_all(&self.function, members.iter().map(|m| m.input.receipt_hash.as_str()))?;
         Ok(members)
     }
 

@@ -12,7 +12,7 @@
 //!   explain <request> [--depth <n>]    the lineage, as nested envelopes
 //!   find <text> [--remote]             names held (and, with --remote, the forward mesh's)
 //!   prefetch <slice or function>... [--page <n>] [--blobs]
-//!   whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
+//!   whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [<request> ...]
 //!                                      a scenario (never a fact): exit 0 for one, 3 otherwise
 //!   refresh                            re-pull the latest versions of what is held
 //!   export [--out <file>]              the working set as a bundle (stdout by default)
@@ -50,7 +50,7 @@ use std::sync::Arc;
 
 use datumesh_core::json::{self, Value};
 
-use crate::calculus::{OverrideArg, WhatifArgs};
+use crate::calculus::{OverrideArg, WhatifArgs, WhatifMany};
 use crate::mcp::scenario_text;
 use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 
@@ -74,7 +74,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   explain <request> [--depth <n>]
   find <text> [--remote]
   prefetch <slice or function>... [--page <n>] [--blobs]
-  whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]
+  whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [<request> ...]
   refresh
   export [--out <file>]
   import <file> [--trust-key <key id>]...
@@ -846,6 +846,7 @@ fn run_inner(
             };
             // The parent of a class file, when it was given by name: printed back with its hash.
             let mut parent = None;
+            let mut days = None;
             let d = if let Some(src) = a.value("--formula") {
                 let sig = sig.ok_or_else(|| Failure::Usage("--formula needs --signature".into()))?;
                 match &tests {
@@ -877,13 +878,18 @@ fn run_inner(
             } else if let Some(f) = a.value("--descriptor") {
                 r.define(name, &std::fs::read(f).map_err(io)?)?
             } else if let Some(f) = a.value("--class") {
-                let (d, p) = r.define_class_noting(name, &std::fs::read(f).map_err(io)?)?;
+                let text = std::fs::read(f).map_err(io)?;
+                let (d, p) = r.define_class_noting(name, &text)?;
                 parent = p;
+                days = json::parse(&text).ok().as_ref().and_then(crate::classes::days_of);
                 d
             } else {
                 return Err(Failure::Usage("define: --formula, --stored, --python, --descriptor or --class".into()));
             };
             let kept = r.tests_of(&d.fn_hash)?.len();
+            for w in &d.warnings {
+                writeln!(err, "warning: {w}").map_err(io)?;
+            }
             let mut members = vec![
                 ("bound".into(), Value::Bool(d.bound)),
                 ("fn_hash".into(), s(d.fn_hash)),
@@ -894,6 +900,7 @@ fn run_inner(
                 members
                     .push(("parent".into(), Value::Object(vec![("hash".into(), s(phash)), ("name".into(), s(pname))])));
             }
+            members.extend(days.map(|d| ("applies_from".into(), d)));
             jline(out, Value::Object(members))?;
             Ok(0)
         }
@@ -984,6 +991,9 @@ fn run_inner(
                 }
             }
             let p = r.publish(std::path::Path::new(file))?;
+            for w in &p.warnings {
+                writeln!(err, "warning: {w}").map_err(io)?;
+            }
             jline(
                 out,
                 Value::Object(vec![
@@ -1127,9 +1137,9 @@ fn run_inner(
         }
         "whatif" => {
             let a = Args::parse(rest, &["--set", "--asof"], &["--json"])?;
-            let [request] = a.positional.as_slice() else {
-                return Err(Failure::Usage("whatif: one request".into()));
-            };
+            if a.positional.is_empty() {
+                return Err(Failure::Usage("whatif: one request, or several".into()));
+            }
             let sets = a.values("--set");
             if sets.is_empty() {
                 return Err(Failure::Usage("whatif: at least one --set '<cell>=<value>'".into()));
@@ -1142,6 +1152,35 @@ fn run_inner(
                 };
                 overrides.push(OverrideArg::Value { cell: cell.to_string(), value: s(value) });
             }
+            let [request] = a.positional.as_slice() else {
+                // Several under the same change (provisional): an answer for each, by its request.
+                let requests = a.positional.clone();
+                let asof = a.value("--asof").map(str::to_string);
+                let answers = match r.whatif_many(&WhatifMany { requests: requests.clone(), overrides, asof }) {
+                    Ok(answers) => answers,
+                    Err(e) => {
+                        let text = e.to_string();
+                        writeln!(err, "datumesh: {}: {text}", crate::mcp::tool_code_of(e)).map_err(io)?;
+                        return Ok(3);
+                    }
+                };
+                let mut code = 0;
+                for (request, answer) in requests.iter().zip(answers) {
+                    if answer.is_err() {
+                        code = 3;
+                    }
+                    match answer {
+                        answer if a.has("--json") => jline(out, crate::mcp::answer_item(request, answer))?,
+                        Ok(v) => writeln!(out, "{}", scenario_text(&v)).map_err(io)?,
+                        Err(e) => {
+                            let text = e.to_string();
+                            let tool = crate::mcp::tool_code_of(e);
+                            writeln!(err, "datumesh: {request}: {tool}: {text}").map_err(io)?;
+                        }
+                    }
+                }
+                return Ok(code);
+            };
             let req = WhatifArgs {
                 request: request.clone(),
                 overrides,

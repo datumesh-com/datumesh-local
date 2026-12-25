@@ -470,6 +470,7 @@ pub fn datumesh_local::config::Config::fmt(&self, &mut core::fmt::Formatter<'_>)
 pub datumesh_local::Defined::bound: bool
 pub datumesh_local::Defined::fn_hash: alloc::string::String
 pub datumesh_local::Defined::name: alloc::string::String
+pub datumesh_local::Defined::warnings: alloc::vec::Vec<alloc::string::String>
 impl core::clone::Clone for datumesh_local::Defined
 pub fn datumesh_local::Defined::clone(&self) -> Self
 impl core::cmp::Eq for datumesh_local::Defined

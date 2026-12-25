@@ -43,17 +43,17 @@ $ datumesh serve        # http://127.0.0.1:7733, the mesh's endpoints over the l
 |---|---|
 | `get <request>...` | the envelope (SPEC 5.5) of each, on stdout; a line per answer on stderr (outcome, source, signer, label). A slice of more than 100 members gives a summary, its first 100 members and the `calc` call that aggregates it. A slice of a computed method is a list too, over the ids its definition lists (`extent`): an id with no value is left out, and `omitted` says how many of the whole list and why (provisional) |
 | `calc <formula> [--asof <instant>] [--remote]` | a formula over cells, answered in one call with its lineage, on stdout. Its result type is the body's: a text, date, instant or boolean result is answered with its type and value (since 0.5.2), a number with its unit. Here, the result is kept as the local function `local.invalid/calc_<h>` (`<h>` the first 16 hex digits of the SHA-256 of the canonical formula), so the same calculation is not run twice; with `--remote`, the forward mesh's `x_calc` evaluates it in a scope and nothing is kept |
-| `define <name> --formula <source> --signature <json> [--tests <json array>]` | a formula function (also `--stored`, `--descriptor <file>`). A test's `inputs` may give a slice as `{"<slice call>": {"members": {}}}` (empty) or with a members map of cell calls to plain literals (since 0.5.2) |
+| `define <name> --formula <source> --signature <json> [--tests <json array>]` | a formula function (also `--stored`, `--descriptor <file>`). A test's `inputs` may give a slice as `{"<slice call>": {"members": {}}}` (empty) or with a members map of cell calls to plain literals (since 0.5.2), and a cell as `{"withdrawn": "<reason>"}`: it has no value in the test, as when a function that reads itself finds no earlier step |
 | `help <command>`, `<command> --help`, `help formula` | the usage of a command; `help formula` prints the formula language's reference page (`docs/formula.md`) |
 | `define <name> --class <file>` | a class (16.1: keys, methods, order, steward), under `local/` only (owner `local.invalid`) |
-| `publish <file.jsonl>` | `define` plus `put_version` for stored cells, under `local/` only (the `publish-stored` format); class lines too |
+| `publish <file.jsonl>` | `define` plus `put_version` for stored cells, under `local/` only (the `publish-stored` format); class lines too. A member that is not read is told on standard error; a slip of a definition's member (`bonud` for `bound`) is refused |
 | `import-table <source> ...` | a CSV, TSV or JSONL file, or a database table, as one signed cell a row; see [Import a table](#import-a-table) and `docs/publish-to-folder.md` |
 | `describe <id>` | a class name, a key encoding, an object id, a short id or a cell id (16.8): the answer on stdout, exit 0 for 200, 3 for anything else; a function's tests after it, read from its page `https://<host>/fn/<full name>?format=json` |
 | `licence accept <licence>`, `licence list`, `licence revoke <licence>` | accept a restricted licence on this machine (see [Licence acceptance](#licence-acceptance)); the register's clauses and licence hash are shown first |
 | `explain <request> [--depth n]` | the lineage, as nested envelopes |
 | `find <text> [--remote]` | names held here (and the forward mesh's). Nothing matching, with every place answering, is said plainly ("nothing on this mesh matches; look elsewhere"); a place that is unavailable carries `retry` (true for a network failure, a timeout or a 5xx; false for not allowed, offline or a 4xx) |
 | `prefetch <slice or function>... [--page n] [--blobs]` | pull a slice's pages (or a function's binding and descriptor), keys included; a short name works (`prefetch 'boe/bank_rate(*)'`) |
-| `whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json]` | a scenario (never a fact): the value a cell would have if some cells held other values, as the MCP tool `whatif` prints it (`Scenario (not a fact): ...`); `--json` prints the structured answer. Exit 0 for a scenario, 3 otherwise (the code on stderr) |
+| `whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [<request> ...]` | a scenario (never a fact): the value a cell would have if some cells held other values, as the MCP tool `whatif` prints it (`Scenario (not a fact): ...`); `--json` prints the structured answer. Exit 0 for a scenario, 3 otherwise (the code on stderr). Several requests (provisional) are answered under the same change, one line of JSON for each with `--json` |
 | `allow add <domain>`, `allow list`, `allow remove <domain>` | the CLI's allowlist (`config.json`'s `allowlist`, comments kept). Add is idempotent; removing a domain that is not there says so and changes nothing. A domain is lowercase letters, digits, hyphens and dots, no scheme, path, port or trailing dot. No MCP tool manages it |
 | `refresh` | re-pull the latest versions of what is held (`/versions` where a host lists it) |
 | `export [--out file]`, `import <file> [--trust-key <key id>]` | move a working set between resolvers |
@@ -302,6 +302,15 @@ fetches. The default covers Bank Rate's whole history (13,118 members) and one c
 references (about 7,000). Past the bound the evaluation answers `E_SLICE_FETCH_LIMIT`, naming the slice,
 its size so far and the bound, and nothing is computed or stored; `prefetch` the slice to hold it first.
 A second evaluation over a whole slice held this way fetches nothing.
+
+## What-if: several figures under one change
+
+Provisional. Ask the figures of one change together: the MCP tool `whatif` with a list of calls as `request`,
+`datumesh whatif` with several requests, `POST /whatif` with `cells` (in place of `cell`). They are read as of one instant, and
+what they share is worked out once, so the second figure costs little when the first has worked out what it needs. Each answer
+names its request and has its own error if it has one; an override that cannot be read refuses them all. At most 64 requests, no
+`solve`. Whether a large figure is answered within the limit of steps may depend on the others in the list, whose work it finds
+done; its value never does.
 
 ## What-if: what an override reaches
 
