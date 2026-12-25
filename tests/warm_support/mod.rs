@@ -112,7 +112,14 @@ pub fn class_text() -> String {
 }
 
 pub fn cell(function: &str, args: &[(&str, &str, &str)], vtype: &str, value: &str, licence: &str) -> String {
-    let a: Vec<String> = args.iter().map(|(k, t, v)| format!(r#""{k}": {{"type": "{t}", "value": "{v}"}}"#)).collect();
+    // an argument's value: a string is written escaped (a key encoding holds quotes), a boolean as JSON true or false
+    let a: Vec<String> = args
+        .iter()
+        .map(|(k, t, v)| {
+            let value = if *t == "boolean" { v.to_string() } else { q(v) };
+            format!(r#""{k}": {{"type": "{t}", "value": {value}}}"#)
+        })
+        .collect();
     let v = if vtype == "boolean" { value.to_string() } else { q(value) };
     format!(
         r#"{{"cell": {{"fn": "{function}", "args": {{{}}}}}, "value": {{"type": "{vtype}", "value": {v}}}, "tx": "{T_PUB}", "asof": "{T_PUB}", "licence": "{licence}", "summary": "A figure."}}"#,
@@ -274,8 +281,7 @@ impl Home {
     /// The configuration member `fuel` (a whole number of steps, for tests only; OPEN: written to config.json).
     pub fn set_fuel(&self, steps: u64) {
         let p = self.path.join("config.json");
-        let text = std::fs::read(&p).unwrap();
-        let mut v = json::parse(&text).unwrap();
+        let mut v = read_config(&p);
         if let Value::Object(m) = &mut v {
             m.retain(|(k, _)| k != "fuel");
             m.push(("fuel".to_string(), json::parse(steps.to_string().as_bytes()).unwrap()));
@@ -300,6 +306,14 @@ impl Home {
         let v = json::parse(String::from_utf8(out).unwrap().trim_end().as_bytes()).ok()?;
         v.get("receipt").and_then(|r| r.get("value")).and_then(Value::as_str).map(str::to_string)
     }
+}
+
+/// The home's config.json: its first lines are `//` comments (the config reader accepts them), which `json::parse` does not.
+/// They are dropped; the file is written back without them (the config reader accepts that).
+pub fn read_config(p: &Path) -> Value {
+    let text = String::from_utf8(std::fs::read(p).unwrap()).unwrap();
+    let kept: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+    json::parse(kept.join("\n").as_bytes()).unwrap_or_else(|e| panic!("config.json: {e:?}"))
 }
 
 pub fn text_of(v: Option<&Value>) -> String {

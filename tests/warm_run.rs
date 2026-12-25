@@ -1,6 +1,6 @@
 //! `datumesh warm <file> --day <date>`: the run (BRIEF-warm-up-stage1.md, section 3, cases 13 to 25; a small home, a few hundred
 //! cells; written from the brief before the source). The brief fixes the command, the end line on standard output
-//! (`{"warm": {"entries", "asked", "made", "found", "failed", "hit_limit", "parts", "seconds", "peak_memory_mb", "steps"},
+//! (`{"warm": {"entries", "asked", "made", "found", "failed", "hit_limit", "parts", "seconds", "peak_memory_mb"},
 //! "failures": [{"entry", "cell", "reason"}]}`) and the exit codes (0 nothing failed and no entry hit the limit, 1 some figure
 //! failed or hit it, 2 a bad file or usage). Forms the brief leaves open are marked OPEN in the test that needs them; the same
 //! OPEN points as `warm_expander.rs` hold for the file's forms (`back` as "30 days", the half-open range, `dates`, `objects`).
@@ -238,7 +238,7 @@ fn a_view_argument_left_out_takes_its_literal_default_and_an_asof_default_is_ref
 fn peer_home(label: &str, up: &common::Upstream) -> Home {
     let h = home(label, &[], 0);
     let p = h.path.join("config.json");
-    let mut v = datumesh_core::json::parse(&std::fs::read(&p).unwrap()).unwrap();
+    let mut v = read_config(&p);
     if let Value::Object(m) = &mut v {
         m.retain(|(k, _)| k != "peers");
         m.push((
@@ -314,11 +314,10 @@ fn case_21_the_end_line_has_the_shape_and_the_exit_codes_are_0_1_and_2() {
     assert_eq!(code, 0, "{err}");
     let end = end_line(&out);
     let w = end.get("warm").unwrap_or_else(|| panic!("a `warm` object on the last line: {out}"));
-    for k in ["entries", "asked", "made", "found", "failed", "hit_limit", "parts", "seconds", "peak_memory_mb", "steps"]
-    {
+    // `steps` is gone from the end line; `peak_memory_mb` is null where there is no /proc, so only its presence is asserted
+    for k in ["entries", "asked", "made", "found", "failed", "hit_limit", "parts", "seconds", "peak_memory_mb"] {
         assert!(w.get(k).is_some(), "member {k}: {out}");
     }
-    assert_eq!(w.get("steps"), Some(&Value::Null), "steps stay null until stage 3");
     assert!(end.get("failures").is_some(), "{out}");
     // progress lines on standard error: one for each entry, naming it
     assert!(err.contains("bal"), "a progress line on standard error: {err}");
@@ -344,7 +343,12 @@ fn case_22_two_runs_with_different_days_agree_on_the_days_they_share() {
     let (code, out2, err) = h.warm(&f, "2026-01-30", &[]);
     assert_eq!(code, 0, "{err}");
     let end = end_line(&out2);
-    assert_eq!(num(&end, "found"), 11, "the days 2026-01-11 to 2026-01-20 are shared: {out2}");
+    // the first run covered Jan 1 to Jan 20, the second Jan 11 to Jan 30: ten shared days, found; the other ten are made
+    assert_eq!(
+        (num(&end, "found"), num(&end, "made")),
+        (10, 10),
+        "the days 2026-01-11 to 2026-01-20 are shared: {out2}"
+    );
     assert_eq!(h.get_value(&balance_request("a1", "2026-01-20")), v20);
 }
 
