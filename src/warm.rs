@@ -863,8 +863,11 @@ impl Plan {
                         .iter()
                         .map(|p| {
                             let plain_p: Vec<String> = p.iter().map(|x| plain(x)).collect();
-                            let extra =
-                                names.iter().zip(&plain_p).map(|(n, v)| (n.clone(), strings(&[v.clone()]))).collect();
+                            let extra = names
+                                .iter()
+                                .zip(&plain_p)
+                                .map(|(n, v)| (n.clone(), strings(std::slice::from_ref(v))))
+                                .collect();
                             one(
                                 format!(
                                     "{}, {} to {}",
