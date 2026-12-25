@@ -301,7 +301,10 @@ fn case_20_an_offline_home_with_a_foreign_figure_reports_it_unavailable() {
     let end = end_line(&out);
     let fs = failures(&end);
     assert_eq!(fs.len(), 1, "{out}");
-    assert!(text_of(fs[0].get("reason")).to_lowercase().contains("unavailable"), "{out}");
+    assert!(
+        text_of(fs[0].get("reason")).starts_with("unavailable:"),
+        "one failure whose reason begins \"unavailable:\": {out}"
+    );
 }
 
 // 21 -------------------------------------------------------------------------------------------------------------------------
