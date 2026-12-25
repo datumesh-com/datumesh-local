@@ -769,6 +769,27 @@ impl Resolver {
         self.shared.offline.store(offline, Ordering::Release);
     }
 
+    /// Whether held figures are what the recorded cells give (`datumesh check-figures`; see [`datumesh_http::check_figures`]):
+    /// those of `words` (functions or cells), else any. Offline while it runs, since a fetch would write what it brought.
+    /// Provisional.
+    pub fn check_figures(
+        &self,
+        mut options: datumesh_http::check_figures::Options,
+        words: &[String],
+    ) -> Result<datumesh_http::check_figures::Report, Error> {
+        let was = self.shared.offline.swap(true, Ordering::AcqRel);
+        let checked = (|| {
+            let mesh = self.mesh();
+            let now = self.shared.now();
+            let aliases = self.aliases();
+            let words: Vec<String> = words.iter().map(|w| aliases.expand_request(w)).collect();
+            options.name(&mesh, &now, &words)?;
+            datumesh_http::check_figures::check(mesh.engine(), &**mesh.store(), &now, &options)
+        })();
+        self.shared.offline.store(was, Ordering::Release);
+        checked.map_err(Error::Request)
+    }
+
     fn label_of(&self, reply: &mut Reply) {
         let Some(r) = reply.receipt() else { return };
         reply.label = self.signer_label(&r);

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased: whether held figures are right
+
+- **`datumesh check-figures`** (provisional) answers held figures twice: as `get` would today, and worked out anew from the recorded cells
+  alone. It names every difference and the lowest figure where it begins. A sample of 100 unless `--sample` or `--all` says otherwise;
+  it writes nothing and fetches nothing. Exit 0, 1 (a figure differs) or 2 (not done).
+
 ## Unreleased: a question that stops at the limit goes on when asked again
 
 - **What a question had finished when it reached the limit of steps is kept** (provisional), at most 10,000 new figures at each stop.
