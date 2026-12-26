@@ -117,8 +117,9 @@ fn the_command_line_says_the_code_once() {
         let (code, out, err) = run(&dir, &["calc", formula]);
         assert_ne!(code, 0, "{formula}: an error exits non-zero: {out}");
         assert!(out.is_empty(), "{formula}: nothing on stdout: {out}");
-        let line = err.lines().next().unwrap_or_default();
-        let text = line.strip_prefix("datumesh: ").unwrap_or_else(|| panic!("{formula}: the error line: {err:?}"));
+        let lines: Vec<&str> = err.lines().filter_map(|l| l.strip_prefix("datumesh: ")).collect();
+        assert_eq!(lines.len(), 1, "{formula}: one error line: {err:?}");
+        let text = lines[0];
         assert_code_once(&format!("cli {formula}"), text, want, true);
     }
 }
