@@ -305,7 +305,11 @@ impl std::fmt::Display for Error {
             Error::Config(d) => write!(f, "configuration: {d}"),
             Error::Key(d) => write!(f, "machine key: {d}"),
             Error::Store(d) => write!(f, "store: {d}"),
-            Error::Client { code, detail } => write!(f, "{code}: {detail}"),
+            // A detail that begins with its code (a formula's own text does) says it once.
+            Error::Client { code, detail } => match detail.strip_prefix(code.as_str()) {
+                Some(rest) if rest.is_empty() || rest.starts_with(':') => write!(f, "{detail}"),
+                _ => write!(f, "{code}: {detail}"),
+            },
             Error::ForeignUnavailable(d) => write!(f, "{FOREIGN_UNAVAILABLE}: {d}"),
             Error::Request(d) => write!(f, "request: {d}"),
             Error::UnrootedInput { function, input } => write!(
