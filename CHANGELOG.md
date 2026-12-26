@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased: an error says its code once
+
+- **`calc` said the code of every error twice** ("E_FORMULA_DIV_ZERO: E_FORMULA_DIV_ZERO"), on the command line and in the MCP answer. It
+  says it once. No code and no other word changes.
+
 ## Unreleased: whether held figures are right
 
 - **`datumesh check-figures`** (provisional) answers held figures twice: as `get` would today, and worked out anew from the recorded cells
