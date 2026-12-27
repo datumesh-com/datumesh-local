@@ -2913,6 +2913,9 @@ pub(crate) fn build_mesh(shared: &Arc<Shared>, aliases: &AliasMap, base_url: Opt
         .keep_at_limit(true)
         .clock(shared.clock.clone())
         .runtime(rt);
+    // A test switch (cargo feature `test-switches`, no release has it): the steps one question may take.
+    #[cfg(feature = "test-switches")]
+    let builder = builder.fuel(shared.config.fuel);
     // Python functions (stage P1): behind the cargo feature, with the same reads in front of them.
     #[cfg(feature = "python")]
     let builder = {

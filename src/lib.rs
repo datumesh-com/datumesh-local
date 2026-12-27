@@ -151,6 +151,8 @@ mod trust;
 
 #[cfg(feature = "resolver")]
 mod units;
+#[cfg(feature = "resolver")]
+mod warm;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
