@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased: the regular figures beforehand
+
+- **`datumesh warm <file> --day <date>`** (provisional) asks a pack's regular figures, listed in one file, so that they are held when
+  somebody asks; what goes over the limit of steps is asked in parts. A single question that stops at the limit is asked again as
+  long as it goes on from there: a year's figure whose lists were corrected gets through in several asks.
+
 ## Unreleased: an error says its code once
 
 - **`calc` said the code of every error twice** ("E_FORMULA_DIV_ZERO: E_FORMULA_DIV_ZERO"), on the command line and in the MCP answer. It

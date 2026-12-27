@@ -957,6 +957,9 @@ impl Gated {
     }
 }
 
+/// The words of [`over_the_limit`] when asking again helps; the warm-up asks again while it reads them.
+pub(crate) const GOES_ON: &str = "ask the same question again, and it goes on from there";
+
 /// What a question says when it reached the limit of steps, having kept `kept` figures it had finished
 /// (`datumesh_engine::kept_at_limit`). Asked again it goes on from those; with none it stops at the same place, so only a
 /// part asked first helps.
@@ -969,7 +972,7 @@ pub(crate) fn over_the_limit(fuel: u64, kept: Option<u64>) -> String {
             let are = if n == 1 { "is" } else { "are" };
             format!(
                 "E_FORMULA_BUDGET: one question may take {fuel} steps, and this one needs more. {figures} it had finished \
-                 {are} kept and not counted again: ask the same question again, and it goes on from there."
+                 {are} kept and not counted again: {GOES_ON}."
             )
         }
         Some(_) => format!(

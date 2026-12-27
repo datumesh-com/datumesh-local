@@ -966,6 +966,10 @@ struct Member {
 /// The key values an object has from the arguments of a cell's call, in class order; `None` when one is missing.
 type LastKeys<'a> = &'a dyn Fn(&[(String, String)]) -> Option<Vec<String>>;
 
+/// How often one question is asked again at the most: each ask goes on from the one before, so this ends only one that others
+/// keep changing.
+const MOST_ASKS: usize = 1000;
+
 /// The outcome of one question.
 enum Asked {
     Made,
@@ -1016,6 +1020,22 @@ impl Resolver {
                 }
             }
         }
+    }
+
+    /// Asks `call` until it is answered, as long as each stop at the limit kept figures the next ask goes on from: a figure
+    /// that was built in parts and has to be worked out again over changed lists gets through so. Each ask is a question
+    /// of its own, under the limit; `parts` counts those after the first.
+    fn warm_ask_on(&self, call: &str, parts: &mut usize) -> Asked {
+        let mut asked = self.warm_ask(call);
+        for _ in 0..MOST_ASKS {
+            match &asked {
+                Asked::Limit(why) if why.contains(crate::fetch::GOES_ON) => {}
+                _ => break,
+            }
+            *parts += 1;
+            asked = self.warm_ask(call);
+        }
+        asked
     }
 
     /// Asks the plan, entry by entry, saying at the end what was made, found and failed.
@@ -1112,7 +1132,12 @@ impl Resolver {
                                 while let Some(piece) = work.pop() {
                                     let Some(last) = piece.last() else { continue };
                                     let call = call_of(obj, &rest, pair, &dates_of(last));
-                                    match self.warm_ask(&call) {
+                                    let asked = if piece.len() > 1 {
+                                        self.warm_ask(&call)
+                                    } else {
+                                        self.warm_ask_on(&call, &mut report.parts)
+                                    };
+                                    match asked {
                                         Asked::Limit(why) if piece.len() > 1 => {
                                             let _ = why;
                                             report.parts += 1;
@@ -1131,7 +1156,7 @@ impl Resolver {
                         } else {
                             for dates in product(&date_lists) {
                                 let call = call_of(obj, &rest, pair, &dates);
-                                let a = self.warm_ask(&call);
+                                let a = self.warm_ask_on(&call, &mut report.parts);
                                 if record(&mut er, &mut report, &call, a) {
                                     limit_hit = true;
                                 }
