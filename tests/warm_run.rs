@@ -307,7 +307,7 @@ fn case_19_a_restricted_licence_input_fails_its_entry_and_the_rest_goes_on() {
     drop(r);
     let f = r#"{"form": "warm-up/1", "keys": {"base": "EUR"}, "days": {"d": {"every": "day", "back": "1 day"}}, "figures": [{"name": "fx", "method": "local.invalid/fxc/r", "objects": ["NOK", "GBP"], "dates": "d"}]}"#;
     // ONLINE: the cells are fetched from the test upstream through the `peers` of the home's config
-    let (code, out, err) = h.warm_online(&f, common::DAY, &[]);
+    let (code, out, err) = h.warm_online(f, common::DAY, &[]);
     assert_eq!(code, 1, "{out}{err}");
     let end = end_line(&out);
     let fs = failures(&end);
