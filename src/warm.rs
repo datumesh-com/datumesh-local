@@ -16,6 +16,7 @@ use datumesh_core::{ClassDescriptor, Fault, FunctionDescriptor, Type};
 use crate::fetch::{host_of, END};
 use crate::gate::is_unrooted;
 use crate::resolver::{date_of_day, day_number, Callees, Resolver};
+use crate::Error;
 
 /// One entry of the file, expanded.
 pub(crate) struct Entry {
