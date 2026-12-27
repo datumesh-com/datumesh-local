@@ -1,7 +1,7 @@
 //! The coordinator's review of the warm-up source (build, 25 Dec; written from the message, before the source):
-//! 1. `objects: "all"` is the class's own list (`extent.from`, 16.1): (a) a class whose `from` names two stored methods, an object
+//! 1. `objects: "all"` is the class's own list (`extent.objects_from`, 16.1): (a) a class whose `objects_from` names two stored methods, an object
 //!    in only one of them: both are listed; (b) a class with no list: the first stored method with exactly its keys is taken, and
-//!    the note "names no list of its objects (extent.from); took the objects of its stored method X" is on stderr and under
+//!    the note "names no list of its objects (extent.objects_from); took the objects of its stored method X" is on stderr and under
 //!    "notes" in the last JSON line, in `--dry-run` and in a run (OPEN: `notes` is a top-level member of that line; "first" is the
 //!    first by name).
 //! 2. Key values are written by the key's declared type: (a) a class with a date key, a number key and a boolean key (bare
@@ -91,7 +91,7 @@ fn case_1a_a_class_with_from_naming_two_stored_methods_lists_the_objects_of_both
     let cls = class(
         k,
         r#""k""#,
-        r#""extent": {"from": ["a", "b"]}, "#,
+        r#""extent": {"objects_from": ["a", "b"]}, "#,
         &[
             ("a", stored(sig(&[("k", KS)], NUM))),
             ("b", stored(sig(&[("k", KS)], NUM))),
@@ -113,7 +113,7 @@ fn case_1a_a_class_with_from_naming_two_stored_methods_lists_the_objects_of_both
     assert!(notes(&list).is_empty(), "the class names its list: no note: {}", String::from_utf8_lossy(&list.to_jcs()));
 }
 
-const NO_LIST: &str = "names no list of its objects (extent.from); took the objects of its stored method";
+const NO_LIST: &str = "names no list of its objects (extent.objects_from); took the objects of its stored method";
 
 #[test]
 fn case_1b_a_class_with_no_list_takes_its_first_stored_method_and_says_so() {
@@ -164,7 +164,7 @@ fn case_2a_keys_of_a_date_a_number_and_a_boolean_are_written_by_their_type() {
     let cls = class(
         keys,
         r#""d", "n", "f""#,
-        r#""extent": {"from": ["here"]}, "#,
+        r#""extent": {"objects_from": ["here"]}, "#,
         &[
             ("here", stored(sig(&[("d", kd), ("n", kn), ("f", kf)], NUM))),
             ("c", formula("1", sig(&[("d", kd), ("n", kn), ("f", kf), ("day", DAYV)], NUM))),
@@ -196,7 +196,7 @@ fn case_2b_a_key_holding_another_objects_encoding_is_written_as_a_quoted_string(
     let cls = class(
         &format!(r#""who": {{"class": "{ACCT}"}}"#),
         r#""who""#,
-        r#""extent": {"from": ["here"]}, "#,
+        r#""extent": {"objects_from": ["here"]}, "#,
         &[
             ("here", stored(sig(&[("who", &kref)], NUM))),
             ("c", formula("1", sig(&[("who", &kref), ("day", DAYV)], NUM))),

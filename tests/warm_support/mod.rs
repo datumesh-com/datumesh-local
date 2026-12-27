@@ -72,7 +72,7 @@ pub fn class_defaults_text() -> String {
     ]
     .join(", ");
     format!(
-        r#"{{"keys": {{"account": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"from": ["opened"]}}, "methods": {{{methods}}}, "order": ["account"], "steward": {STEWARD}}}"#
+        r#"{{"keys": {{"account": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"objects_from": ["opened"]}}, "methods": {{{methods}}}, "order": ["account"], "steward": {STEWARD}}}"#
     )
 }
 
@@ -107,7 +107,7 @@ pub fn class_text() -> String {
     ]
     .join(", ");
     format!(
-        r#"{{"keys": {{"account": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"from": ["opened"]}}, "methods": {{{methods}}}, "order": ["account"], "steward": {STEWARD}}}"#
+        r#"{{"keys": {{"account": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"objects_from": ["opened"]}}, "methods": {{{methods}}}, "order": ["account"], "steward": {STEWARD}}}"#
     )
 }
 
