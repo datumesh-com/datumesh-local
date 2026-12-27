@@ -213,7 +213,7 @@ declared is the fault `E_PY_INPUT_UNDECLARED`).
 
 - **The store** is `<data dir>/store.sqlite`, or the `store` member of `config.json` (a SQLite path, or a
   `postgres://` URL), or `DATUMESH_STORE`. A SQLite store is opened with datumesh-store's defaults: WAL mode and
-  durable commits (`synchronous = FULL`). datumesh-local 0.7.1 has no member that changes that, and it does not treat
+  durable commits (`synchronous = FULL`). datumesh-local 0.7.2 has no member that changes that, and it does not treat
   the path `:memory:` specially.
 - **An MCP tool's answer** has two parts: `content` (text items: the short answer first, for `get` the value and its
   unit, the call, the as-of, the signer and the receipt's hash) and `structuredContent`, the answer block. For `get` it
