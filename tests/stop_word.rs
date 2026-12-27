@@ -42,6 +42,7 @@ const T_PUB: &str = "2026-12-01T10:00:00.000000Z";
 const T_LATER: &str = "2026-12-05T10:00:00.000000Z";
 
 const TEXT: &str = "The row is too large: ask local/row";
+const TEXT_FOLDER: &str = "The reading is too large: ask n";
 const TEXT_ONE: &str = "Row one is missing: ask local/flag";
 const TEXT_TWO: &str = "Row two is missing: ask local/flag";
 
@@ -363,26 +364,57 @@ fn warms_report_names_the_figure_that_stopped_with_its_text() {
     assert_eq!(support::num(&end, "made"), 3, "a1 on each of three days: {out}");
 }
 
-// ---- export ------------------------------------------------------------------------------------------------------------
+// ---- publish --to-folder -----------------------------------------------------------------------------------------------
 
-/// A figure kept while it was good, whose input then moved so that it stops: `export` does not carry its old receipt and names
-/// the figure with its text.
+/// A computed function one of whose cells stops: that cell is not in the folder, the others are, the warning names the cell
+/// and has the two lines, and the exit code is that of an ordinary fault (a function whose every cell divides by zero).
 #[test]
-fn export_leaves_out_a_kept_figure_that_stops_now_and_names_it() {
-    let (_d, home) = home("lst-export");
-    let (code, out, err) = run(&home, &["get", r#"local/above(id: "a")"#]);
-    assert_eq!(code, 0, "{err}");
-    let old = first_json(&out);
-    let old_hash = datumesh_core::Receipt::from_json(&old.get("receipt").unwrap().to_jcs()).unwrap().hash().to_string();
-    put_row(&home, "a", "40", T_LATER);
-    let bundle = home.join("bundle.json");
-    let (code, out, err) = run(&home, &["export", "--out", bundle.to_str().unwrap()]);
-    assert_eq!(code, 0, "{err}");
-    let bytes = std::fs::read(&bundle).unwrap();
-    assert!(!String::from_utf8_lossy(&bytes).contains(&old_hash), "the old receipt of the figure is not given");
-    let said = format!("{err}\n{out}");
-    assert!(said.contains(TEXT), "the figure is named with its text: {said}");
-    assert!(said.contains(r#"local.invalid/above(id: "a")"#), "and by its call: {said}");
+fn publish_to_folder_leaves_out_the_cell_that_stops_and_names_it() {
+    let n = "example.org/n";
+    let sig = r#"{"args": {"x": {"type": "string", "valid": false}}, "order": ["x"], "returns": {"type": "number", "unit": "1"}}"#;
+    let x = |v: &str| format!(r#"{{"x": {{"type": "string", "value": "{v}"}}}}"#);
+    let formula = |name: &str, source: &str| {
+        format!(
+            r#"{{"bound": "{}", "formula": {}, "signature": {sig}, "source": {}}}"#,
+            files_host::BOUND,
+            files_host::q(name),
+            files_host::q(source)
+        )
+    };
+    let tx = files_host::first_tx(&files_host::day(0));
+    let data = vec![
+        files_host::function_line(n, sig),
+        files_host::cell_line(n, &x("u"), &files_host::number("10"), &tx, &tx),
+        files_host::cell_line(n, &x("v"), &files_host::number("20"), &tx, &tx),
+    ];
+    let go = |label: &str, source: &str| {
+        let dir = TempDir::new(label);
+        let home = publisher_home(dir.path());
+        let key = dir.path().join("example.org.key");
+        files_host::write_fixed_key(&key);
+        let folder = dir.path().join("site");
+        let mut lines = data.clone();
+        lines.push(formula("example.org/g", source));
+        let file = files_host::write_lines(dir.path(), "lines.jsonl", &lines);
+        let (code, _out, err) = files_host::publish_to_folder(&home, &folder, Some(&key), &[&file]);
+        (dir, folder, code, err)
+    };
+    let stopping = format!(r#"if example.org/n(x: x) < 15 then example.org/n(x: x) * 2 else stop("{TEXT_FOLDER}")"#);
+    let (_d, folder, code, err) = go("lst-folder", &stopping);
+    let (_d2, _f2, ordinary, _) =
+        go("lst-folder-div", "example.org/n(x: x) / (example.org/n(x: x) - example.org/n(x: x))");
+    assert_ne!(ordinary, 0, "the control: an ordinary fault is not a clean publish");
+    assert_eq!(code, ordinary, "the exit code of an ordinary fault: {err}");
+    let cells: Vec<String> = files_host::snapshot(&folder)
+        .into_iter()
+        .filter(|(p, _)| p.starts_with("receipts/"))
+        .filter_map(|(_, b)| json::parse(&b).ok())
+        .filter(|r| r.get("cell").and_then(|c| c.get("fn")).and_then(Value::as_str) == Some("g"))
+        .map(|r| s(r.get("cell").unwrap().get("args").unwrap().get("x").unwrap(), "value"))
+        .collect();
+    assert_eq!(cells, ["u"], "the cell that stops is not in the folder, the other is");
+    assert!(err.contains(r#"example.org/g(x: "v")"#), "the warning names the cell: {err}");
+    assert_lines("", &err, TEXT_FOLDER, Some(r#"example.org/g(x: "v")"#));
 }
 
 // ---- kept tests --------------------------------------------------------------------------------------------------------
