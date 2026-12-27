@@ -8,10 +8,10 @@ use datumesh_core::json::{self, Value};
 use datumesh_core::{
     check_answer, lexical, Answer, Arg, Args, Cell, CellRef, Keys, Request, Scalar, Scenario, Slice, Type,
 };
-use datumesh_engine::{EngineError, NotReached, Overrides, ScenarioAnswer, Solve};
+use datumesh_engine::{EngineError, ListMissed, Overrides, ScenarioAnswer, Solve};
 
 use crate::calc::{js, number_of, obj, split_page, PAGE};
-use crate::computed_slice::{next_page, Omitted};
+use crate::computed_slice::{next_page, LeftOut};
 use crate::fetch::{host_of, END};
 use crate::gate::is_unrooted;
 use crate::resolver::{call_form, call_form_of, client_error, is_slice_page};
@@ -256,16 +256,19 @@ fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov]) -> Result<Value, Error> {
     }
     let envelope = Answer::scenario(sc).to_value();
     let mut result = scenario_result(&envelope.get("scenario").cloned().unwrap_or(Value::Null))?;
-    if let (Value::Object(m), false) = (&mut result, answer.not_reached.is_empty()) {
+    if let (Value::Object(m), false) = (&mut result, answer.lists_missed.is_empty()) {
         // Kept in the order of the names, as every member.
-        let at = m.iter().position(|(k, _)| k.as_str() > "not_reached").unwrap_or(m.len());
-        m.insert(at, ("not_reached".into(), Value::Array(answer.not_reached.iter().map(not_reached_result).collect())));
+        let at = m.iter().position(|(k, _)| k.as_str() > "lists_missed").unwrap_or(m.len());
+        m.insert(
+            at,
+            ("lists_missed".into(), Value::Array(answer.lists_missed.iter().map(list_missed_result).collect())),
+        );
     }
     Ok(result)
 }
 
 /// A list the figure read that the overrides do not reach, though the cells named belong to it (provisional).
-fn not_reached_result(n: &NotReached) -> Value {
+fn list_missed_result(n: &ListMissed) -> Value {
     let calls = |cells: &[Cell]| Value::Array(cells.iter().map(|c| js(call_form(c))).collect());
     obj(vec![
         ("list", js(slice_form(&n.list.to_value()))),
@@ -274,8 +277,8 @@ fn not_reached_result(n: &NotReached) -> Value {
     ])
 }
 
-/// `more` joined to `held`, both as [`not_reached_result`] gives them: each list once, each of its calls once.
-fn join_not_reached(held: &mut Vec<Value>, more: &Value) {
+/// `more` joined to `held`, both as [`list_missed_result`] gives them: each list once, each of its calls once.
+fn join_lists_missed(held: &mut Vec<Value>, more: &Value) {
     let Value::Array(more) = more else { return };
     for n in more {
         let Some(Value::Object(m)) = held.iter_mut().find(|h| h.get("list") == n.get("list")) else {
@@ -377,7 +380,7 @@ impl Resolver {
     }
 
     /// The scenario of a local computed method's slice: that of each of its `cells`, as its own question, all as of one
-    /// instant, with no receipt; `omitted` counts the ids with no value over the whole list. A page of members, `summary`
+    /// instant, with no receipt; `left_out` counts the ids with no value over the whole list. A page of members, `summary`
     /// (the count) and `next` when there are more than a page's.
     fn whatif_slice(
         &self,
@@ -388,7 +391,7 @@ impl Resolver {
         page: usize,
     ) -> Result<Value, Error> {
         let at = asof.map_or_else(|| self.shared.now(), str::to_string);
-        let (mut members, mut omitted, mut not_reached) = (Vec::new(), Omitted::default(), Vec::new());
+        let (mut members, mut left_out, mut lists_missed) = (Vec::new(), LeftOut::default(), Vec::new());
         let one = |cell: Cell| {
             let reference = CellRef { args: cell.args.clone(), ..target.reference.clone() };
             Resolved { reference, cell, ty: target.ty }
@@ -397,8 +400,8 @@ impl Resolver {
         for answer in self.whatif_here_each(&each, &at, ovs)? {
             match answer {
                 Ok(sc) => {
-                    if let Some(lists) = sc.get("not_reached") {
-                        join_not_reached(&mut not_reached, lists);
+                    if let Some(lists) = sc.get("lists_missed") {
+                        join_lists_missed(&mut lists_missed, lists);
                     }
                     members.push(obj(vec![
                         ("call", sc.get("call").cloned().unwrap_or(Value::Null)),
@@ -406,9 +409,9 @@ impl Resolver {
                     ]))
                 }
                 Err(Error::Client { code, detail }) if code == "not_covered" => {
-                    omitted.add(if detail.is_empty() { code } else { detail })
+                    left_out.add(if detail.is_empty() { code } else { detail })
                 }
-                Err(Error::Client { code, .. }) if code == "E_EVAL_UNAVAILABLE" => omitted.add(code),
+                Err(Error::Client { code, .. }) if code == "E_EVAL_UNAVAILABLE" => left_out.add(code),
                 Err(e) => return Err(e),
             }
         }
@@ -426,9 +429,9 @@ impl Resolver {
             m.push(("summary", obj(vec![("count", number_of(&count.to_string()))])));
         }
         m.extend(next_page(&call, None, page, PAGE, count).map(|n| ("next", n)));
-        m.extend(omitted.value().map(|o| ("omitted", o)));
-        if !not_reached.is_empty() {
-            m.push(("not_reached", Value::Array(not_reached)));
+        m.extend(left_out.value().map(|o| ("left_out", o)));
+        if !lists_missed.is_empty() {
+            m.push(("lists_missed", Value::Array(lists_missed)));
         }
         Ok(obj(m))
     }

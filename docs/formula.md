@@ -6,7 +6,7 @@ prints this page. A body has no clock, no randomness and no loop: iteration is o
 lookups and scans. A function returns one scalar.
 
 ```text
-offline (no network needed): units, define, calc, get, warm, describe, explain, export, import, verify, key, publish, check-folder, check-figures, licence, trust, allow, peers
+offline (no network needed): units, define, calc, get, warm, describe, explain, export, import, verify, key, publish, check-folder, recheck, licence, trust, allow, peers
 ```
 
 The commands on that line need no network: with `--offline` they read only this machine's store and files (and `publish`
@@ -86,9 +86,9 @@ From tightest to loosest:
 | Built-in | Result |
 |---|---|
 | `group(slice, by, aggregate)` | Per value of `by`, the aggregate of the members of `slice` that have it, keyed by that value; a member with no `by` is `E_FORMULA_ABSENT` (15.13). |
-| `via(link, target)` | For each member of `link`, the value of `target` at the thing it names; `E_FORMULA_ABSENT` when there is none (15.13). |
-| `recorded(link, target)` | For each member of `link`, whether `target` has a member at the thing it names (15.13). |
-| `over(read, list, ...)` | At the keys the lists hold (united, each once), the values of the computed slice `read`; a key with no value is `E_FORMULA_ABSENT`. `sum(over(local/row/total(row: *), local/row/net(row: *)))` is the total over every row that has a `net` (15.13). |
+| `follow(link, target)` | For each member of `link`, the value of `target` at the thing it names; `E_FORMULA_ABSENT` when there is none (15.13). |
+| `has_value(link, target)` | For each member of `link`, whether `target` has a member at the thing it names (15.13). |
+| `for_each(read, list, ...)` | At the keys the lists hold (united, each once), the values of the computed slice `read`; a key with no value is `E_FORMULA_ABSENT`. `sum(for_each(local/row/total(row: *), local/row/net(row: *)))` is the total over every row that has a `net` (15.13). |
 
 ### Time of the evaluation
 
@@ -243,23 +243,23 @@ body of a method (defined with its class, `datumesh define local/row --class row
   which no argument changes is refused.
 - **An override may apply from a day**: `{"formula": ..., "signature": ..., "applies_from": "2026-01-03"}` in the class file. For an
   earlier day the parent's method answers. The day is compared with the method's one argument marked `"view": true`.
-- **A sum over a class's rows.** A class says which recorded methods make its objects exist: `"extent": {"from": ["net"]}`. Then
+- **A sum over a class's rows.** A class says which recorded methods make its objects exist: `"extent": {"objects_from": ["net"]}`. Then
   `sum(local/row/total(row: *))`, over a method that is worked out, is a balance over all the class's rows: `define` writes the list
-  in, and the stored body is `sum(over(local/row/total(row: *), local/row/net(row: *)))`. A row whose total has no value is
-  `E_FORMULA_ABSENT`, never left out. Write `over` yourself for some of the rows:
-  `sum(over(local/row/total(row: *), filter(local/row/net(row: *), n -> n > 100)))`.
+  in, and the stored body is `sum(for_each(local/row/total(row: *), local/row/net(row: *)))`. A row whose total has no value is
+  `E_FORMULA_ABSENT`, never left out. Write `for_each` yourself for some of the rows:
+  `sum(for_each(local/row/total(row: *), filter(local/row/net(row: *), n -> n > 100)))`.
 - **The view mark.** An argument declared with `"view": true` says how the books are looked at (a balance's date). A read
   inside a formula that leaves out a marked argument of its callee takes the enclosing function's own argument of the same
   name, when that is marked too, with the same type; otherwise it is `E_FORMULA_ARG_MISSING`.
 
 ```text
 group(local/movement(company: "acme", day: *, line: *), local/movement/account(company: "acme", day: *, line: *), sum)
-via(local/row(company: company, row: *), local/document/date(company: company, document: *))
-recorded(local/row(company: company, row: *), local/document/date(company: company, document: *))
+follow(local/row(company: company, row: *), local/document/date(company: company, document: *))
+has_value(local/row(company: company, row: *), local/document/date(company: company, document: *))
 ```
 
-`group` is the total per account of a company's movements (the aggregate `sum` names how members of a group combine); `via`
-is the date of each row's document, found through the row's recorded link; `recorded` is, per row, whether its document
+`group` is the total per account of a company's movements (the aggregate `sum` names how members of a group combine); `follow`
+is the date of each row's document, found through the row's recorded link; `has_value` is, per row, whether its document
 has a date at all. A link joined with plain text, a `link` whose values are not of the class the target takes, or a
 `target` that is not a read of a stored function with an open argument, is refused: `E_FORMULA_JOIN`, `E_FORMULA_DISPATCH_KEY`
 or `E_FORMULA_PLACEMENT`, so a figure is never left out of a total unseen.

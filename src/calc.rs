@@ -15,7 +15,7 @@
 //! A slice answered by `get` (C4, D29) lists its members here: up to 100 as they are, and above
 //! 100 a summary (count, first and last key, and for numbers min, max and mean), the first 100
 //! members and the `calc` call that aggregates the slice (`mean(...)` for numbers, else `count(...)`). A computed
-//! method's slice is answered the same way over the ids its definition lists, with `omitted` for the ids that have no value
+//! method's slice is answered the same way over the ids its definition lists, with `left_out` for the ids that have no value
 //! (`computed_slice`); then there is no `calc` call, which would fail on them.
 
 use std::cmp::Ordering;
@@ -26,7 +26,7 @@ use datumesh_core::{lexical, Answer, AnswerOutcome, Arg, Cell, CellRef, ErrorCod
 use datumesh_formula::definition::{add_object_lists, define_function, Callees as FormulaCallees, Definition};
 use datumesh_formula::{Ast, Code, DefineError, Env, Node, ReadArg, Signature};
 
-use crate::computed_slice::{next_page, omitted_text};
+use crate::computed_slice::{left_out_text, next_page};
 use crate::fetch::{self, host_of};
 use crate::gate::is_unrooted;
 use crate::resolver::{call_form, call_form_of, client_error, Callees};
@@ -649,15 +649,15 @@ impl Resolver {
         // The clock is read after what the list needs is fetched: the answer is of an instant that has it.
         if let Some(cells) = self.computed_cells(cell, t.asof())? {
             let now = s.now();
-            let (members, omitted, source) = self.computed_members(&t, cells, &now)?;
+            let (members, ids_left_out, source) = self.computed_members(&t, cells, &now)?;
             let asof = t.asof().unwrap_or(&now);
-            let left_out = omitted.value();
+            let left_out = ids_left_out.value();
             let hint = left_out.is_none() && self.calc_reads(&t, asof)?;
             let mut out = slice_body(&t, members, asof, page, per_page, hint);
-            out.extend(left_out.map(|o| ("omitted", o)));
+            out.extend(left_out.map(|o| ("left_out", o)));
             let body = obj(out);
             let mut reply = Reply::new(200, body.to_jcs(), source);
-            reply.detail = omitted_text(&body);
+            reply.detail = left_out_text(&body);
             return Ok(Some(reply));
         }
         let (values, asof, fetched) = self.stored_members(cell, t.rest(), t.asof())?;

@@ -13,8 +13,8 @@
 
 ## Unreleased: whether held figures are right
 
-- **`datumesh check-figures`** (provisional) answers held figures twice: as `get` would today, and worked out anew from the recorded cells
-  alone. It names every difference and the lowest figure where it begins. A sample of 100 unless `--sample` or `--all` says otherwise;
+- **`datumesh recheck`** (provisional) answers held figures twice: as `get` would today, and worked out anew from the recorded cells
+  alone. It names every difference and the figure where it starts (`starts_at`). A sample of 100 unless `--sample` or `--all` says otherwise;
   it writes nothing and fetches nothing. Exit 0, 1 (a figure differs) or 2 (not done).
 
 ## Unreleased: a question that stops at the limit goes on when asked again
@@ -29,13 +29,13 @@
 - **`whatif` takes several requests** (provisional): a list as `request` in the MCP tool, more than one request on the command line, `cells` in
   `POST /whatif`; at most 64. All are read under the same change and as of one instant, and what they share is worked out once.
   Each answer carries its request, and its own error if it has one. One request is answered as before.
-- **`DATUMESH_KEPT_MB` holds with `--home` too.** It was read only without it, so a home named on the command line kept its file's
-  `kept_mb`, or 256, whatever the variable said. When set it goes before the file, as before; the help says so.
+- **`DATUMESH_CACHE_MB` holds with `--home` too.** It was read only without it, so a home named on the command line kept its file's
+  `cache_mb`, or 256, whatever the variable said. When set it goes before the file, as before; the help says so.
 - **The licence of a figure's inputs is judged without opening their receipts a second time**: the engine, which has read them, gives
   licence and signer. What is allowed and what is refused is unchanged.
 - **`whatif` says which lists the change does not reach** (provisional). A change of a list reaches only the reads of exactly that list:
   a figure that reads another one, to which an added or changed cell belongs too, came out without it and without a word. The answer
-  now names the list and the cells, in the text and as `not_reached`. No value changes. A cell of another mesh is not told so yet.
+  now names the list and the cells, in the text and as `lists_missed`. No value changes. A cell of another mesh is not told so yet.
 - **A scenario of a slice of a computed method** works out what its members share once.
 - **A what-if over the limit of steps gives its own advice**: ask for a part of the figure. It said that what a part works out is kept,
   which is so for `get` and never for a what-if.
@@ -84,13 +84,13 @@
 ## Unreleased: a list over a class's objects (the class layer, SPEC 5.6, 16.1)
 
 - **`get` and `whatif` take a slice of a computed method over its class's keys** when the class names the recorded methods that
-  list its objects (`extent.from`): the objects as recorded at the `asof`, or now, those of another host fetched as a slice of them
+  list its objects (`extent.objects_from`): the objects as recorded at the `asof`, or now, those of another host fetched as a slice of them
   is. A scenario's overrides add no object to the list. Another open argument needs its `extent`.
 - **`calc` ranges over a class's objects too** (`sum(<class>/m(k: *))`, `count`, a filter on the list), as a definition does; it
   answered `E_FORMULA_UNBOUNDED`. The class of another host is fetched for it, in `calc` and in `define`, where only its method was.
 - **An override may say the day it applies from** (`"applies_from"` beside its formula, SPEC 16.3), in `define` and `publish`: before
   that day of the books the parent's method answers. The answer of `define` gives the days back (`applies_from`, only when there is one).
-- **A warning, never a refusal, when a class is defined again and loses its list**: a method of `extent.from` is another function
+- **A warning, never a refusal, when a class is defined again and loses its list**: a method of `extent.objects_from` is another function
   with no recorded values, where the one before has some. `define` and `publish` say it with both hashes: `Defined::warnings`,
   `Published::warnings`, the member `warnings` of the MCP tools' answers (only when there is one), `warning: ...` on the command
   line's standard error.
@@ -123,12 +123,12 @@
 - **`get` answers a slice of a computed method** whose definition lists the ids of its open arguments (`extent`), such as
   `local/balance_sheet(line: *, as_at: 2025-06-30)`, as it does a stored one: in the command line, the MCP tool in both
   profiles and `serve` (with datumesh-http's `/slice`). Each member is what `get` of that one cell answers. An id with no
-  value is left out, and the answer says so: `omitted`, `{"count", "reasons"}`, counted over the whole list on every page
+  value is left out, and the answer says so: `left_out`, `{"count", "reasons"}`, counted over the whole list on every page
   (the text says "left out"; a mesh's `/slice` counts its page). There is no `calc` call when an id was left out: it would
   fail on it. An argument with no ids is refused with `E_FORMULA_UNBOUNDED` and what to do.
 - **`whatif` takes such a slice** of this machine's methods: a value for each member, no receipt.
 - **`prefetch` of another mesh's computed slice** holds the members' receipts, not as versions of stored cells, and says how
-  many ids the mesh left out (`omitted`, only when there are any). A page with no member and a `next` no longer ends the walk.
+  many ids the mesh left out (`left_out`, only when there are any). A page with no member and a `next` no longer ends the walk.
 - **A slice's `next` asks for the slice the request named.** For a slice of more than a page read with an `asof` or a pin,
   `next` was the bare call, so the second page answered as of now, and by the name's present binding. It now carries both. A
   request that names neither has the `next` it had. The `calc` call it suggests has the `asof` too (`{"formula", "asof"}`),

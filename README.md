@@ -144,12 +144,15 @@ depends on where it is written (from the source, `src/alias.rs`, `src/calc.rs`, 
 
 ## Warming the regular figures (provisional)
 
-`datumesh warm <file> --day <date>` asks the figures a pack names in one file (`figures/1`: day rules, period rules and entries
+`datumesh warm <file> --day <date>` asks the figures a pack names in one file (`warm-up/1`: day rules, period rules and entries
 with a method, its objects, its days and arguments) so that a later question finds them worked out and kept. Each figure is an
 ordinary read, so nothing new is signed or stored; the command orders the entries by what their formulas read and by `after`,
 takes days oldest first, and says at the end how many figures it made, found and failed, and which entries hit the limit.
-`--list` prints the expanded list (every day and object written out) and asks nothing; `--only <entry>` asks one entry and what
-it needs.
+`--dry-run` prints the expanded list (every day and object written out) and asks nothing; `--only <entry>` asks one entry and what
+it needs; `--first-part-days <n>` cuts the days of the first (primary) argument into pieces of n days. The list of entries is the member `figures`;
+an entry's `objects` may be `"all"`, a list, `{"has_value": <method>}` (the objects that have a value there) or `{"where": <method>, "is": <value>}`.
+`where` means the same here as in a formula and in the export of a pack: the things whose value is this (in a formula `where(read, value)`,
+in the warm-up list `{"where": method, "is": value}`, in the export `{method: argument}`). A run that reaches the step limit names those entries as `hit_step_limit`.
 
 - **Questions and parts.** A figure is asked as one question. For an entry with `"ask": "last"` (a chain by day, where the
   balance of a day reads the day before) only the last day of each object is asked, and a question that reaches the limit is cut
@@ -158,10 +161,10 @@ it needs.
 - **A view argument left out** takes the default its method declares. A literal default (a far date for "everything entered so
   far") is one name for the figure; a default of the asof is a new name every day, which a warm-up would lose each night, so
   `warm` refuses it. Say a day in `fixed` for a pack that declares no default.
-- **Objects `"all"`** are the class's own list (`extent.from`); only a class with no list is taken by its extent's function or its
+- **Objects `"all"`** are the class's own list (`extent.objects_from`); only a class with no list is taken by its extent's function or its
   first stored method with exactly its keys, and the end line says which.
 - **`peak_memory_mb`** is read from `/proc/self/status`: on a system without it (macOS, Windows) it is `null`.
-- **`--list`** is the export's own `compute` form with everything written out. `args` lists mean every combination, as the
+- **`--dry-run`** is the export's own `figures` form with everything written out. `args` lists mean every combination, as the
   export reads them; a view argument fixed once is a list of one. A period rule makes one entry for each period (named
   `<entry>, <from> to <to>`, with the two arguments as lists of one), so that no pairing is needed anywhere.
 - The `fuel` member of config.json, which lowers the limit, exists only in a build with the cargo feature `test-switches`.
@@ -474,7 +477,7 @@ a home made before 0.5.1 keeps its `mesh-test.datumesh.com`, and is told on ever
 `licence` (the licence of receipts for cells without inputs), `peers`, `timeout_seconds`,
 `store`, `key_file`, `aliases_file`, `slice_fetch_max` (the most members one evaluation fetches for the
 slices it reads and does not hold, default 50000; see [Slices a read fetches](#slices-a-read-fetches)),
-`kept_mb` (provisional; also `DATUMESH_KEPT_MB`: the megabytes of answers and lists kept in memory between
+`cache_mb` (provisional; not written into a new home's file, missing means 256, add the line to change it; also `DATUMESH_CACHE_MB`: the megabytes of answers and lists kept in memory between
 requests, a whole number, default 256, 0 keeps nothing; what else a long `serve` or `mcp` process keeps follows it, about
 520 MB in all at the default, and what a question needs while it is answered comes on top; a larger value makes repeated
 reads faster and uses more memory, a smaller one the opposite, and no figure changes, but with a small value or 0 fewer

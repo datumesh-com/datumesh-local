@@ -58,7 +58,7 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 /// The test mesh: the forward mesh of a home made before 0.5.1 (its configuration is not rewritten).
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
-const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|run|publish|check-folder|check-figures|describe|explain|find|prefetch|whatif|refresh|warm|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
+const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|run|publish|check-folder|recheck|describe|explain|find|prefetch|whatif|refresh|warm|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
   get <request>...
   calc <formula> [--asof <instant>] [--remote]
   units [query] [--json] [--path]   the units of spec-0.7.3 with their meanings
@@ -71,14 +71,14 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   publish --to <mesh url> --namespace <ns> --signing-key <file> [--export <file>] <name>...
   publish --to-folder <dir> --host <domain> [--signing-key <file>] [--own] <file.jsonl>...   (--own, or a source on every cell line)
   check-folder <dir> [--host <domain>]   does every receipt of a folder verify against its key document
-  check-figures [<function or cell>]... [--sample <n> | --all] [--seed <s>] [--seconds <t>] [--json]   are held figures what the recorded cells give
+  recheck [<function or cell>]... [--sample <n> | --all] [--seed <s>] [--seconds <t>] [--json]   are held figures what the recorded cells give
   describe <id>
   explain <request> [--depth <n>]
   find <text> [--remote]
   prefetch <slice or function>... [--page <n>] [--blobs]
   whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [<request> ...]
   refresh
-  warm <file> --day <date> [--list] [--only <entry>] [--first-part <days>]   ask the pack's regular figures (figures/1) so that they are kept
+  warm <file> --day <date> [--dry-run] [--only <entry>] [--first-part-days <days>]   ask the pack's regular figures (warm-up/1) so that they are kept
   export [--out <file>]
   import <file> [--trust-key <key id>]...
   verify <file or ->
@@ -90,11 +90,11 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   root --namespace <ns> --key <file> [--export <file>] <name>...
   allow <add|list|remove> [<domain>]   the allowlist in config.json (comments kept)
   peers <add|list|remove> [<host> [<origin>]]   the peers in config.json: the origin that serves a host's files (peers --help)
-  offline (no network needed): units, define, calc, get, warm, describe, explain, export, import, verify, key, publish, check-folder, check-figures, licence, trust, allow, peers
+  offline (no network needed): units, define, calc, get, warm, describe, explain, export, import, verify, key, publish, check-folder, recheck, licence, trust, allow, peers
   <command> --help (or help <command>) says how a command is used; help formula prints the formula language's reference page.
   (a read fetches the foreign slices it needs, up to slice_fetch_max members per evaluation in config.json,
    default 50000; past it E_SLICE_FETCH_LIMIT, and prefetch holds a slice first;
-   kept_mb in config.json: megabytes of answers kept in memory, default 256, 0 keeps nothing; DATUMESH_KEPT_MB, when
+   cache_mb in config.json (not there until you add it): megabytes of answers kept in memory, default 256, 0 keeps nothing; DATUMESH_CACHE_MB, when
    set, goes before the file, with --home too)";
 
 /// The formula language's reference page (`datumesh help formula`): docs/formula.md as the package carries it.
@@ -108,7 +108,7 @@ fn help_for(cmd: &str) -> Option<String> {
         "peers" => return Some(PEERS_USAGE.to_string()),
         "publish" => return Some(PUBLISH_USAGE.to_string()),
         "check-folder" => return Some(CHECK_FOLDER_USAGE.to_string()),
-        "check-figures" => return Some(CHECK_FIGURES_USAGE.to_string()),
+        "recheck" => return Some(RECHECK_USAGE.to_string()),
         "import-table" => return Some(crate::loader::table::IMPORT_USAGE.to_string()),
         _ => {}
     }
@@ -136,7 +136,7 @@ const PUBLISH_USAGE: &str = "usage: datumesh publish <file.jsonl>
 ";
 
 /// `datumesh check-folder --help` (stdout, exit 0).
-const CHECK_FIGURES_USAGE: &str = "usage: datumesh check-figures [<function or cell>]... [--sample <n> | --all] [--seed <s>] [--seconds <t>] [--json]
+const RECHECK_USAGE: &str = "usage: datumesh recheck [<function or cell>]... [--sample <n> | --all] [--seed <s>] [--seconds <t>] [--json]
 
 Are the worked-out figures this home holds what its recorded cells give?
 
@@ -513,7 +513,7 @@ fn help_target(args: &[String]) -> String {
         "run",
         "publish",
         "check-folder",
-        "check-figures",
+        "recheck",
         "describe",
         "explain",
         "find",
@@ -692,7 +692,7 @@ fn run_inner(
     let mut config = match home {
         Some(h) => {
             let mut c = Config::in_dir(h)?;
-            c.kept_mb_of_environment()?;
+            c.cache_mb_of_environment()?;
             c
         }
         None => Config::load()?,
@@ -773,21 +773,21 @@ fn run_inner(
             }
         };
     }
-    if cmd == "check-figures" {
+    if cmd == "recheck" {
         if rest.iter().any(|a| a == "--help" || a == "-h") {
-            out.write_all(CHECK_FIGURES_USAGE.as_bytes()).map_err(io)?;
+            out.write_all(RECHECK_USAGE.as_bytes()).map_err(io)?;
             return Ok(0);
         }
         // A home that cannot be opened is no difference: 2, not 1.
-        let undone = |e: Error| Failure::Usage(format!("check-figures: {e}"));
+        let undone = |e: Error| Failure::Usage(format!("recheck: {e}"));
         let opened = match clock.clone() {
             Some(c) => Resolver::open_with_clock(config, c),
             None => Resolver::open(config),
         };
         let r = opened.map_err(undone)?;
         let (options, words, json) =
-            datumesh_http::check_figures::parse(rest).map_err(|e| Failure::Usage(format!("check-figures: {e}")))?;
-        let report = r.check_figures(options, &words).map_err(undone)?;
+            datumesh_http::recheck::parse(rest).map_err(|e| Failure::Usage(format!("recheck: {e}")))?;
+        let report = r.recheck(options, &words).map_err(undone)?;
         match json {
             true => jline(out, report.to_value())?,
             false => out.write_all(report.to_text().as_bytes()).map_err(io)?,
@@ -1282,20 +1282,20 @@ fn run_inner(
             Ok(if f.failed.is_empty() { 0 } else { 3 })
         }
         "warm" => {
-            let a = Args::parse(rest, &["--day", "--only", "--first-part"], &["--list"])?;
+            let a = Args::parse(rest, &["--day", "--first-part-days", "--only"], &["--dry-run"])?;
             let [file] = a.positional.as_slice() else {
                 return Err(Failure::Usage("warm: one file".into()));
             };
             let day = a.value("--day").ok_or_else(|| {
                 Failure::Usage("warm: --day <date> is needed (the file holds no date of today)".into())
             })?;
-            let first: usize = match a.value("--first-part") {
-                Some(n) => n.parse().map_err(|_| Failure::Usage("--first-part: a whole number of days".into()))?,
+            let first: usize = match a.value("--first-part-days") {
+                Some(n) => n.parse().map_err(|_| Failure::Usage("--first-part-days: a whole number of days".into()))?,
                 None => 0,
             };
             let text = std::fs::read_to_string(file).map_err(|e| Failure::Usage(format!("{file}: {e}")))?;
             let plan = r.warm_plan(&text, day, a.value("--only")).map_err(Failure::Usage)?;
-            if a.has("--list") {
+            if a.has("--dry-run") {
                 for note in &plan.notes {
                     let _ = writeln!(err, "{note}");
                 }
@@ -1306,7 +1306,7 @@ fn run_inner(
                 let _ = writeln!(err, "{line}");
             });
             jline(out, report.to_json())?;
-            Ok(if report.failures.is_empty() && report.hit_limit.is_empty() { 0 } else { 1 })
+            Ok(if report.failures.is_empty() && report.hit_step_limit.is_empty() { 0 } else { 1 })
         }
         "export" => {
             let a = Args::parse(rest, &["--out"], &[])?;

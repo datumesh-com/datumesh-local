@@ -1,12 +1,12 @@
 //! A slice of a computed method as a list: the ids its definition lists (`extent`, SPEC 15.13), or for the keys of a class
-//! that lists its objects (`extent.from`, 16.1) the objects as they are recorded at the instant, each answered as its own
+//! that lists its objects (`extent.objects_from`, 16.1) the objects as they are recorded at the instant, each answered as its own
 //! question, as `get` of that one cell answers it (its own receipt, fuel, fetches and licence gate), or, under `whatif`,
 //! as the scenario of that one cell. The list claims nothing about a total (5.6).
 //!
-//! An id with no value does not appear, and the answer says so: `omitted` is `{"count", "reasons"}` (provisional), how many
+//! An id with no value does not appear, and the answer says so: `left_out` is `{"count", "reasons"}` (provisional), how many
 //! ids gave no member and how many for each fault, code or outcome. Here it counts **the whole list on every page**, as
 //! `summary.count` does, since the list is evaluated before it is cut. (A mesh's `/slice`, `serve`'s included, evaluates a
-//! page at a time, and its `omitted` counts the page.) It is absent when no id was left out.
+//! page at a time, and its `left_out` counts the page.) It is absent when no id was left out.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
@@ -24,18 +24,18 @@ use crate::{Error, Resolver, Source};
 
 /// The ids that gave no member, and why.
 #[derive(Debug, Default)]
-pub(crate) struct Omitted {
+pub(crate) struct LeftOut {
     count: usize,
     reasons: BTreeMap<String, usize>,
 }
 
-impl Omitted {
+impl LeftOut {
     pub(crate) fn add(&mut self, reason: String) {
         self.count += 1;
         *self.reasons.entry(reason).or_default() += 1;
     }
 
-    /// The answer's `omitted` member; `None` when nothing was left out.
+    /// The answer's `left_out` member; `None` when nothing was left out.
     pub(crate) fn value(&self) -> Option<Value> {
         (self.count > 0).then(|| {
             let reasons = self.reasons.iter().map(|(k, n)| (k.clone(), number_of(&n.to_string()))).collect();
@@ -44,9 +44,9 @@ impl Omitted {
     }
 }
 
-/// What an answer's `omitted` says, in words; `None` when it has none.
-pub(crate) fn omitted_text(answer: &Value) -> Option<String> {
-    let o = answer.get("omitted")?;
+/// What an answer's `left_out` says, in words; `None` when it has none.
+pub(crate) fn left_out_text(answer: &Value) -> Option<String> {
+    let o = answer.get("left_out")?;
     let count = o.get("count").and_then(Value::as_number_text)?;
     let reasons: Vec<String> = match o.get("reasons") {
         Some(Value::Object(m)) => {
@@ -79,7 +79,7 @@ impl Resolver {
             unbounded(format!(
                 "{name} is computed, and its definition lists no ids for the argument {k}: give the argument a value, or \
                  define {name} again with an extent on {k} (\"extent\": [\"...\"], or {{\"hi\": ..., \"lo\": ...}}), or, where \
-                 {k} is a key of its class, name in the class's extent.from the recorded methods that list its objects"
+                 {k} is a key of its class, name in the class's extent.objects_from the recorded methods that list its objects"
             ))
         };
         let without = |k: &str| f.signature.args.get(k).is_none_or(|d| d.extent.is_none());
@@ -134,7 +134,7 @@ impl Resolver {
     }
 
     /// The objects of the class whose method `f` the slice is of, by its keys as the slice gives them, each once, and the
-    /// class's keys: the keys of the cells recorded, as of the instant, in the methods the class names in `extent.from`
+    /// class's keys: the keys of the cells recorded, as of the instant, in the methods the class names in `extent.objects_from`
     /// (16.1). Another host's are fetched as a slice of them is. `None` when the function is no computed method of such
     /// a class that takes all its keys.
     fn objects_of(&self, slice: &Cell, f: &Function, asof: Option<&str>) -> Result<Option<ObjectsOf>, Error> {
@@ -186,8 +186,8 @@ impl Resolver {
         t: &datumesh_http::call::Target,
         cells: Vec<Cell>,
         now: &str,
-    ) -> Result<(Vec<Held>, Omitted, Source), Error> {
-        let (mut members, mut omitted, mut source) = (Vec::new(), Omitted::default(), Source::Local);
+    ) -> Result<(Vec<Held>, LeftOut, Source), Error> {
+        let (mut members, mut left_out, mut source) = (Vec::new(), LeftOut::default(), Source::Local);
         for cell in cells {
             let mut reference = t.pinned_reference();
             reference.args = cell.args.clone();
@@ -211,11 +211,11 @@ impl Resolver {
                 _ => {
                     let why =
                         ["fault", "error", "outcome"].iter().find_map(|k| envelope.get(k).and_then(Value::as_str));
-                    omitted.add(why.map_or_else(|| format!("status {}", reply.status), str::to_string));
+                    left_out.add(why.map_or_else(|| format!("status {}", reply.status), str::to_string));
                 }
             }
         }
-        Ok((members, omitted, source))
+        Ok((members, left_out, source))
     }
 }
 

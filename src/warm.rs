@@ -1,11 +1,11 @@
-//! `warm` (provisional, the warm-up of regular figures): the pack names its regular figures in one file (`figures/1`), and
+//! `warm` (provisional, the warm-up of regular figures): the pack names its regular figures in one file (`warm-up/1`), and
 //! this asks them, so that a later question finds them already worked out and kept. See the brief of stage 1
 //! (BRIEF-warm-up-stage1.md). A figure is an ordinary read: nothing is signed or stored in any other way than a `get` does
 //! it, so no receipt rule is touched.
 //!
 //! The file is expanded once ([`Resolver::warm_plan`]): day and period rules become lists of days, the objects of an entry
 //! are found among the recorded cells, entries are ordered by what their formulas read and by `after`. The plan prints
-//! as the export's `compute` form with everything written out (`warm --list`); [`Resolver::warm_run`] asks it.
+//! as the export's `figures` form with everything written out (`warm --dry-run`); [`Resolver::warm_run`] asks it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -56,7 +56,7 @@ pub(crate) struct Plan {
 pub(crate) struct Report {
     pub(crate) entries: Vec<EntryReport>,
     pub(crate) failures: Vec<(String, String, String)>,
-    pub(crate) hit_limit: Vec<String>,
+    pub(crate) hit_step_limit: Vec<String>,
     /// What the expansion did that the file did not say (see [`Plan::notes`]).
     pub(crate) notes: Vec<String>,
     /// The questions asked, a halved one counted again.
@@ -282,11 +282,11 @@ impl Resolver {
         let file = json::parse(text.as_bytes()).map_err(|e| format!("the file: {e}"))?;
         only_members(
             &file,
-            &["form", "keys", "fixed", "not_before", "view", "days", "periods", "compute"],
+            &["form", "keys", "fixed", "not_before", "view", "days", "periods", "figures"],
             "the file",
         )?;
-        if file.get("form").and_then(Value::as_str) != Some("figures/1") {
-            return Err("form: must be \"figures/1\"".into());
+        if file.get("form").and_then(Value::as_str) != Some("warm-up/1") {
+            return Err("form: must be \"warm-up/1\"".into());
         }
         let today = day_number(day).ok_or_else(|| format!("--day {day}: not a date"))?;
         let object_of = |v: Option<&Value>, what: &str| -> Result<Vec<(String, Value)>, String> {
@@ -452,17 +452,17 @@ impl Resolver {
             periods.insert(name, (names, pairs));
         }
         // Entries.
-        let Some(Value::Array(list)) = file.get("compute") else { return Err("compute: a list of entries".into()) };
+        let Some(Value::Array(list)) = file.get("figures") else { return Err("figures: a list of entries".into()) };
         let mut entries: Vec<Entry> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         for (i, e) in list.iter().enumerate() {
-            only_members(e, &["name", "method", "objects", "dates", "args", "after", "ask"], &format!("compute[{i}]"))?;
+            only_members(e, &["name", "method", "objects", "dates", "args", "after", "ask"], &format!("figures[{i}]"))?;
             let method = aliases.expand(
-                e.get("method").and_then(Value::as_str).ok_or_else(|| format!("compute[{i}]: method is needed"))?,
+                e.get("method").and_then(Value::as_str).ok_or_else(|| format!("figures[{i}]: method is needed"))?,
             );
             let name = e.get("name").and_then(Value::as_str).map_or_else(|| method.clone(), str::to_string);
             if entries.iter().any(|x| x.name == name) {
-                return Err(format!("compute[{i}]: the name {name} is used twice"));
+                return Err(format!("figures[{i}]: the name {name} is used twice"));
             }
             let (class_name, _) = method.rsplit_once('/').ok_or_else(|| format!("{name}: {method} is not a method"))?;
             let read = self.warm_function(&method).and_then(|fd| self.warm_class(class_name).map(|c| (fd, c)));
@@ -510,8 +510,8 @@ impl Resolver {
                 }
                 Some(Value::String(t)) => return Err(format!("{name}: objects {t:?} is not \"all\"")),
                 Some(o @ Value::Object(_)) => {
-                    only_members(o, &["has", "where", "is"], &format!("{name}: objects"))?;
-                    if let Some(Value::String(h)) = o.get("has") {
+                    only_members(o, &["has_value", "is", "where"], &format!("{name}: objects"))?;
+                    if let Some(Value::String(h)) = o.get("has_value") {
                         for member in self.warm_members(&aliases.expand(h), &fixed_keys)? {
                             objects.extend(last_keys(&member.args));
                         }
@@ -523,7 +523,7 @@ impl Resolver {
                             }
                         }
                     } else {
-                        return Err(format!("{name}: objects is \"all\", has, where with is, or a list"));
+                        return Err(format!("{name}: objects is \"all\", has_value, where with is, or a list"));
                     }
                 }
                 Some(Value::Array(items)) => {
@@ -542,7 +542,7 @@ impl Resolver {
                         objects.push(vals);
                     }
                 }
-                Some(_) => return Err(format!("{name}: objects is \"all\", has, where with is, or a list")),
+                Some(_) => return Err(format!("{name}: objects is \"all\", has_value, where with is, or a list")),
             }
             objects.sort();
             objects.dedup();
@@ -720,7 +720,7 @@ impl Resolver {
         objects: &mut Vec<Vec<String>>,
         notes: &mut Vec<String>,
     ) -> Result<(), String> {
-        // The class's own list (16.1, `extent.from`), as the slice of a computed method takes it.
+        // The class's own list (16.1, `extent.objects_from`), as the slice of a computed method takes it.
         let now = self.shared.now();
         let list = datumesh_formula::definition::object_list(class_name, &Callees::new(&self.shared), &now)?;
         let from: Vec<String> = match list {
@@ -747,11 +747,11 @@ impl Resolver {
                             })
                             .ok_or_else(|| {
                                 format!(
-                                    "{name}: objects \"all\": {class_name} names no list of its objects (extent.from) and has no stored method with exactly its keys"
+                                    "{name}: objects \"all\": {class_name} names no list of its objects (extent.objects_from) and has no stored method with exactly its keys"
                                 )
                             })?;
                         notes.push(format!(
-                            "entry {name}: {class_name} names no list of its objects (extent.from); took the objects of its stored method {f}"
+                            "entry {name}: {class_name} names no list of its objects (extent.objects_from); took the objects of its stored method {f}"
                         ));
                         f
                     }
@@ -863,7 +863,7 @@ fn plain(lit: &str) -> String {
 }
 
 impl Plan {
-    /// The plan as the export's `compute` form, every day and object written out: `{"compute": [{name, method, objects,
+    /// The plan as the export's `figures` form, every day and object written out: `{"figures": [{name, method, objects,
     /// dates, args}]}`. An entry that asks only the last day (`ask: "last"`) lists that day alone. Period arguments are two
     /// lists paired by position; a view argument fixed once is a list of one.
     pub(crate) fn to_json(&self) -> Value {
@@ -937,7 +937,7 @@ impl Plan {
             })
             .collect::<Vec<Vec<Value>>>()
             .concat();
-        let mut out = vec![("compute", Value::Array(entries))];
+        let mut out = vec![("figures", Value::Array(entries))];
         if !self.notes.is_empty() {
             out.push(("notes", strings(&self.notes)));
         }
@@ -1166,7 +1166,7 @@ impl Resolver {
                 }
             }
             if limit_hit {
-                report.hit_limit.push(e.name.clone());
+                report.hit_step_limit.push(e.name.clone());
             }
             er.seconds = t0.elapsed().as_secs_f64();
             progress(&format!(
@@ -1201,7 +1201,7 @@ impl Report {
             ("made", num(sum(|e| e.made))),
             ("found", num(sum(|e| e.found))),
             ("failed", num(sum(|e| e.failed))),
-            ("hit_limit", strings(&self.hit_limit)),
+            ("hit_step_limit", strings(&self.hit_step_limit)),
             ("parts", num(self.parts)),
             ("seconds", json::parse(format!("{:.1}", self.seconds).as_bytes()).unwrap_or(Value::Null)),
             (

@@ -70,9 +70,9 @@ pub struct Config {
     /// sandbox component may execute for one run of a `python` function. Past it the answer is `E_PY_BUDGET` (a
     /// failure, not kept). Default 20,000,000,000. Read only by a build with the cargo feature `python`.
     pub python_fuel: u64,
-    /// The megabytes of answers and lists the engine keeps between requests (config member `kept_mb`, environment
-    /// `DATUMESH_KEPT_MB`; a whole number, 1 MB = 1,048,576 bytes; 0 keeps nothing). Default 256. Provisional.
-    pub kept_mb: usize,
+    /// The megabytes of answers and lists the engine keeps between requests (config member `cache_mb`, environment
+    /// `DATUMESH_CACHE_MB`; a whole number, 1 MB = 1,048,576 bytes; 0 keeps nothing). Not in the file of a new home: missing means 256. Provisional.
+    pub cache_mb: usize,
     /// The steps one question may take (config member `fuel`; a whole number above 0). Default 10,000,000 (SPEC 15.12). A test
     /// switch: it exists only in a build with the cargo feature `test-switches`, which no release has; elsewhere the member is
     /// unknown and the file is refused. There is no environment variable for it.
@@ -84,8 +84,8 @@ pub struct Config {
 #[cfg(feature = "test-switches")]
 const DEFAULT_FUEL: u64 = 10_000_000;
 
-/// The default of [`Config::kept_mb`].
-pub const DEFAULT_KEPT_MB: usize = 256;
+/// The default of [`Config::cache_mb`].
+pub const DEFAULT_CACHE_MB: usize = 256;
 
 /// A whole number of steps above 0 (`fuel`, a test switch).
 #[cfg(feature = "test-switches")]
@@ -97,8 +97,8 @@ fn fuel_value(text: &str, what: &str) -> Result<u64, Error> {
         .ok_or_else(|| Error::Config(format!("{what}: not a whole number of steps above 0")))
 }
 
-/// A whole number of megabytes that fits a byte count (`kept_mb`, `DATUMESH_KEPT_MB`).
-fn kept_mb_value(text: &str, what: &str) -> Result<usize, Error> {
+/// A whole number of megabytes that fits a byte count (`cache_mb`, `DATUMESH_CACHE_MB`).
+fn cache_mb_value(text: &str, what: &str) -> Result<usize, Error> {
     text.parse::<usize>()
         .ok()
         .filter(|n| n.checked_mul(1 << 20).is_some())
@@ -205,18 +205,18 @@ impl Config {
                 cfg.store = Some(s);
             }
         }
-        cfg.kept_mb_of_environment()?;
+        cfg.cache_mb_of_environment()?;
         if std::env::var("DATUMESH_OFFLINE").is_ok_and(|v| v == "1" || v == "true") {
             cfg.offline = true;
         }
         Ok(cfg)
     }
 
-    /// `DATUMESH_KEPT_MB`, when it is set, in place of the file's `kept_mb`: [`Config::load`] applies it, and the command
+    /// `DATUMESH_CACHE_MB`, when it is set, in place of the file's `cache_mb`: [`Config::load`] applies it, and the command
     /// line to a home named with `--home` too.
-    pub(crate) fn kept_mb_of_environment(&mut self) -> Result<(), Error> {
-        if let Ok(v) = std::env::var("DATUMESH_KEPT_MB") {
-            self.kept_mb = kept_mb_value(&v, "DATUMESH_KEPT_MB")?;
+    pub(crate) fn cache_mb_of_environment(&mut self) -> Result<(), Error> {
+        if let Ok(v) = std::env::var("DATUMESH_CACHE_MB") {
+            self.cache_mb = cache_mb_value(&v, "DATUMESH_CACHE_MB")?;
         }
         Ok(())
     }
@@ -255,7 +255,7 @@ impl Config {
             timeout: Duration::from_secs(10),
             slice_fetch_max: 50_000,
             python_fuel: crate::python::DEFAULT_FUEL,
-            kept_mb: DEFAULT_KEPT_MB,
+            cache_mb: DEFAULT_CACHE_MB,
             #[cfg(feature = "test-switches")]
             fuel: DEFAULT_FUEL,
         };
@@ -353,8 +353,8 @@ impl Config {
                 "fuel" => {
                     c.fuel = fuel_value(x.as_number_text().unwrap_or("-"), "fuel")?;
                 }
-                "kept_mb" => {
-                    c.kept_mb = kept_mb_value(x.as_number_text().unwrap_or("-"), "kept_mb")?;
+                "cache_mb" => {
+                    c.cache_mb = cache_mb_value(x.as_number_text().unwrap_or("-"), "cache_mb")?;
                 }
                 other => return Err(Error::Config(format!("{}: unknown member {other}", path.display()))),
             }

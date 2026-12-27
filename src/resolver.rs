@@ -242,7 +242,7 @@ pub struct Defined {
     /// Whether the name was newly bound (false: already bound to this function).
     pub bound: bool,
     /// What the definition did that its author may not have meant, in words: a class whose list of objects
-    /// (`extent.from`, 16.1) has lost its recorded values. Never a refusal.
+    /// (`extent.objects_from`, 16.1) has lost its recorded values. Never a refusal.
     pub warnings: Vec<String>,
 }
 
@@ -256,7 +256,7 @@ pub struct Prefetched {
     pub pages: usize,
     /// Members (cells) seen.
     pub members: usize,
-    /// Cells of a computed method's slice left out by its mesh, having no value (`omitted`, 5.6; provisional).
+    /// Cells of a computed method's slice left out by its mesh, having no value (`left_out`, 5.6; provisional).
     pub omitted: usize,
     /// Versions newly added to the store.
     pub versions: usize,
@@ -769,14 +769,14 @@ impl Resolver {
         self.shared.offline.store(offline, Ordering::Release);
     }
 
-    /// Whether held figures are what the recorded cells give (`datumesh check-figures`; see [`datumesh_http::check_figures`]):
+    /// Whether held figures are what the recorded cells give (`datumesh recheck`; see [`datumesh_http::recheck`]):
     /// those of `words` (functions or cells), else any. Offline while it runs, since a fetch would write what it brought.
     /// Provisional.
-    pub fn check_figures(
+    pub fn recheck(
         &self,
-        mut options: datumesh_http::check_figures::Options,
+        mut options: datumesh_http::recheck::Options,
         words: &[String],
-    ) -> Result<datumesh_http::check_figures::Report, Error> {
+    ) -> Result<datumesh_http::recheck::Report, Error> {
         let was = self.shared.offline.swap(true, Ordering::AcqRel);
         let checked = (|| {
             let mesh = self.mesh();
@@ -784,7 +784,7 @@ impl Resolver {
             let aliases = self.aliases();
             let words: Vec<String> = words.iter().map(|w| aliases.expand_request(w)).collect();
             options.name(&mesh, &now, &words)?;
-            datumesh_http::check_figures::check(mesh.engine(), &**mesh.store(), &now, &options)
+            datumesh_http::recheck::check(mesh.engine(), &**mesh.store(), &now, &options)
         })();
         self.shared.offline.store(was, Ordering::Release);
         checked.map_err(Error::Request)
@@ -2250,7 +2250,7 @@ impl Resolver {
                 });
             };
             // What a computed method's page left out (5.6), added up over the pages.
-            let left = body.get("omitted").and_then(|o| o.get("count")).and_then(Value::as_number_text);
+            let left = body.get("left_out").and_then(|o| o.get("count")).and_then(Value::as_number_text);
             out.omitted += left.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
             let mut told = Vec::new();
             // A computed method's member is a receipt held, not a version of a stored cell.
@@ -2909,7 +2909,7 @@ pub(crate) fn build_mesh(shared: &Arc<Shared>, aliases: &AliasMap, base_url: Opt
     let rt = Arc::new(Gated::new(formula, shared.clone()));
     let builder = Mesh::builder(c, shared.store.clone())
         .without_formula()
-        .kept_megabytes(shared.config.kept_mb)
+        .cache_megabytes(shared.config.cache_mb)
         .keep_at_limit(true)
         .clock(shared.clock.clone())
         .runtime(rt);

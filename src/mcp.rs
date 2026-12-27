@@ -29,7 +29,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::bundle::base64;
 use crate::calculus::{OverrideArg, SolveArg, WhatifArgs, WhatifMany};
 use crate::cli::CommandInfo;
-use crate::computed_slice::omitted_text;
+use crate::computed_slice::left_out_text;
 use crate::resolver::{call_form, cell_uri, date_of_day, day_number, BlobContent, Got, Source, TEXT_LIMIT};
 use crate::{Error, PublicPlan, Reply, Resolver, RootPlan};
 
@@ -79,7 +79,7 @@ const TOOLS: &str = r#"[
 {"name":"define","description":"Defines a function under local/ (a formula with its signature, or a stored function with its signature) or a class (its descriptor). A formula may come with its tests, in the same call: each names the function as its call, with its expect (a plain literal typed by the return type, or {\"fault\": code}) and optionally asof and inputs. Tests are optional here, and a stored function takes none; a publish to a public mesh needs them (publish_public).","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string"},"formula":{"type":"string"},"signature":{"type":"object"},"stored":{"type":"boolean"},"class":{"type":"object"},"tests":{"type":"array","items":{"type":"object"}}},"required":["name"],"additionalProperties":false}},
 {"name":"publish","description":"Publishes publish-stored lines under local/ (functions, classes and cells), each cell signed by this machine.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"lines":{"type":"array","items":{"type":"object"}}},"required":["lines"],"additionalProperties":false}},
 {"name":"subscribe","description":"Not implemented in this version.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":"string"}},"required":["request"],"additionalProperties":false}},
-{"name":"whatif","description":"The spreadsheet what-if (also called a diddle or a tweak, for those who know SecDB-style systems): the value a cell would have if some cells held other values, or the value of one cell that makes another equal a number (solve). The answer is a labelled scenario, never signed or stored, and never a fact: it has no receipt and is not verified. Nothing else changes. A cell override (a bare canonical number, e.g. 0.07) reaches every read of that cell. A slice override reaches only a read of exactly that slice, not a range of it: not_reached in the answer names each list the figure read that the change misses; add and remove may be in any order. An override nothing reads is accepted: the real value answers. request may be a list of calls: each is answered under the same change, with its own error if it has one.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":["string","array"],"items":{"type":"string"}},"overrides":{"type":"array","items":{"type":"object"}},"asof":{"type":"string"},"solve":{"type":"object","properties":{"vary":{"type":"string"},"target":{"type":"string"},"equals":{},"lo":{},"hi":{}},"required":["vary","target","equals","lo","hi"],"additionalProperties":false}},"required":["request"],"additionalProperties":false}},
+{"name":"whatif","description":"The spreadsheet what-if (also called a diddle or a tweak, for those who know SecDB-style systems): the value a cell would have if some cells held other values, or the value of one cell that makes another equal a number (solve). The answer is a labelled scenario, never signed or stored, and never a fact: it has no receipt and is not verified. Nothing else changes. A cell override (a bare canonical number, e.g. 0.07) reaches every read of that cell. A slice override reaches only a read of exactly that slice, not a range of it: lists_missed in the answer names each list the figure read that the change misses; add and remove may be in any order. An override nothing reads is accepted: the real value answers. request may be a list of calls: each is answered under the same change, with its own error if it has one.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":["string","array"],"items":{"type":"string"}},"overrides":{"type":"array","items":{"type":"object"}},"asof":{"type":"string"},"solve":{"type":"object","properties":{"vary":{"type":"string"},"target":{"type":"string"},"equals":{},"lo":{},"hi":{}},"required":["vary","target","equals","lo","hi"],"additionalProperties":false}},"required":["request"],"additionalProperties":false}},
 {"name":"calc","description":"Calculate here, not in code: the formula runs beside the data and returns only the result, with its lineage (the cells it read). Try find for an existing function first. The result is memoised on this machine, so the same calculation is not run twice; with remote it is scoped on the forward mesh and nothing is kept.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"formula":{"type":"string"},"asof":{"type":"string"},"remote":{"type":"boolean"}},"required":["formula"],"additionalProperties":false}},
 {"name":"interval","description":"The forward mesh's members of a function over a range of keys (x_interval), each with its receipt, resolving aliases. Keys may be omitted for an unkeyed series. Over 100 members it answers a summary (count, first and last keys, min, max and mean for numbers), the first 100 members, and the interval call for the rest.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"function":{"type":"string"},"keys":{"type":"object"},"from":{"type":"string"},"to":{"type":"string"}},"required":["function","from","to"],"additionalProperties":false}},
 {"name":"publish_public","description":"Publishes a rooted namespace of this machine's names to a public mesh (the bundle, with its tests). Each formula needs tests that cover its derived cases and every branch (E_TESTS_MISSING lists what is missing); the mesh checks the rest and refuses with its code.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"to":{"type":"string"},"namespace":{"type":"string"},"key":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"export":{"type":"string"}},"required":["to","namespace","key","names"],"additionalProperties":false}}
@@ -2075,7 +2075,7 @@ fn slice_text(v: &Value) -> String {
             scalar(summary.get("max"))
         ));
     }
-    if let Some(left) = omitted_text(v) {
+    if let Some(left) = left_out_text(v) {
         text.push_str(&format!(" {left}."));
     }
     if let Some(next) = v.get("next") {
@@ -2415,7 +2415,7 @@ pub(crate) fn scenario_text(v: &Value) -> String {
                 members.len()
             )];
             lines.extend(members.iter().map(|m| format!("  {} = {}", member_of(m, "call"), member_of(m, "value"))));
-            lines.extend(omitted_text(v).map(|t| format!("  {t}")));
+            lines.extend(left_out_text(v).map(|t| format!("  {t}")));
             lines.extend(v.get("next").map(|n| format!("  the next page: {}", member_of(n, "request"))));
             lines
         }
@@ -2442,7 +2442,7 @@ pub(crate) fn scenario_text(v: &Value) -> String {
             });
         }
     }
-    if let Some(Value::Array(lists)) = v.get("not_reached") {
+    if let Some(Value::Array(lists)) = v.get("lists_missed") {
         for n in lists {
             let calls = |k: &str| match n.get(k) {
                 Some(Value::Array(c)) => c.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "),
