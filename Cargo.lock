@@ -676,8 +676,7 @@ dependencies = [
 [[package]]
 name = "datumesh-core"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3aafb9a9145859811df6d08e9d0f7a2a8099e635ed724e7da394fb45d0b61714"
+source = "git+https://github.com/datumesh-com/datumesh-core?rev=6d41135bf5cda29e8c3a2d221987d56134dc6dd7#6d41135bf5cda29e8c3a2d221987d56134dc6dd7"
 dependencies = [
  "curve25519-dalek",
  "sha2 0.11.1",
@@ -687,8 +686,7 @@ dependencies = [
 [[package]]
 name = "datumesh-engine"
 version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8871a1e47739c6673a4b00da5ae5bed14d6812deafa7dc206c793b18faf6ddfe"
+source = "git+https://github.com/datumesh-com/datumesh-engine?rev=8865f57cb86fb24941874fb0c3f8902e80730d24#8865f57cb86fb24941874fb0c3f8902e80730d24"
 dependencies = [
  "datumesh-core",
  "datumesh-store",
@@ -698,8 +696,7 @@ dependencies = [
 [[package]]
 name = "datumesh-formula"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d46cc29c55d4f833820de131f5f5e028adbeb7a675fc1176533e10bfb8c8e55b"
+source = "git+https://github.com/datumesh-com/datumesh-formula?rev=53af8ed86788afbe872f56901488061cdee7d08a#53af8ed86788afbe872f56901488061cdee7d08a"
 dependencies = [
  "datumesh-core",
  "datumesh-engine",
@@ -771,8 +768,7 @@ dependencies = [
 [[package]]
 name = "datumesh-store"
 version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74fb7f59b6bbab488e39fa2c78214bdba519e7362488142bda64c643bb997823"
+source = "git+https://github.com/datumesh-com/datumesh-store?rev=c42de1f5ab5158557b1c9fbcab0913ad89e66ed8#c42de1f5ab5158557b1c9fbcab0913ad89e66ed8"
 dependencies = [
  "datumesh-core",
  "postgres",
@@ -3567,3 +3563,8 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "datumesh-http"
+version = "0.7.1"
+source = "git+https://github.com/datumesh-com/datumesh-http?rev=c3f4f00fcf7a693c669dd200ac5ce34395531174#c3f4f00fcf7a693c669dd200ac5ce34395531174"
