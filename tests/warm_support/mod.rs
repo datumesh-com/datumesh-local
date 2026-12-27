@@ -84,10 +84,16 @@ fn sig_span() -> String {
 const NUM: &str = r#"{"type": "number", "unit": "1"}"#;
 
 pub fn class_text() -> String {
+    class_text_with(false)
+}
+
+/// `class_text`, and with `range` also `highest(account, from, to)`: the greatest `balance` over the days of the range
+/// (a figure over a range of days, each day's balance a finished figure of its own).
+fn class_text_with(range: bool) -> String {
     let m = |name: &str, body: String| format!("\"{name}\": {body}");
     let stored = |s: String| format!(r#"{{"stored": {s}}}"#);
     let formula = |src: &str, s: String| format!(r#"{{"formula": {}, "signature": {s}}}"#, q(src));
-    let methods = [
+    let mut methods = vec![
         m("opened", stored(sig_acct(NUM))),
         m("cat", stored(sig_acct(r#""string""#))),
         m("flag", stored(sig_acct(r#""boolean""#))),
@@ -104,8 +110,12 @@ pub fn class_text() -> String {
         m("snap", formula("this.balance(day)", sig_snap())),
         m("scaled", formula("this.balance(day) * factor + offset", sig_scaled())),
         m("span", formula("this.balance(to) - this.balance(from)", sig_span())),
-    ]
-    .join(", ");
+    ];
+    if range {
+        let src = "max(local.invalid/acct/balance(account: account, day: [from .. to]))";
+        methods.push(m("highest", formula(src, sig_span())));
+    }
+    let methods = methods.join(", ");
     format!(
         r#"{{"keys": {{"account": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"objects_from": ["opened"]}}, "methods": {{{methods}}}, "order": ["account"], "steward": {STEWARD}}}"#
     )
@@ -136,22 +146,27 @@ pub struct Home {
 /// A home with the class `acct`, the function `local/fy`, and the accounts `(name, cat, flag, size)`; `moves` for the days
 /// 2026-01-01 .. for `n_days` days, each account's move on day `i` (0-based) being `i % 7 + 1` (times 2 for the second account).
 pub fn home(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize) -> Home {
-    home_inner(label, accounts, n_days, false)
+    home_inner(label, accounts, n_days, false, false)
+}
+
+/// As `home`, with the method `highest(account, from, to)` besides the others of `local/acct` (see `class_text_with`).
+pub fn home_with_range(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize) -> Home {
+    home_inner(label, accounts, n_days, false, true)
 }
 
 /// As `home`, with the class `local/dflts` (and, for each account, its `opened` and `moves` cells) besides `local/acct`.
 pub fn home_with_defaults(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize) -> Home {
-    home_inner(label, accounts, n_days, true)
+    home_inner(label, accounts, n_days, true, false)
 }
 
-fn home_inner(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize, defaults: bool) -> Home {
+fn home_inner(label: &str, accounts: &[(&str, &str, bool, i64)], n_days: usize, defaults: bool, range: bool) -> Home {
     let dir = TempDir::new(label);
     let path = crate::files_host::publisher_home(dir.path());
     let mut c = Config::in_dir(&path).unwrap();
     c.offline = true;
     let clock = ManualClock::new("2026-11-15T10:00:00.000000Z");
     let r = Resolver::open_with_clock(c, clock.clone()).unwrap();
-    r.define_class("local/acct", class_text().as_bytes()).unwrap_or_else(|e| panic!("define acct: {e:?}"));
+    r.define_class("local/acct", class_text_with(range).as_bytes()).unwrap_or_else(|e| panic!("define acct: {e:?}"));
     if defaults {
         r.define_class("local/dflts", class_defaults_text().as_bytes())
             .unwrap_or_else(|e| panic!("define dflts: {e:?}"));

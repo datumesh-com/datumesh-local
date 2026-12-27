@@ -447,18 +447,27 @@ fn case_25_ask_last_under_a_small_limit_is_asked_in_ascending_pieces() {
 
 // 26 -------------------------------------------------------------------------------------------------------------------------
 
-/// A single figure (no `ask: last`, one date) that is over the limit but goes on when asked again is made by `warm` in several asks
-/// (the same question, each from where the one before stopped): it is not listed under `hit_step_limit`, `parts` is more than `asked`,
-/// exit 0, and the value is that of one unbounded ask. As in case 17, the ask of the last day of a 400-day chain at FUEL 3000 stops
-/// once alone and keeps what it had finished. Case 15 (over the limit and nothing kept) stays as it is: that one is listed. Without
-/// the change the single figure was listed under `hit_step_limit` after its first ask, exit 1.
+/// A single figure (no `ask: last`, one period) that is over the limit but goes on when asked again is made by `warm` in several
+/// asks (the same question, each from where the one before stopped): it is not listed under `hit_step_limit`, `parts` is more than
+/// `asked`, exit 0, and the value is that of one unbounded ask. The figure is `highest(a1, 2026-01-01, 2026-06-30)`, the greatest
+/// balance over 181 days, each day's balance a finished figure of its own, so every stop keeps figures to go on from (the last day
+/// of a plain chain descends to day 1 before it finishes any, and keeps nothing: case 15). FUEL 3000, one day about 50 steps, so
+/// one plain ask is stopped. The period rule gives exactly one period (Jan to Jun) in the range of the one day `--day`. The
+/// balance only grows (positive moves), so the greatest is the last day's, the sum of all moves: not the first day's.
 #[cfg(feature = "test-switches")]
 #[test]
 fn case_26_a_single_figure_over_the_limit_that_goes_on_is_made_in_several_asks() {
-    let h = home("warm-c26", &[("a1", "x", true, 5)], 400);
+    let request = format!("{ACCT}(a1).highest(2026-01-01, 2026-06-30)");
+    // on a separate fresh home with the same limit, one plain ask gives no value
+    let fresh = home_with_range("warm-c26-fresh", &[("a1", "x", true, 5)], 181);
+    fresh.set_fuel(3_000);
+    assert_eq!(fresh.get_value(&request), None, "one plain ask reaches the limit");
+    let h = home_with_range("warm-c26", &[("a1", "x", true, 5)], 181);
     h.set_fuel(3_000);
-    let f = file(&[("bal", "balance", r#"["a1"]"#, "")], "1 day");
-    let (code, out, err) = h.warm(&f, "2027-02-04", &[]);
+    let f = format!(
+        r#"{{"form": "warm-up/1", "periods": {{"half": {{"every_months": 6, "from_month": 1, "back": "1 day"}}}}, "figures": [{{"name": "hi", "method": "{ACCT}/highest", "objects": ["a1"], "args": {{"p": {{"periods": "half"}}}}}}]}}"#
+    );
+    let (code, out, err) = h.warm(&f, "2026-06-30", &[]);
     assert_eq!(code, 0, "{err}{out}");
     let end = end_line(&out);
     assert_eq!((num(&end, "asked"), num(&end, "made"), num(&end, "failed")), (1, 1, 0), "one figure: {out}");
@@ -467,5 +476,6 @@ fn case_26_a_single_figure_over_the_limit_that_goes_on_is_made_in_several_asks()
         "it went on, so it is not listed as over the limit: {out}"
     );
     assert!(num(&end, "parts") > num(&end, "asked"), "asked again, more than once: {out}");
-    assert_eq!(h.get_value(&balance_request("a1", &day_n(399))), Some(balance_at(399, 1).to_string()), "{out}");
+    let expected: i64 = (0..181i64).map(|i| i % 7 + 1).sum();
+    assert_eq!(h.get_value(&request), Some(expected.to_string()), "{out}");
 }
