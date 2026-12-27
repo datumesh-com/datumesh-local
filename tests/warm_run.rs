@@ -1,6 +1,6 @@
 //! `datumesh warm <file> --day <date>`: the run (BRIEF-warm-up-stage1.md, section 3, cases 13 to 25; a small home, a few hundred
 //! cells; written from the brief before the source). The brief fixes the command, the end line on standard output
-//! (`{"warm": {"entries", "asked", "made", "found", "failed", "hit_limit", "parts", "seconds", "peak_memory_mb"},
+//! (`{"warm": {"entries", "asked", "made", "found", "failed", "hit_step_limit", "parts", "seconds", "peak_memory_mb"},
 //! "failures": [{"entry", "cell", "reason"}]}`) and the exit codes (0 nothing failed and no entry hit the limit, 1 some figure
 //! failed or hit it, 2 a bad file or usage). Forms the brief leaves open are marked OPEN in the test that needs them; the same
 //! OPEN points as `warm_expander.rs` hold for the file's forms (`back` as "30 days", the half-open range, `dates`, `objects`).
@@ -34,7 +34,7 @@ fn file(entries: &[(&str, &str, &str, &str)], back: &str) -> String {
         })
         .collect();
     format!(
-        r#"{{"form": "figures/1", "days": {{"d": {{"every": "day", "back": "{back}"}}}}, "compute": [{}]}}"#,
+        r#"{{"form": "warm-up/1", "days": {{"d": {{"every": "day", "back": "{back}"}}}}, "figures": [{}]}}"#,
         es.join(", ")
     )
 }
@@ -92,7 +92,7 @@ fn case_14_a_small_limit_halves_the_range_and_the_values_are_the_same() {
     let end = end_line(&out);
     assert!(num(&end, "parts") > 1, "halved: {out}");
     assert_eq!((num(&end, "made"), num(&end, "failed")), (60, 0), "{out}");
-    assert!(array(end.get("warm").and_then(|w| w.get("hit_limit"))).is_empty(), "{out}");
+    assert!(array(end.get("warm").and_then(|w| w.get("hit_step_limit"))).is_empty(), "{out}");
     for n in [0usize, 9, 29] {
         let day = day_n(n);
         assert_eq!(h.get_value(&balance_request("a1", &day)), Some(balance_at(n, 1).to_string()), "{day}");
@@ -101,7 +101,7 @@ fn case_14_a_small_limit_halves_the_range_and_the_values_are_the_same() {
 
 // 15 -------------------------------------------------------------------------------------------------------------------------
 
-/// One figure over the limit even alone: listed under `hit_limit`, with the text that says to ask it in parts (OPEN: the words; the
+/// One figure over the limit even alone: listed under `hit_step_limit`, with the text that says to ask it in parts (OPEN: the words; the
 /// test looks for "parts"); the rest goes on; exit 1. FUEL 5: too small for any computed figure; `moves` (stored) needs none.
 #[cfg(feature = "test-switches")]
 #[test]
@@ -113,7 +113,7 @@ fn case_15_a_figure_over_the_limit_even_alone_is_listed_and_the_rest_goes_on() {
     assert_eq!(code, 1, "{out}");
     let end = end_line(&out);
     let hits: Vec<String> =
-        array(end.get("warm").and_then(|w| w.get("hit_limit"))).iter().map(|x| text_of(Some(x))).collect();
+        array(end.get("warm").and_then(|w| w.get("hit_step_limit"))).iter().map(|x| text_of(Some(x))).collect();
     assert!(hits.iter().any(|h| h.contains("bal")), "the entry is listed: {out}");
     assert!(out.contains("parts"), "the text says to ask it in parts: {out}");
     assert!(num(&end, "made") + num(&end, "found") >= 3, "the rest (light) went on: {out}");
@@ -216,7 +216,7 @@ fn a_view_argument_left_out_takes_its_literal_default_and_an_asof_default_is_ref
     let d = "local.invalid/dflts";
     let entry = |name: &str, m: &str| {
         format!(
-            r#"{{"form": "figures/1", "days": {{"d": {{"every": "day", "back": "3 days"}}}}, "compute": [{{"name": "{name}", "method": "{d}/{m}", "objects": ["a1"], "dates": "d"}}]}}"#
+            r#"{{"form": "warm-up/1", "days": {{"d": {{"every": "day", "back": "3 days"}}}}, "figures": [{{"name": "{name}", "method": "{d}/{m}", "objects": ["a1"], "dates": "d"}}]}}"#
         )
     };
     let lit = entry("lit", "dflt");
@@ -254,8 +254,8 @@ fn peer_home(label: &str, up: &common::Upstream) -> Home {
 /// it is not said by the brief; this test assumes it does. The keys: `keys` fixes `base`, `objects` lists the `quote`.
 fn fx_file(quotes: &str) -> String {
     format!(
-        r#"{{"form": "figures/1", "keys": {{"base": "EUR"}}, "days": {{"d": {{"every": "day", "back": "1 day"}}}},
-        "compute": [{{"name": "fx", "method": "{}", "objects": {quotes}, "dates": "d"}}]}}"#,
+        r#"{{"form": "warm-up/1", "keys": {{"base": "EUR"}}, "days": {{"d": {{"every": "day", "back": "1 day"}}}},
+        "figures": [{{"name": "fx", "method": "{}", "objects": {quotes}, "dates": "d"}}]}}"#,
         common::PAIR_CLASS.to_string() + "/rate"
     )
 }
@@ -305,7 +305,7 @@ fn case_19_a_restricted_licence_input_fails_its_entry_and_the_rest_goes_on() {
     r.define_class("local/fxc", class.as_bytes())
         .unwrap_or_else(|e| panic!("a local class over a foreign cell: {e:?}"));
     drop(r);
-    let f = r#"{"form": "figures/1", "keys": {"base": "EUR"}, "days": {"d": {"every": "day", "back": "1 day"}}, "compute": [{"name": "fx", "method": "local.invalid/fxc/r", "objects": ["NOK", "GBP"], "dates": "d"}]}"#;
+    let f = r#"{"form": "warm-up/1", "keys": {"base": "EUR"}, "days": {"d": {"every": "day", "back": "1 day"}}, "figures": [{"name": "fx", "method": "local.invalid/fxc/r", "objects": ["NOK", "GBP"], "dates": "d"}]}"#;
     // ONLINE: the cells are fetched from the test upstream through the `peers` of the home's config
     let (code, out, err) = h.warm_online(&f, common::DAY, &[]);
     assert_eq!(code, 1, "{out}{err}");
@@ -344,7 +344,7 @@ fn case_21_the_end_line_has_the_shape_and_the_exit_codes_are_0_1_and_2() {
     let end = end_line(&out);
     let w = end.get("warm").unwrap_or_else(|| panic!("a `warm` object on the last line: {out}"));
     // `steps` is gone from the end line; `peak_memory_mb` is null where there is no /proc, so only its presence is asserted
-    for k in ["entries", "asked", "made", "found", "failed", "hit_limit", "parts", "seconds", "peak_memory_mb"] {
+    for k in ["entries", "asked", "made", "found", "failed", "hit_step_limit", "parts", "seconds", "peak_memory_mb"] {
         assert!(w.get(k).is_some(), "member {k}: {out}");
     }
     assert!(end.get("failures").is_some(), "{out}");
@@ -390,8 +390,8 @@ fn case_23_a_fixed_view_argument_is_part_of_every_figures_key_and_may_not_be_con
     let h = home("warm-c23", &accounts(), 40);
     let f = |extra: &str| {
         format!(
-            r#"{{"form": "figures/1", "fixed": {{"stood": "2099-12-31"}}, "days": {{"d": {{"every": "day", "back": "3 days"}}}},
-            "compute": [{{"name": "s", "method": "{ACCT}/snap", "objects": ["a1"], "dates": "d"{extra}}}]}}"#
+            r#"{{"form": "warm-up/1", "fixed": {{"stood": "2099-12-31"}}, "days": {{"d": {{"every": "day", "back": "3 days"}}}},
+            "figures": [{{"name": "s", "method": "{ACCT}/snap", "objects": ["a1"], "dates": "d"{extra}}}]}}"#
         )
     };
     let (code, out, err) = h.warm(&f(""), DAY, &[]);
@@ -409,7 +409,7 @@ fn case_23_a_fixed_view_argument_is_part_of_every_figures_key_and_may_not_be_con
 // 24 and 25 ------------------------------------------------------------------------------------------------------------------
 
 /// `ask: "last"` on a chain by day: one question for each object makes every earlier day (they are found by a later run, made 0);
-/// the list given by `--list` names only the last day.
+/// the list given by `--dry-run` names only the last day.
 #[test]
 fn case_24_ask_last_makes_every_earlier_day_and_the_list_names_only_the_last() {
     let h = home("warm-c24", &[("a1", "x", true, 5)], 40);
@@ -441,6 +441,31 @@ fn case_25_ask_last_under_a_small_limit_is_asked_in_ascending_pieces() {
     assert_eq!(code, 0, "{err}{out}");
     let end = end_line(&out);
     assert!(num(&end, "parts") > 1, "asked in pieces: {out}");
-    assert!(array(end.get("warm").and_then(|w| w.get("hit_limit"))).is_empty(), "{out}");
+    assert!(array(end.get("warm").and_then(|w| w.get("hit_step_limit"))).is_empty(), "{out}");
     assert_eq!(h.get_value(&balance_request("a1", &day_n(399))), Some(balance_at(399, 1).to_string()));
+}
+
+// 26 -------------------------------------------------------------------------------------------------------------------------
+
+/// A single figure (no `ask: last`, one date) that is over the limit but goes on when asked again is made by `warm` in several asks
+/// (the same question, each from where the one before stopped): it is not listed under `hit_step_limit`, `parts` is more than `asked`,
+/// exit 0, and the value is that of one unbounded ask. As in case 17, the ask of the last day of a 400-day chain at FUEL 3000 stops
+/// once alone and keeps what it had finished. Case 15 (over the limit and nothing kept) stays as it is: that one is listed. Without
+/// the change the single figure was listed under `hit_step_limit` after its first ask, exit 1.
+#[cfg(feature = "test-switches")]
+#[test]
+fn case_26_a_single_figure_over_the_limit_that_goes_on_is_made_in_several_asks() {
+    let h = home("warm-c26", &[("a1", "x", true, 5)], 400);
+    h.set_fuel(3_000);
+    let f = file(&[("bal", "balance", r#"["a1"]"#, "")], "1 day");
+    let (code, out, err) = h.warm(&f, "2027-02-04", &[]);
+    assert_eq!(code, 0, "{err}{out}");
+    let end = end_line(&out);
+    assert_eq!((num(&end, "asked"), num(&end, "made"), num(&end, "failed")), (1, 1, 0), "one figure: {out}");
+    assert!(
+        array(end.get("warm").and_then(|w| w.get("hit_step_limit"))).is_empty(),
+        "it went on, so it is not listed as over the limit: {out}"
+    );
+    assert!(num(&end, "parts") > num(&end, "asked"), "asked again, more than once: {out}");
+    assert_eq!(h.get_value(&balance_request("a1", &day_n(399))), Some(balance_at(399, 1).to_string()), "{out}");
 }

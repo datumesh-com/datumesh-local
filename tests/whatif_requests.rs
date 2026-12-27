@@ -298,7 +298,7 @@ fn a_foreign_input_that_cannot_be_fetched_is_that_ones_error_only() {
 /// A request that is a call with an open key of a computed method with an extent (`inv_e(line: *)` over the ids a, b, c, = 1 / rate2): in
 /// the list its item's `scenario` equals what `whatif` gives for that request alone at the same asof, beside a plain cell that is also
 /// right; the members' values are those of a `whatif` of each member's cell, and the member that faults (rate2 of `b` is 0) is counted in
-/// `omitted`.
+/// `left_out`.
 #[test]
 fn a_computed_slice_in_the_list_is_what_whatif_gives_it_alone_and_its_members_are_each_right() {
     let (_d, _r, srv, _h) = world();
@@ -335,6 +335,6 @@ fn a_computed_slice_in_the_list_is_what_whatif_gives_it_alone_and_its_members_ar
             "{call}: the member's value is that of a whatif of its cell"
         );
     }
-    let count = got.get("omitted").and_then(|o| o.get("count")).and_then(Value::as_number_text).map(str::to_string);
-    assert_eq!(count.as_deref(), Some("1"), "the member that faults is counted in omitted: {}", jcs(&got));
+    let count = got.get("left_out").and_then(|o| o.get("count")).and_then(Value::as_number_text).map(str::to_string);
+    assert_eq!(count.as_deref(), Some("1"), "the member that faults is counted in left_out: {}", jcs(&got));
 }

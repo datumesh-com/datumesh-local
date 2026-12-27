@@ -278,9 +278,9 @@ impl Home {
         (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
-    /// `--list`: the exit code and the last line of standard output as JSON.
+    /// `--dry-run`: the exit code and the last line of standard output as JSON.
     pub fn list(&self, file: &str, day: &str, extra: &[&str]) -> (i32, Value, String) {
-        let mut e = vec!["--list"];
+        let mut e = vec!["--dry-run"];
         e.extend(extra);
         let (code, out, err) = self.warm(file, day, &e);
         let last = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("null");
@@ -342,9 +342,9 @@ pub fn array(v: Option<&Value>) -> Vec<Value> {
     }
 }
 
-/// The `compute` entries of a `--list` answer. OPEN: the top-level member is assumed to be `compute` (the export's form).
+/// The `figures` entries of a `--dry-run` answer. OPEN: the top-level member is assumed to be `figures` (the export's form).
 pub fn entries(list: &Value) -> Vec<Value> {
-    array(list.get("compute"))
+    array(list.get("figures"))
 }
 
 pub fn entry<'a>(es: &'a [Value], name: &str) -> &'a Value {

@@ -1,10 +1,10 @@
 //! Slices over a class's objects, in local (`get`, `whatif`) and the lost-list warning of `Defined::warnings` (the
 //! implementer's request of 25 Dec, groups B and D; DESIGN-object-lists-and-slices.md 4.5, 4.7, 4.8). Written before the
-//! source, in the harness of `computed_slices.rs`. Cases: B1 (members, an object without a value omitted), B3 (asof), B4
+//! source, in the harness of `computed_slices.rs`. Cases: B1 (members, an object without a value left out), B3 (asof), B4
 //! (two overlapping `from` methods, more than 50 objects), B5 (two keys), B6 (a further argument with an `extent`, in the three
 //! positions by name), B7 (the refusals), a what-if, and `Defined::warnings` through both define paths.
 //!
-//! In local `omitted` counts the whole list on every page (as `computed_slices.rs` has it); a page is `?page=<n>`.
+//! In local `left_out` counts the whole list on every page (as `computed_slices.rs` has it); a page is `?page=<n>`.
 //! NOT WRITTEN, to be done by whoever has the fake upstream mesh of `inheritance.rs`/`forwarding.rs` in hand: another host's
 //! class (its list fetched; once held, the answer works offline) and the pinned refusal of a subclass on another host whose parent
 //! class is not held here (a refusal "has no list", never a wrong figure). I did not read that harness.
@@ -62,7 +62,8 @@ fn class_text(keys: &[&str], methods: &[(&str, String)], from: &[&str]) -> Strin
     let ms: Vec<String> = methods.iter().map(|(n, m)| format!("\"{n}\": {m}")).collect();
     let os: Vec<String> = keys.iter().map(|k| format!("\"{k}\"")).collect();
     let fr: Vec<String> = from.iter().map(|f| format!("\"{f}\"")).collect();
-    let ext = if from.is_empty() { String::new() } else { format!(r#""extent": {{"from": [{}]}}, "#, fr.join(", ")) };
+    let ext =
+        if from.is_empty() { String::new() } else { format!(r#""extent": {{"objects_from": [{}]}}, "#, fr.join(", ")) };
     format!(
         r#"{{"keys": {{{}}}, {ext}"methods": {{{}}}, "order": [{}], "steward": {STEWARD}}}"#,
         ks.join(", "),
@@ -143,8 +144,8 @@ fn keys(v: &Value, k: &str) -> Vec<String> {
     members(v).iter().map(|m| arg(m, k)).collect()
 }
 
-fn omitted(v: &Value) -> u64 {
-    v.get("omitted")
+fn left_out(v: &Value) -> u64 {
+    v.get("left_out")
         .and_then(|o| o.get("count"))
         .and_then(Value::as_number_text)
         .and_then(|t| t.parse().ok())
@@ -195,7 +196,7 @@ fn b1_members_in_key_order_and_an_object_without_a_value_is_counted() {
     assert_eq!(text_of(v.get("outcome")), "slice", "{}", jcs(&v));
     let want: Vec<String> = (1..=9).filter(|i| *i != 7).map(id).collect();
     assert_eq!(keys(&v, "row"), want);
-    assert_eq!(omitted(&v), 1, "{}", jcs(&v));
+    assert_eq!(left_out(&v), 1, "{}", jcs(&v));
     assert_eq!(text_of(members(&v)[0].get("value")), "11");
     for m in members(&v) {
         let hash = text_of(m.get("receipt_hash"));
@@ -336,7 +337,7 @@ fn b7_an_unbounded_argument_and_a_class_without_a_list_are_refused() {
     assert!(err.contains("E_FORMULA_UNBOUNDED") && err.contains("day"), "{err}");
     let (code, out, err) = h.get_err("local/nofrom/t(row: *)");
     assert_ne!(code, 0, "{out}");
-    assert!(err.contains("E_FORMULA_UNBOUNDED") && err.contains("extent.from"), "{err}");
+    assert!(err.contains("E_FORMULA_UNBOUNDED") && err.contains("extent.objects_from"), "{err}");
 }
 
 // ---- what-if ------------------------------------------------------------------------------------------------------------------
@@ -405,7 +406,7 @@ fn a_lost_list_warns_on_the_path_by_hashes_too() {
     let f_new = h.r.define_stored("local/wh_new", &s_new).unwrap();
     let text = |hash: &str| {
         format!(
-            r#"{{"keys": {{"k": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"from": ["net"]}}, "methods": {{"net": "{hash}"}}, "order": ["k"], "steward": {STEWARD}}}"#
+            r#"{{"keys": {{"k": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"objects_from": ["net"]}}, "methods": {{"net": "{hash}"}}, "order": ["k"], "steward": {STEWARD}}}"#
         )
     };
     let first = h.class("local/wh", &text(&f_old.fn_hash));
@@ -438,7 +439,7 @@ fn a_lost_list_warns_when_a_subclass_defines_the_inherited_list_method_again() {
     let _ = base;
     let sub = |methods: &str| {
         format!(
-            r#"{{"keys": {{}}, "extent": {{"from": ["net"]}}, "methods": {{{methods}}}, "order": [], "parent": "{parent}", "steward": {STEWARD}}}"#
+            r#"{{"keys": {{}}, "extent": {{"objects_from": ["net"]}}, "methods": {{{methods}}}, "order": [], "parent": "{parent}", "steward": {STEWARD}}}"#
         )
     };
     let first = h.class("local/wps", &sub(""));
@@ -462,7 +463,7 @@ fn foreign_lines(up: &common::Upstream, with_sub: bool) {
         let keys = if parent.is_some() { "{}" } else { r#"{"row": {"key_normalisation": "none", "type": "string"}}"# };
         let order = if parent.is_some() { "[]" } else { r#"["row"]"# };
         let p = parent.map(|h| format!(r#""parent": "{h}","#)).unwrap_or_default();
-        let ext = if from { r#""extent": {"from": ["net"]},"# } else { "" };
+        let ext = if from { r#""extent": {"objects_from": ["net"]},"# } else { "" };
         json::parse(
             format!(
                 r#"{{"bound": "{CLASSES_AT}", "class": "{name}", "descriptor": {{"keys": {keys}, {ext} "methods": {{{methods}}}, "order": {order}, {p} "steward": {steward}}}}}"#

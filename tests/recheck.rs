@@ -1,13 +1,13 @@
-//! datumesh-local, `datumesh check-figures [<function or cell>...] [--sample N | --all] [--seed S] [--seconds T] [--json]`
+//! datumesh-local, `datumesh recheck [<function or cell>...] [--sample N | --all] [--seed S] [--seconds T] [--json]`
 //! (BRIEF-check-figures.md, cases 1 to 4, 6 and 7 here; track 1, 25 Dec; test writer's; written before the source; names provisional; not
 //! compiled or run). For each figure two answers as of one instant: what a new process would give today, and what is worked out anew from
 //! the recorded cells and definitions alone. Exit 0 all equal, 1 a difference, 2 the call is wrong. `--json`, one line with `asof`, `seed`,
-//! `held`, `looked_at`, `equal`, `not_looked_at`, `differences` (each with `cell`, `held`, `anew`, `lowest`) and `not_comparable`.
+//! `held`, `looked_at`, `equal`, `not_looked_at`, `differences` (each with `cell`, `held`, `recalculated`, `starts_at`) and `not_comparable`.
 //!
 //! 1. a good home (an `if`, an `otherwise` over a figure that faults and two figures above it, a list of recorded and one of worked-out cells,
 //!    a figure above): `--all` exits 0 with no difference, also after inputs changed and nobody asked again;
 //! 2. a home spoiled by hand (a receipt with a wrong value put in with a good check, written through the store): `get` is wrong, the command
-//!    names it with both values, and a figure above it with `lowest` the spoiled one;
+//!    names it with both values, and a figure above it with `starts_at` the spoiled one;
 //! 3. the fault of 0.7.1, its rows written BY HAND (not by the published 0.7.1 binary, which a test on the service cannot run: a kept figure
 //!    whose receipt cites the old inputs and whose check names only the old functions): with the old mark `get` is right and nothing differs;
 //!    with a good mark ("3 <seq> <recorded>") `get` is wrong and the command names it;
@@ -53,7 +53,7 @@ fn tx(k: usize) -> String {
 /// A home with a, b, c of different signatures (string cells), the `if` over them, a figure above it, `e`/`d`/`p`/`q` (an `otherwise` over a
 /// figure that faults, and two levels above), a list of recorded cells and one of worked-out cells, and plain figures.
 fn home() -> (TempDir, PathBuf) {
-    let dir = TempDir::new("check-figures");
+    let dir = TempDir::new("recheck");
     let home = publisher_home(dir.path());
     let mut c = Config::in_dir(&home).unwrap();
     c.offline = true;
@@ -102,7 +102,7 @@ fn put(home: &Path, f: &str, k: &str, id: &str, v: &str, at: &str) {
     let mut c = Config::in_dir(home).unwrap();
     c.offline = true;
     let r = Resolver::open_with_clock(c, ManualClock::new(at)).unwrap();
-    let dir = TempDir::new("check-figures-put");
+    let dir = TempDir::new("recheck-put");
     let line = string_line(f, k, id, v, at);
     r.publish(&jsonl(&dir, "v.jsonl", &[&line])).unwrap();
 }
@@ -111,7 +111,7 @@ fn put_rows(home: &Path, n: usize, at: &str) {
     let mut c = Config::in_dir(home).unwrap();
     c.offline = true;
     let r = Resolver::open_with_clock(c, ManualClock::new(at)).unwrap();
-    let dir = TempDir::new("check-figures-rows");
+    let dir = TempDir::new("recheck-rows");
     let lines: Vec<String> = (1..=n)
         .map(|i| {
             format!(
@@ -141,9 +141,9 @@ fn receipt_of(v: &Value) -> Receipt {
     Receipt::from_json(&v.get("receipt").expect("a receipt").to_jcs()).unwrap()
 }
 
-/// `check-figures --json` with `args`: the exit code and the JSON line.
+/// `recheck --json` with `args`: the exit code and the JSON line.
 fn check(home: &Path, args: &[&str]) -> (i32, Value) {
-    let mut all = vec!["--offline", "check-figures"];
+    let mut all = vec!["--offline", "recheck"];
     all.extend_from_slice(args);
     all.push("--json");
     let (code, out, err) = dm(home, &all);
@@ -151,7 +151,7 @@ fn check(home: &Path, args: &[&str]) -> (i32, Value) {
     let v = line
         .map(|l| json::parse(l.as_bytes()).unwrap_or_else(|e| panic!("not JSON ({e:?}): {l}")))
         .unwrap_or(Value::Null);
-    eprintln!("check_figures: {all:?}: exit {code}: {out}{err}");
+    eprintln!("recheck: {all:?}: exit {code}: {out}{err}");
     (code, v)
 }
 
@@ -374,7 +374,7 @@ fn c1_a_good_home_has_no_difference() {
 
 /// 2. Spoiled by hand: a receipt with a wrong value (999) for `local/top(id: "t")` put in with a good check; `local/above(id: "t")` made from it.
 #[test]
-fn c2_a_spoiled_home_is_named_with_the_lowest() {
+fn c2_a_spoiled_home_is_named_with_starts_at() {
     let (_d, home) = home();
     for (f, k, v, s) in [("local/lina", "id", "1", 1), ("local/linb", "kb", "10", 2), ("local/linc", "kc", "10", 3)] {
         put(&home, f, k, "s", v, &tx(s));
@@ -412,22 +412,23 @@ fn c2_a_spoiled_home_is_named_with_the_lowest() {
         .iter()
         .find(|d| str_of(d, "cell").is_some_and(|c| c.contains("above2")))
         .unwrap_or_else(|| panic!("the figure two above is named: {v:?}"));
-    let lowest = two_above.get("lowest").unwrap_or_else(|| panic!("a figure two above names `lowest`: {two_above:?}"));
+    let starts_at =
+        two_above.get("starts_at").unwrap_or_else(|| panic!("a figure two above names `starts_at`: {two_above:?}"));
     assert!(
-        str_of(lowest, "cell").is_some_and(|c| c.contains("/top?")),
-        "`lowest` is the spoiled figure: {two_above:?}"
+        str_of(starts_at, "cell").is_some_and(|c| c.contains("/top?")),
+        "`starts_at` is the spoiled figure: {two_above:?}"
     );
     assert_eq!(
-        (str_of(lowest, "held").as_deref(), str_of(lowest, "anew").as_deref()),
+        (str_of(starts_at, "held").as_deref(), str_of(starts_at, "recalculated").as_deref()),
         (Some("999"), Some("10")),
         "{two_above:?}"
     );
     for d in &diffs {
         assert_eq!(str_of(d, "held").as_deref(), Some("999"), "{d:?}");
-        assert_eq!(str_of(d, "anew").as_deref(), Some("10"), "{d:?}");
+        assert_eq!(str_of(d, "recalculated").as_deref(), Some("10"), "{d:?}");
     }
-    let with_lowest = diffs.iter().filter(|d| d.get("lowest").is_some_and(|l| !matches!(l, Value::Null))).count();
-    assert!(with_lowest >= 1, "the figure above names `lowest`, the spoiled one: {v:?}");
+    let with_starts_at = diffs.iter().filter(|d| d.get("starts_at").is_some_and(|l| !matches!(l, Value::Null))).count();
+    assert!(with_starts_at >= 1, "the figure above names `starts_at`, the spoiled one: {v:?}");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------- 3
@@ -458,7 +459,10 @@ fn c3b_a_good_mark_on_the_old_row_is_named() {
     assert_eq!(code, 1, "{v:?}");
     let diffs = differences(&v);
     assert_eq!(diffs.len(), 1, "{v:?}");
-    assert_eq!((str_of(&diffs[0], "held").as_deref(), str_of(&diffs[0], "anew").as_deref()), (Some("10"), Some("99")));
+    assert_eq!(
+        (str_of(&diffs[0], "held").as_deref(), str_of(&diffs[0], "recalculated").as_deref()),
+        (Some("10"), Some("99"))
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------- 4
@@ -497,7 +501,7 @@ fn c6_the_sample_leans_to_the_figures_with_an_if() {
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     kept_over_the_moves(&home, &refs, 10);
     // Setup: with the good marks `get` is wrong (10) for each of the ten, asked on a COPY of the home so that what is checked stays as it is.
-    let copy = TempDir::new("check-figures-copy");
+    let copy = TempDir::new("recheck-copy");
     copy_dir(&home, &copy.path().join("home"));
     for id in &ids {
         let (code, v) = get(&copy.path().join("home"), &format!(r#"local/top(id: "{id}")"#));
@@ -530,7 +534,7 @@ fn c7_seconds_zero_looks_at_none_and_a_wrong_call_exits_2() {
     assert_eq!(num_of(&v, "looked_at"), 0, "looks at none: {v:?}");
     for bad in [vec!["--nonsense"], vec!["--sample", "0"], vec!["--sample", "5", "--all"]] {
         let (code, out, err) = dm(&home, &{
-            let mut a = vec!["--offline", "check-figures"];
+            let mut a = vec!["--offline", "recheck"];
             a.extend(bad.iter().copied());
             a
         });

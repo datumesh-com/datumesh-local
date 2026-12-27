@@ -15,7 +15,7 @@
 //! answers. Each member is evaluated as its own question.
 //!
 //! Provisional names and choices (the test writer's, from design 4.5):
-//! * `omitted` = `{"count": <n>, "reasons": {"<code>": <n>}}`: the ids with no value, and why, since a silent gap in a
+//! * `left_out` = `{"count": <n>, "reasons": {"<code>": <n>}}`: the ids with no value, and why, since a silent gap in a
 //!   balance sheet is dangerous. Absent when none. Here it counts the whole slice on every page (as `summary.count` does;
 //!   local evaluates the whole slice before it cuts the page). The MCP text says "left out" and the number.
 //! * an open argument with no ids: refused with `E_FORMULA_UNBOUNDED` and a message that names `extent`.
@@ -213,14 +213,14 @@ fn lines(v: &Value) -> Vec<String> {
     members(v).iter().map(line_of).collect()
 }
 
-fn omitted(v: &Value) -> (u64, Value) {
-    let o = v.get("omitted");
+fn left_out(v: &Value) -> (u64, Value) {
+    let o = v.get("left_out");
     let count = o.and_then(|o| o.get("count")).and_then(Value::as_number_text).and_then(|t| t.parse().ok());
     (count.unwrap_or(0), o.and_then(|o| o.get("reasons")).cloned().unwrap_or(Value::Null))
 }
 
 fn reason(v: &Value, code: &str) -> u64 {
-    omitted(v).1.get(code).and_then(Value::as_number_text).and_then(|t| t.parse().ok()).unwrap_or(0)
+    left_out(v).1.get(code).and_then(Value::as_number_text).and_then(|t| t.parse().ok()).unwrap_or(0)
 }
 
 fn mcp_get(srv: &McpServer, request: &str) -> Value {
@@ -257,10 +257,10 @@ fn cli_get_lists_every_member_with_value_and_receipt_in_key_order() {
 /// `LFAULT` divides by 0 and `LNONE` has no ledger figure: neither appears, and the answer says two were left out and why.
 #[test]
 fn cli_get_says_how_many_members_were_left_out_and_why() {
-    let (_dir, home) = home("cs-omitted", &Spec { n: 10 });
+    let (_dir, home) = home("cs-left-out", &Spec { n: 10 });
     let v = cli_slice(&home, &bs30());
     assert_eq!(members(&v).len(), 10);
-    assert_eq!(omitted(&v).0, 2, "{}", jcs(&v));
+    assert_eq!(left_out(&v).0, 2, "{}", jcs(&v));
     assert_eq!(reason(&v, "E_FORMULA_DIV_ZERO"), 1, "{}", jcs(&v));
     assert_eq!(reason(&v, "not_covered"), 1, "{}", jcs(&v));
     for line in [FAULT, NONE] {
@@ -269,7 +269,7 @@ fn cli_get_says_how_many_members_were_left_out_and_why() {
     }
     // nothing left out, nothing said
     let rec = cli_slice(&home, &slice_call("ledger", &format!("line: *, as_at: {D30}")));
-    assert!(rec.get("omitted").is_none(), "{}", jcs(&rec));
+    assert!(rec.get("left_out").is_none(), "{}", jcs(&rec));
 }
 
 /// Every id had no value as of a time before the rows: an empty answer that still says how many.
@@ -278,7 +278,7 @@ fn an_empty_answer_says_how_many_were_left_out() {
     let (_dir, home) = home("cs-empty", &Spec { n: 10 });
     let v = cli_slice(&home, &format!("{}?asof={BEFORE_DATA}", bs30()));
     assert!(members(&v).is_empty(), "{}", jcs(&v));
-    assert_eq!(omitted(&v).0, 12, "{}", jcs(&v));
+    assert_eq!(left_out(&v).0, 12, "{}", jcs(&v));
 }
 
 /// As of a time between the rows and the correction, line 3 was 3 (so its balance 1.5).
@@ -291,7 +291,7 @@ fn an_earlier_asof_gives_the_members_as_they_were() {
     assert_eq!(text_of(members(&then)[2].get("value")), "1.5", "{}", jcs(&then));
     assert_eq!(text_of(members(&now)[2].get("value")), "150", "{}", jcs(&now));
     assert_eq!(text_of(then.get("asof")), BETWEEN);
-    assert_eq!(omitted(&then).0, 2);
+    assert_eq!(left_out(&then).0, 2);
 }
 
 /// A further bound argument gives its own members (the even lines at the 29th), and two open arguments are listed in the
@@ -303,7 +303,7 @@ fn a_bound_argument_and_two_open_arguments() {
     let want: Vec<String> = [2, 4, 6, 8, 10].iter().map(|i| id(*i)).collect();
     assert_eq!(lines(&v), want, "{}", jcs(&v));
     assert_eq!(text_of(members(&v)[0].get("value")), "10");
-    assert_eq!(omitted(&v).0, 7, "{}", jcs(&v));
+    assert_eq!(left_out(&v).0, 7, "{}", jcs(&v));
     let two = cli_slice(&home, &slice_call("bs", "line: *, as_at: *"));
     let keys: Vec<(String, String)> = members(&two)
         .iter()
@@ -316,7 +316,7 @@ fn a_bound_argument_and_two_open_arguments() {
     let mut want: Vec<(String, String)> = (2..=10).step_by(2).map(|i| (D29.to_string(), id(i))).collect();
     want.extend((1..=10).map(|i| (D30.to_string(), id(i))));
     assert_eq!(keys, want, "{}", jcs(&two));
-    assert_eq!(omitted(&two).0, 24 - 15);
+    assert_eq!(left_out(&two).0, 24 - 15);
 }
 
 /// An open argument with no ids: refused, with what to do (the definition's `extent`), as an error, not an empty answer.
@@ -355,13 +355,13 @@ fn mcp_get_answers_the_members_and_its_text_says_what_was_left_out() {
     assert!(!is_error(&v), "{}", everything(&v));
     let s = structured(&v);
     assert_eq!(arr(s, "members").len(), 10, "{}", jcs(&v));
-    assert_eq!(omitted(s).0, 2, "{}", jcs(&v));
+    assert_eq!(left_out(s).0, 2, "{}", jcs(&v));
     let text = items(&v).join("\n");
     assert!(text.contains("left out") && text.contains('2'), "the text says it: {text}");
     // an agent reads it the same in the small profile
     let small = McpServer::with_profile(resolver(&home), Profile::Small);
     let t = mcp_get(&small, &bs30());
-    assert_eq!(omitted(structured(&t)).0, 2, "{}", jcs(&t));
+    assert_eq!(left_out(structured(&t)).0, 2, "{}", jcs(&t));
 }
 
 /// 1,100 members: the full profile gives a summary (count, first, last, min, max, mean) with the first 100 and a `next`,
@@ -383,7 +383,7 @@ fn over_a_thousand_members_the_summary_and_the_pages_in_both_profiles() {
         assert_eq!(text_of(summary.get("min")), "0.5", "{profile:?}");
         assert!(summary.get("max").is_some() && summary.get("mean").is_some() && summary.get("first").is_some());
         assert_eq!(arr(s, "members").len(), per_page, "{profile:?}");
-        assert_eq!(omitted(s).0, 2, "{profile:?}: {}", jcs(&v));
+        assert_eq!(left_out(s).0, 2, "{profile:?}: {}", jcs(&v));
         let text = items(&v).join("\n");
         assert!(text.contains(&n.to_string()) && text.contains("left out"), "{profile:?}: {text}");
     }
@@ -471,7 +471,7 @@ fn serving(home: &Path, f: impl FnOnce(std::net::SocketAddr)) {
 
 /// `serve`: `GET /slice/...` of the computed method is the mesh's page (5.6) with the same members as the command line,
 /// the left-out count included; its CSV has the columns of a recorded slice's (`line,value,tx`) and Arrow its schema, each
-/// with the count (`x-datumesh-omitted`, the schema metadata `omitted`).
+/// with the count (`x-datumesh-left-out`, the schema metadata `left_out`).
 #[test]
 fn serve_answers_the_computed_slice_as_json_csv_and_arrow() {
     let (_dir, home) = home("cs-serve", &Spec { n: 10 });
@@ -488,10 +488,10 @@ fn serve_answers_the_computed_slice_as_json_csv_and_arrow() {
             let receipt = m.get("receipt").unwrap();
             assert_eq!(text_of(receipt.get("value")), text_of(c.get("value")), "{}", jcs(m));
         }
-        assert_eq!(omitted(&page).0, 2, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(left_out(&page).0, 2, "{}", String::from_utf8_lossy(&body));
         let (status, head, body) = http_get(addr, &format!("{path}?format=csv"));
         assert_eq!(status, 200);
-        assert!(head.to_ascii_lowercase().contains("x-datumesh-omitted: 2"), "{head}");
+        assert!(head.to_ascii_lowercase().contains("x-datumesh-left-out: 2"), "{head}");
         let text = String::from_utf8(body).unwrap();
         let rows: Vec<&str> = text.split("\r\n").filter(|l| !l.is_empty()).collect();
         assert_eq!(rows[0], "line,value,tx", "{text}");
@@ -506,7 +506,7 @@ fn serve_answers_the_computed_slice_as_json_csv_and_arrow() {
         for c in ["line", "value", "type", "receipt", "tx", "asof"] {
             assert!(at(c).is_some(), "column {c}");
         }
-        assert!(has("omitted"), "the schema metadata says what was left out");
+        assert!(has("left_out"), "the schema metadata says what was left out");
         for l in lines(&cli) {
             assert!(has(&l), "{l} is a row");
         }
@@ -517,7 +517,7 @@ fn serve_answers_the_computed_slice_as_json_csv_and_arrow() {
 
 /// The recorded slice of the same home answers as it did: the command line's answer has exactly `outcome`, `slice`,
 /// `asof` and `members`, each member exactly `call`, `value`, `receipt_hash` and `trust`, in key order (11 lines: ten and
-/// `LFAULT`), and no `omitted`; the MCP tool and `serve` give the same members; the CSV is byte for byte `line,value,tx`
+/// `LFAULT`), and no `left_out`; the MCP tool and `serve` give the same members; the CSV is byte for byte `line,value,tx`
 /// and one row each. Passes today and must keep passing.
 #[test]
 fn recorded_slices_are_unchanged() {
@@ -546,7 +546,7 @@ fn recorded_slices_are_unchanged() {
             &format!("/slice/{}?format=csv", encode_path(&format!("local.invalid/ledger(line: *, as_at: {D30})"))),
         );
         assert_eq!(status, 200);
-        assert!(!head.to_ascii_lowercase().contains("x-datumesh-omitted"), "{head}");
+        assert!(!head.to_ascii_lowercase().contains("x-datumesh-left-out"), "{head}");
         let mut csv = String::from("line,value,tx\r\n");
         for i in 1..=10 {
             let (value, tx) = if i == 3 { ("300".to_string(), T_FIX) } else { (i.to_string(), T_PUB) };

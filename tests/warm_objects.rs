@@ -2,7 +2,7 @@
 //! 1. `objects: "all"` is the class's own list (`extent.from`, 16.1): (a) a class whose `from` names two stored methods, an object
 //!    in only one of them: both are listed; (b) a class with no list: the first stored method with exactly its keys is taken, and
 //!    the note "names no list of its objects (extent.from); took the objects of its stored method X" is on stderr and under
-//!    "notes" in the last JSON line, in `--list` and in a run (OPEN: `notes` is a top-level member of that line; "first" is the
+//!    "notes" in the last JSON line, in `--dry-run` and in a run (OPEN: `notes` is a top-level member of that line; "first" is the
 //!    first by name).
 //! 2. Key values are written by the key's declared type: (a) a class with a date key, a number key and a boolean key (bare
 //!    literals in the call): the figures are made; (b) a string key holding another object's key encoding is written as a quoted
@@ -74,7 +74,7 @@ fn formula(src: &str, s: String) -> String {
 
 fn list_file(method: &str, extra: &str) -> String {
     format!(
-        r#"{{"form": "figures/1", {extra}"days": {{"d": {{"every": "day", "back": "1 day"}}}}, "compute": [{{"name": "e", "method": "{method}", "objects": "all", "dates": "d"}}]}}"#
+        r#"{{"form": "warm-up/1", {extra}"days": {{"d": {{"every": "day", "back": "1 day"}}}}, "figures": [{{"name": "e", "method": "{method}", "objects": "all", "dates": "d"}}]}}"#
     )
 }
 
@@ -214,7 +214,7 @@ fn case_2b_a_key_holding_another_objects_encoding_is_written_as_a_quoted_string(
 // 3 --------------------------------------------------------------------------------------------------------------------------
 
 fn bad(h: &Home, f: &str, member: &str) {
-    let (code, _, err) = h.warm(f, D, &["--list"]);
+    let (code, _, err) = h.warm(f, D, &["--dry-run"]);
     assert_eq!(code, 2, "{member}: {err}");
     assert!(err.contains(member), "the member {member} is named: {err}");
 }
@@ -224,7 +224,7 @@ fn case_3_a_member_of_the_wrong_kind_is_an_error_naming_it() {
     let h = home("warm-o3", &[("a1", "x", true, 5)], 3);
     let ok = |days: &str, entry_extra: &str| {
         format!(
-            r#"{{"form": "figures/1", "days": {{{days}}}, "compute": [{{"name": "e", "method": "{ACCT}/balance", "objects": ["a1"], "dates": "d"{entry_extra}}}]}}"#
+            r#"{{"form": "warm-up/1", "days": {{{days}}}, "figures": [{{"name": "e", "method": "{ACCT}/balance", "objects": ["a1"], "dates": "d"{entry_extra}}}]}}"#
         )
     };
     let every = r#""d": {"every": "day", "back": "1 day"}"#;
@@ -237,7 +237,7 @@ fn case_3_a_member_of_the_wrong_kind_is_an_error_naming_it() {
     bad(&h, &ok(every, r#", "view": [5]"#), "view");
     let periods = |a: &str| {
         format!(
-            r#"{{"form": "figures/1", "periods": {{"p": {{"every_months": 3, "from_month": 2, "back": "1 year", "args": {a}}}}}, "compute": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"x": {{"periods": "p"}}}}}}]}}"#
+            r#"{{"form": "warm-up/1", "periods": {{"p": {{"every_months": 3, "from_month": 2, "back": "1 year", "args": {a}}}}}, "figures": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"x": {{"periods": "p"}}}}}}]}}"#
         )
     };
     bad(&h, &periods(r#"["from", 5]"#), "args");
@@ -248,8 +248,8 @@ fn case_3_an_entry_with_nothing_to_ask_and_a_keys_name_of_no_class_are_notes_not
     let h = home("warm-o3n", &[("a1", "x", true, 5)], 3);
     // objects: [] (no objects) and a day rule with no day in the range
     let f = format!(
-        r#"{{"form": "figures/1", "keys": {{"zzz": "1"}}, "days": {{"d": {{"every": "day", "back": "1 day"}}, "none": {{"day_of_month": 5, "month_of_year": [3], "back": "1 month"}}}},
-        "compute": [{{"name": "noobj", "method": "{ACCT}/balance", "objects": [], "dates": "d"}},
+        r#"{{"form": "warm-up/1", "keys": {{"zzz": "1"}}, "days": {{"d": {{"every": "day", "back": "1 day"}}, "none": {{"day_of_month": 5, "month_of_year": [3], "back": "1 month"}}}},
+        "figures": [{{"name": "noobj", "method": "{ACCT}/balance", "objects": [], "dates": "d"}},
                     {{"name": "noday", "method": "{ACCT}/balance", "objects": ["a1"], "dates": "none"}}]}}"#
     );
     let (code, out, err) = h.warm(&f, D, &[]);

@@ -1,9 +1,9 @@
 //! datumesh-local, a what-if says which lists it does not reach (tests first; track 1, 25 Dec; test writer's; provisional; not compiled or run).
-//! The engine's rule is in datumesh-engine tests/whatif_not_reached.rs. Here: `takings(day, id)` recorded, one cell of 100 on 11 January (r1);
+//! The engine's rule is in datumesh-engine tests/whatif_lists_missed.rs. Here: `takings(day, id)` recorded, one cell of 100 on 11 January (r1);
 //! `local/all()` is the sum of `takings(day: *, id: *)` and `local/between(from, to)` of `takings(day: [from .. to], id: *)`; a what-if gives
 //! r2 (15 February, 40) a value that no list has recorded.
 //!
-//! The JSON of a scenario (the MCP `whatif`, one request and a list of requests) has a member `not_reached` ONLY when there is something to say:
+//! The JSON of a scenario (the MCP `whatif`, one request and a list of requests) has a member `lists_missed` ONLY when there is something to say:
 //! `[{"list": "<call form, ranges as [lo..hi]>", "not_added": ["<call>", ...], "not_removed": [...]}]`; the text has, for each, a line that
 //! contains "does not change", the list's call and the cells' calls. The plain text of the command line says it too. The value is what it was.
 //!
@@ -43,7 +43,7 @@ const R2_FULL: &str = r#"local.invalid/takings(day: 2026-02-15, id: "r2")"#;
 const R2: &str = r#"local/takings(day: 2026-02-15, id: "r2")"#;
 
 fn home() -> (TempDir, PathBuf) {
-    let dir = TempDir::new("whatif-not-reached");
+    let dir = TempDir::new("whatif-lists-missed");
     let home = publisher_home(dir.path());
     let mut c = Config::in_dir(&home).unwrap();
     c.offline = true;
@@ -54,7 +54,7 @@ fn home() -> (TempDir, PathBuf) {
     r.define_formula("local/all", "sum(local.invalid/takings(day: *, id: *))", &sig(NONE_SIG)).unwrap();
     r.define_formula("local/between", "sum(local.invalid/takings(day: [from .. to], id: *))", &sig(RANGE_SIG)).unwrap();
     clock.set(T_PUB);
-    let tmp = TempDir::new("whatif-not-reached-rows");
+    let tmp = TempDir::new("whatif-lists-missed-rows");
     let line = format!(
         r#"{{"cell": {{"fn": "local/takings", "args": {{"day": {{"type": "date", "value": "2026-01-11"}}, "id": {{"type": "string", "value": "r1"}}}}}}, "value": {{"type": "number", "value": "100"}}, "tx": "{T_PUB}", "asof": "{T_PUB}", "licence": "CC0-1.0", "summary": "t"}}"#
     );
@@ -83,8 +83,8 @@ fn request_json(r: &str) -> String {
     }
 }
 
-fn not_reached(v: &Value) -> Option<&Value> {
-    structured(v).get("not_reached")
+fn lists_missed(v: &Value) -> Option<&Value> {
+    structured(v).get("lists_missed")
 }
 
 fn names(list: &Value, member: &str) -> Vec<String> {
@@ -101,9 +101,9 @@ fn w1_the_mcp_whatif_names_the_list_and_the_cell() {
     let srv = McpServer::new(resolver(&home));
     let v = whatif(&srv, YEAR);
     assert!(!is_error(&v), "{}", jcs(&v));
-    let nr = match not_reached(&v) {
+    let nr = match lists_missed(&v) {
         Some(Value::Array(a)) => a.clone(),
-        other => panic!("a `not_reached` member: {other:?}: {}", jcs(&v)),
+        other => panic!("a `lists_missed` member: {other:?}: {}", jcs(&v)),
     };
     assert_eq!(nr.len(), 1, "{}", jcs(&v));
     let list = nr[0].get("list").and_then(Value::as_str).unwrap_or_else(|| panic!("a list: {}", jcs(&v)));
@@ -120,13 +120,13 @@ fn w1_the_mcp_whatif_names_the_list_and_the_cell() {
     assert!(text.contains("100"), "the value stays as it was: {text}");
 }
 
-/// Nothing to say: no `not_reached` member and no such line (a range that does not reach the cell).
+/// Nothing to say: no `lists_missed` member and no such line (a range that does not reach the cell).
 #[test]
 fn w2_nothing_to_say_has_no_member_and_no_line() {
     let (_d, home) = home();
     let srv = McpServer::new(resolver(&home));
     let v = whatif(&srv, LATE);
-    assert!(not_reached(&v).is_none(), "no member when there is nothing: {}", jcs(&v));
+    assert!(lists_missed(&v).is_none(), "no member when there is nothing: {}", jcs(&v));
     assert!(!everything(&v).contains("does not change"), "{}", everything(&v));
 }
 

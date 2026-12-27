@@ -1,13 +1,13 @@
-//! `datumesh warm <file> --day <date> --list`: the expander (BRIEF-warm-up-stage1.md, section 3, cases 1 to 12; no network, a home
+//! `datumesh warm <file> --day <date> --dry-run`: the expander (BRIEF-warm-up-stage1.md, section 3, cases 1 to 12; no network, a home
 //! with a few recorded cells; written from the brief before the source). The brief gives the file's members and what the
 //! command prints, but not every form; each test marks what it had to choose as OPEN. Common OPEN points:
 //! * `back` is written as a string, "2 years", "400 days", "3 months" (the design says "2 years", "400 days");
 //! * the range of `back` counted from `--day` D is the half-open (D - back, D]: so back "2 years" from 2024-12-31 is 731 days
 //!   (the leap day in it) and back "1 year" has 12 month ends (case 2). An inclusive start would give 732 and 13;
-//! * the answer of `--list` is the last JSON line of standard output, `{"compute": [{"name", "method", "objects": [last keys],
+//! * the answer of `--dry-run` is the last JSON line of standard output, `{"figures": [{"name", "method", "objects": [last keys],
 //!   "dates": [days ascending], "args": {...}}]}`, the export's form (tools/README-export.md) with everything written out; an entry
 //!   with no day left has `"dates": []`;
-//! * an entry's `dates` is a day rule name (or an object, argument name to day rule name); `objects` is "all", {"has": m},
+//! * an entry's `dates` is a day rule name (or an object, argument name to day rule name); `objects` is "all", {"has_value": m},
 //!   {"where": m, "is": v}, or a list of last keys;
 //! * period rules fill the arguments named in the rule's `args` (default "from" and "to"): ONE ENTRY for each period, named
 //!   `<name>, <from> to <to>`, with `from` and `to` in its `args` as lists of one; a view argument fixed once (`fixed`) is an
@@ -31,12 +31,12 @@ fn accounts() -> Vec<(&'static str, &'static str, bool, i64)> {
 }
 
 fn bal(extra: &str) -> String {
-    format!(r#"{{"form": "figures/1", {extra}}}"#)
+    format!(r#"{{"form": "warm-up/1", {extra}}}"#)
 }
 
 fn one_entry(days: &str, dates: &str, rest: &str) -> String {
     bal(&format!(
-        r#""days": {{{days}}}, "compute": [{{"name": "e", "method": "{ACCT}/balance", "objects": ["a1"], "dates": {dates}{rest}}}]"#
+        r#""days": {{{days}}}, "figures": [{{"name": "e", "method": "{ACCT}/balance", "objects": ["a1"], "dates": {dates}{rest}}}]"#
     ))
 }
 
@@ -104,13 +104,13 @@ fn case_3_the_fifth_of_march_june_september_and_december() {
 
 /// OPEN: which periods a range holds: here, those whose last day lies in the range. Quarters of 3 months from February are
 /// Feb to Apr, May to Jul, Aug to Oct, Nov to Jan; back 1 year from 2024-12-31 holds the ones ending 2024-01-31 (Nov 2023 to
-/// Jan 2024), 2024-04-30, 2024-07-31 and 2024-10-31. `--list` is in the export's existing form: ONE ENTRY for each period, named
+/// Jan 2024), 2024-04-30, 2024-07-31 and 2024-10-31. `--dry-run` is in the export's existing form: ONE ENTRY for each period, named
 /// `<name>, <from> to <to>`, with `from` and `to` in its `args` as lists of one (no pairing is needed).
 #[test]
 fn case_4_periods_of_three_months_from_february() {
     let h = home("warm-c4", &accounts(), 0);
     let f = bal(&format!(
-        r#""periods": {{"qtr": {{"every_months": 3, "from_month": 2, "back": "1 year"}}}}, "compute": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"p": {{"periods": "qtr"}}}}}}]"#
+        r#""periods": {{"qtr": {{"every_months": 3, "from_month": 2, "back": "1 year"}}}}, "figures": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"p": {{"periods": "qtr"}}}}}}]"#
     ));
     let (code, list, err) = h.list(&f, D, &[]);
     assert_eq!(code, 0, "{err}");
@@ -145,7 +145,7 @@ fn case_4_periods_of_three_months_from_february() {
 fn case_4b_a_period_rule_with_no_period_in_the_range_gives_no_entry_and_a_note() {
     let h = home("warm-c4b", &accounts(), 0);
     let f = bal(&format!(
-        r#""periods": {{"yr": {{"every_months": 12, "from_month": 12, "back": "1 month"}}}}, "compute": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"p": {{"periods": "yr"}}}}}}]"#
+        r#""periods": {{"yr": {{"every_months": 12, "from_month": 12, "back": "1 month"}}}}, "figures": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"p": {{"periods": "yr"}}}}}}]"#
     ));
     let (code, list, err) = h.list(&f, D, &[]);
     assert_eq!(code, 0, "{err}");
@@ -179,7 +179,7 @@ fn case_6_not_before_leaves_earlier_days_out_and_an_empty_entry_is_listed_empty(
     // `local/begin` is 2024-12-01
     let f = bal(&format!(
         r#""not_before": "local.invalid/begin", "days": {{"all": {{"every": "day", "back": "2 years"}}, "feb": {{"day_of_month": "last", "month_of_year": [2], "back": "1 year"}}}},
-        "compute": [{{"name": "e", "method": "{ACCT}/balance", "objects": ["a1"], "dates": "all"}},
+        "figures": [{{"name": "e", "method": "{ACCT}/balance", "objects": ["a1"], "dates": "all"}},
                     {{"name": "empty", "method": "{ACCT}/balance", "objects": ["a1"], "dates": "feb"}}]"#
     ));
     let (code, list, err) = h.list(&f, D, &[]);
@@ -194,7 +194,7 @@ fn case_6_not_before_leaves_earlier_days_out_and_an_empty_entry_is_listed_empty(
 
 fn objects_of(h: &Home, objects: &str) -> (i32, Vec<String>, String) {
     let f = bal(&format!(
-        r#""days": {{"d": {{"every": "day", "back": "1 day"}}}}, "compute": [{{"name": "e", "method": "{ACCT}/balance", "objects": {objects}, "dates": "d"}}]"#
+        r#""days": {{"d": {{"every": "day", "back": "1 day"}}}}, "figures": [{{"name": "e", "method": "{ACCT}/balance", "objects": {objects}, "dates": "d"}}]"#
     ));
     let (code, list, err) = h.list(&f, D, &[]);
     // an error (exit 2) has no list: no objects, and the caller asserts the code and the text
@@ -208,12 +208,12 @@ fn objects_of(h: &Home, objects: &str) -> (i32, Vec<String>, String) {
 fn case_7_objects_all_has_where_and_a_list() {
     let h = home("warm-c7", &accounts(), 0);
     assert_eq!(objects_of(&h, r#""all""#).1, ["a1", "a2", "a3"]);
-    assert_eq!(objects_of(&h, &format!(r#"{{"has": "{ACCT}/size"}}"#)).1, ["a1", "a2"]);
+    assert_eq!(objects_of(&h, &format!(r#"{{"has_value": "{ACCT}/size"}}"#)).1, ["a1", "a2"]);
     assert_eq!(objects_of(&h, &format!(r#"{{"where": "{ACCT}/cat", "is": "x"}}"#)).1, ["a1", "a3"], "a string");
     assert_eq!(objects_of(&h, &format!(r#"{{"where": "{ACCT}/size", "is": 7}}"#)).1, ["a2"], "a number");
     assert_eq!(objects_of(&h, &format!(r#"{{"where": "{ACCT}/flag", "is": true}}"#)).1, ["a1"], "a boolean");
     assert_eq!(objects_of(&h, r#"["a3", "a1"]"#).1, ["a1", "a3"], "OPEN: a list of last keys, listed in key order");
-    let (code, _, err) = objects_of(&h, &format!(r#"{{"has": "{ACCT}/nope"}}"#));
+    let (code, _, err) = objects_of(&h, &format!(r#"{{"has_value": "{ACCT}/nope"}}"#));
     assert_eq!(code, 2, "an unknown method is an error");
     assert!(err.contains("nope"), "naming it: {err}");
 }
@@ -224,7 +224,7 @@ fn case_7_objects_all_has_where_and_a_list() {
 fn case_8_args_make_the_product_of_the_lists_and_periods_fill_from_and_to() {
     let h = home("warm-c8", &accounts(), 0);
     let f = bal(&format!(
-        r#""days": {{"d": {{"every": "day", "back": "1 day"}}}}, "compute": [{{"name": "e", "method": "{ACCT}/scaled", "objects": ["a1"], "dates": "d", "args": {{"factor": [2, 3], "offset": [0, 10]}}}}]"#
+        r#""days": {{"d": {{"every": "day", "back": "1 day"}}}}, "figures": [{{"name": "e", "method": "{ACCT}/scaled", "objects": ["a1"], "dates": "d", "args": {{"factor": [2, 3], "offset": [0, 10]}}}}]"#
     ));
     let (code, list, err) = h.list(&f, D, &[]);
     assert_eq!(code, 0, "{err}");
@@ -239,7 +239,7 @@ fn case_8_args_make_the_product_of_the_lists_and_periods_fill_from_and_to() {
 
 fn two_entries(after_a: &str, after_b: &str) -> String {
     bal(&format!(
-        r#""days": {{"d": {{"every": "day", "back": "1 day"}}}}, "compute": [
+        r#""days": {{"d": {{"every": "day", "back": "1 day"}}}}, "figures": [
         {{"name": "a", "method": "{ACCT}/moves", "objects": ["a1"], "dates": "d"{after_a}}},
         {{"name": "b", "method": "{ACCT}/moves", "objects": ["a1"], "dates": "d"{after_b}}}]"#
     ))
@@ -270,7 +270,7 @@ fn case_9_after_orders_a_cycle_and_an_unknown_name_are_errors() {
 fn case_10_an_entry_whose_method_reads_another_entrys_method_comes_after_it() {
     let h = home("warm-c10", &accounts(), 0);
     let f = bal(&format!(
-        r#""fixed": {{"stood": "2099-12-31"}}, "days": {{"d": {{"every": "day", "back": "1 day"}}}}, "compute": [
+        r#""fixed": {{"stood": "2099-12-31"}}, "days": {{"d": {{"every": "day", "back": "1 day"}}}}, "figures": [
         {{"name": "snapshot", "method": "{ACCT}/snap", "objects": ["a1"], "dates": "d"}},
         {{"name": "balance", "method": "{ACCT}/balance", "objects": ["a1"], "dates": "d"}}]"#
     ));
@@ -289,49 +289,49 @@ fn case_10_an_entry_whose_method_reads_another_entrys_method_comes_after_it() {
 fn case_11_an_unknown_member_a_wrong_form_and_a_missing_day_are_exit_2() {
     let h = home("warm-c11", &accounts(), 0);
     let ok = one_entry(r#""d": {"every": "day", "back": "1 day"}"#, r#""d""#, "");
-    let (code, _, err) = h.warm(&ok.replace("figures/1", "figures/2"), D, &["--list"]);
+    let (code, _, err) = h.warm(&ok.replace("warm-up/1", "warm-up/2"), D, &["--dry-run"]);
     assert_eq!(code, 2, "a wrong form: {err}");
-    let (code, _, err) = h.warm(&ok.replacen("\"days\"", "\"daze\": 1, \"days\"", 1), D, &["--list"]);
+    let (code, _, err) = h.warm(&ok.replacen("\"days\"", "\"daze\": 1, \"days\"", 1), D, &["--dry-run"]);
     assert_eq!(code, 2, "an unknown member: {err}");
     assert!(err.contains("daze"), "names it: {err}");
-    let (code, _, err) = h.warm(&ok, "", &["--list"]);
+    let (code, _, err) = h.warm(&ok, "", &["--dry-run"]);
     assert_eq!(code, 2, "a missing --day: {err}");
     // an unknown member inside an entry and inside a day rule
-    let (code, _, _) = h.warm(&ok.replace("\"objects\"", "\"objekts\""), D, &["--list"]);
+    let (code, _, _) = h.warm(&ok.replace("\"objects\"", "\"objekts\""), D, &["--dry-run"]);
     assert_eq!(code, 2);
-    let (code, _, _) = h.warm(&ok.replace("\"every\": \"day\"", "\"every\": \"day\", \"extra\": 1"), D, &["--list"]);
+    let (code, _, _) = h.warm(&ok.replace("\"every\": \"day\"", "\"every\": \"day\", \"extra\": 1"), D, &["--dry-run"]);
     assert_eq!(code, 2);
 }
 
 // 12 -------------------------------------------------------------------------------------------------------------------------
 
-/// `--list` equals a golden file (tests/warm_golden/list_basic.json: the form chosen above; the implementer's form wins and the
+/// `--dry-run` equals a golden file (tests/warm_golden/list_basic.json: the form chosen above; the implementer's form wins and the
 /// file is then regenerated by the implementer, with the reviewer's approval), and the export script's reader accepts it (the
 /// other half is in the browser worktree: tests/warm_list.test.py).
 #[test]
 fn case_12_list_output_equals_the_golden_file() {
     let h = home("warm-c12", &accounts(), 0);
     let f = bal(&format!(
-        r#""days": {{"q": {{"day_of_month": 5, "month_of_year": [3, 6, 9, 12], "back": "1 year"}}}}, "compute": [{{"name": "bal", "method": "{ACCT}/balance", "objects": "all", "dates": "q"}}]"#
+        r#""days": {{"q": {{"day_of_month": 5, "month_of_year": [3, 6, 9, 12], "back": "1 year"}}}}, "figures": [{{"name": "bal", "method": "{ACCT}/balance", "objects": "all", "dates": "q"}}]"#
     ));
-    let (code, out, err) = h.warm(&f, D, &["--list"]);
+    let (code, out, err) = h.warm(&f, D, &["--dry-run"]);
     assert_eq!(code, 0, "{err}");
     let last = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
     let golden = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/warm_golden/list_basic.json"),
     )
     .expect("the golden file");
-    assert_eq!(last.trim(), golden.trim(), "--list output");
+    assert_eq!(last.trim(), golden.trim(), "--dry-run output");
 }
 
-/// The number of questions of a `--list`: for each entry the objects times the days (one when it has no day argument) times the
+/// The number of questions of a `--dry-run`: for each entry the objects times the days (one when it has no day argument) times the
 /// product of the lengths of its `args` lists. The browser worktree's `warm_list.test.py` counts a list the same way; here the
 /// periods file of case 4 asks 4 questions (4 entries, one object, no day, lists of one).
 #[test]
 fn case_4c_the_questions_of_a_list_with_periods_are_counted_as_the_export_counts_them() {
     let h = home("warm-c4c", &accounts(), 0);
     let f = bal(&format!(
-        r#""periods": {{"qtr": {{"every_months": 3, "from_month": 2, "back": "1 year"}}}}, "compute": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"p": {{"periods": "qtr"}}}}}}]"#
+        r#""periods": {{"qtr": {{"every_months": 3, "from_month": 2, "back": "1 year"}}}}, "figures": [{{"name": "e", "method": "{ACCT}/span", "objects": ["a1"], "args": {{"p": {{"periods": "qtr"}}}}}}]"#
     ));
     let (code, list, err) = h.list(&f, D, &[]);
     assert_eq!(code, 0, "{err}");

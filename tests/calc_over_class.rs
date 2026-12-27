@@ -1,11 +1,11 @@
 //! `calc` over a class's open key (the coordinator's request of 25 Dec; written before the source was compiled, tests
 //! unreleased). `calc 'sum(local.invalid/acct/balance(account: *, day: 2026-01-05))'` was E_FORMULA_UNBOUNDED although the class
-//! has `extent.from`; calc now fills the lists as a definition does.
-//! Class `acct` (key `account`; `opened`, `moves` stored; `balance` reads itself the day before; `extent.from: ["opened"]`);
+//! has `extent.objects_from`; calc now fills the lists as a definition does.
+//! Class `acct` (key `account`; `opened`, `moves` stored; `balance` reads itself the day before; `extent.objects_from: ["opened"]`);
 //! accounts `a` (moves 100, 50, -20, 30, 40 on 1 to 5 January 2026) and `b` = 2a; balance on 5 January: a 200, b 400.
 //! Cases: sum 600, count 2, a filter (sum of balances over 300: 400), a subclass `s1` (`super.balance(day) + 10`: a 250, b 450,
 //! sum 700), another host's class fetched, an asof before `b` was recorded (the list as of then), a class without `from` stays
-//! E_FORMULA_UNBOUNDED, a string and a boolean result; the answer's `formula` stays as written (no `over(`).
+//! E_FORMULA_UNBOUNDED, a string and a boolean result; the answer's `formula` stays as written (no `for_each(`).
 
 #![cfg(unix)]
 
@@ -33,7 +33,7 @@ const DAY_SIG: &str = r#"{"args": {"account": {"type": "string", "valid": false}
 const BALANCE: &str = "if day <= 2026-01-01 then this.moves(day) else this.balance(day - 1 d) + this.moves(day)";
 
 fn class_text(with_from: bool, parent: Option<&str>, balance: &str) -> String {
-    let ext = if with_from { r#""extent": {"from": ["opened"]}, "# } else { "" };
+    let ext = if with_from { r#""extent": {"objects_from": ["opened"]}, "# } else { "" };
     let ms = format!(
         r#""opened": {{"stored": {ACCT_SIG}}}, "moves": {{"stored": {DAY_SIG}}}, "balance": {{"formula": {}, "signature": {DAY_SIG}}}"#,
         q(balance)
@@ -121,7 +121,7 @@ fn sum_count_filter_and_the_answer_stays_as_written() {
     assert_eq!(value_of(&v), "600", "{}", everything(&v));
     let s = structured(&v);
     assert_eq!(s.get("formula").and_then(Value::as_str), Some(SUM), "the formula stays as written: {}", jcs(s));
-    assert!(!jcs(s).contains("over("), "no over() in the answer: {}", jcs(s));
+    assert!(!jcs(s).contains("for_each("), "no for_each() in the answer: {}", jcs(s));
     assert_eq!(value_of(&h.calc("count(local.invalid/acct/balance(account: *, day: 2026-01-05))", None)), "2");
     let f = "sum(filter(local.invalid/acct/balance(account: *, day: 2026-01-05), v -> v > 300))";
     assert_eq!(value_of(&h.calc(f, None)), "400");
@@ -156,7 +156,7 @@ fn the_list_as_of_an_earlier_time() {
     assert_eq!(value_of(&h.calc(SUM, Some(BETWEEN))), "200");
 }
 
-/// A class WITHOUT `extent.from` stays E_FORMULA_UNBOUNDED.
+/// A class WITHOUT `extent.objects_from` stays E_FORMULA_UNBOUNDED.
 #[test]
 fn a_class_without_a_list_stays_unbounded() {
     let h = home("calc-over-nolist", false, "local/acct");
@@ -172,7 +172,7 @@ fn another_hosts_class_is_fetched() {
     let fc = format!("{hh}/shop/fc");
     let sig = r#"{"args": {"row": {"type": "string", "valid": false}}, "order": ["row"], "returns": {"type": "number", "unit": "1"}}"#;
     let line = format!(
-        r#"{{"bound": "{}", "class": "{fc}", "descriptor": {{"keys": {{"row": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"from": ["net"]}}, "methods": {{"net": {{"stored": {sig}}}, "total": {{"formula": {}, "signature": {sig}}}}}, "order": ["row"], "steward": {{"namespace": "{hh}", "process": "https://{hh}/classes/change"}}}}}}"#,
+        r#"{{"bound": "{}", "class": "{fc}", "descriptor": {{"keys": {{"row": {{"key_normalisation": "none", "type": "string"}}}}, "extent": {{"objects_from": ["net"]}}, "methods": {{"net": {{"stored": {sig}}}, "total": {{"formula": {}, "signature": {sig}}}}}, "order": ["row"], "steward": {{"namespace": "{hh}", "process": "https://{hh}/classes/change"}}}}}}"#,
         common::CLASSES_AT,
         q("this.net() * 2")
     );
