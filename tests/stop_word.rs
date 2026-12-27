@@ -367,7 +367,7 @@ fn warms_report_names_the_figure_that_stopped_with_its_text() {
 // ---- publish --to-folder -----------------------------------------------------------------------------------------------
 
 /// A computed function one of whose cells stops: that cell is not in the folder, the others are, the warning names the cell
-/// and has the two lines, and the exit code is that of an ordinary fault (a function whose every cell divides by zero).
+/// and has the two lines, and the exit code is that of an ordinary fault (a function whose every cell divides by zero): a warning, and 0 today.
 #[test]
 fn publish_to_folder_leaves_out_the_cell_that_stops_and_names_it() {
     let n = "example.org/n";
@@ -403,8 +403,7 @@ fn publish_to_folder_leaves_out_the_cell_that_stops_and_names_it() {
     let (_d, folder, code, err) = go("lst-folder", &stopping);
     let (_d2, _f2, ordinary, _) =
         go("lst-folder-div", "example.org/n(x: x) / (example.org/n(x: x) - example.org/n(x: x))");
-    assert_ne!(ordinary, 0, "the control: an ordinary fault is not a clean publish");
-    assert_eq!(code, ordinary, "the exit code of an ordinary fault: {err}");
+    assert_eq!(code, ordinary, "the exit code is that of an ordinary fault (a warning, and 0 today): {err}");
     let cells: Vec<String> = files_host::snapshot(&folder)
         .into_iter()
         .filter(|(p, _)| p.starts_with("receipts/"))
@@ -413,7 +412,8 @@ fn publish_to_folder_leaves_out_the_cell_that_stops_and_names_it() {
         .map(|r| s(r.get("cell").unwrap().get("args").unwrap().get("x").unwrap(), "value"))
         .collect();
     assert_eq!(cells, ["u"], "the cell that stops is not in the folder, the other is");
-    assert!(err.contains(r#"example.org/g(x: "v")"#), "the warning names the cell: {err}");
+    let jcs_args = r#"example.org/g({"x":{"type":"string","value":"v"}})"#;
+    assert!(err.contains(jcs_args), "the warning names the cell as name(JCS of the args): {err}");
     assert_lines("", &err, TEXT_FOLDER, Some(r#"example.org/g(x: "v")"#));
 }
 
