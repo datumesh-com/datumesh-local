@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use datumesh_core::json::{self, Value};
-use datumesh_core::{ClassDescriptor, FunctionDescriptor, Type};
+use datumesh_core::{ClassDescriptor, Fault, FunctionDescriptor, Type};
 
 use crate::fetch::{host_of, END};
 use crate::gate::is_unrooted;
@@ -996,7 +996,10 @@ impl Resolver {
         };
         let before = held(&id);
         let limit = |t: &str| t.contains("E_FORMULA_BUDGET");
+        // A stop with its text, whatever words its author used.
+        let stopped = |said| Asked::Failed(format!("{}: {}", Fault::Stop.as_str(), Error::Stopped(said)));
         match self.get(call) {
+            Err(Error::Stopped(said)) => stopped(said),
             Err(e) => {
                 let t = e.to_string();
                 if limit(&t) {
@@ -1010,6 +1013,9 @@ impl Resolver {
                 if reply.outcome().as_deref() == Some("ok") {
                     let after = held(&id).or_else(|| reply.receipt().map(|r| r.hash().to_string()));
                     return if before.is_some() && before == after { Asked::Found } else { Asked::Made };
+                }
+                if let Some(said) = reply.stopped() {
+                    return stopped(said);
                 }
                 let body = String::from_utf8_lossy(&reply.body).into_owned();
                 let why = if text.is_empty() { body } else { format!("{text} {body}") };

@@ -249,6 +249,15 @@ pub(crate) fn compute_outputs(
                     )
                     .map_err(|e| Error::Request(e.to_string()))?;
                 }
+                Ok(Answer::Stopped(s)) => {
+                    writeln!(
+                        err,
+                        "warning: {name}({}) has no value as of {now}: not published\n{}",
+                        String::from_utf8_lossy(&args.to_jcs()),
+                        crate::resolver::stopped_error(&s)
+                    )
+                    .map_err(|e| Error::Request(e.to_string()))?;
+                }
                 Ok(_) => {}
                 Err(e) => {
                     return Err(Error::Request(format!("{name}({}): {e}", String::from_utf8_lossy(&args.to_jcs()))))

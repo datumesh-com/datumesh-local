@@ -2,15 +2,16 @@
 //!
 //! A test is kept in the format of E5 with full names, as `define` normalises it:
 //! `{"test": <name>, "call": <call>, "asof"?: <instant>, "inputs"?: {<call>: {"type", "value"} |
-//! {"withdrawn": <reason>}}, "expect": {"type", "value"} | {"fault": <code>}}`. The kept tests travel with the function: in
+//! {"withdrawn": <reason>}}, "expect": {"type", "value"} | {"fault": <code>}}`, with `E_FORMULA_STOP` also
+//! `{"fault": <code>, "text": <text>}` (7.2, provisional). The kept tests travel with the function: in
 //! the rooting bundle and the publish bundle, where their names are rewritten to the namespace
 //! ([`rooted_test`]).
 //!
 //! The public rule (E5, the mesh's, run here before a publish): every derived case of the
 //! function's body is covered by a test, and every branch arm is taken by some test. The
 //! evaluation of the tests is the formula evaluator's own, with the arms recorded
-//! ([`datumesh_formula::coverage`]). A test's inputs are the ones it gives, or else the real cells
-//! at its asof, which are fetched when a read finds none. A withdrawn input is a cell with no value in the test, whatever
+//! ([`datumesh_formula::coverage`]); those of one that stops count when the test expects that stop.
+//! A test's inputs are the ones it gives, or else the real cells at its asof, which are fetched when a read finds none. A withdrawn input is a cell with no value in the test, whatever
 //! is recorded: it reaches the absent case of a function that reads itself.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +56,8 @@ struct Bound {
 /// The expectation of a test.
 enum Expect {
     Value,
-    Fault(String),
+    /// A fault, by its code, and with `E_FORMULA_STOP` the text when the test names one.
+    Fault(String, Option<String>),
 }
 
 /// A stored test, read back: its call, its asof, its given inputs and its expectation.
@@ -134,7 +136,7 @@ fn lexical_of(a: &Arg) -> Option<&str> {
 fn expect_of(e: &Value) -> Result<Expect, Error> {
     let ty = e.get("type").and_then(Value::as_str).and_then(Type::from_name);
     if let Some(f) = e.get("fault").and_then(Value::as_str) {
-        return Ok(Expect::Fault(f.to_string()));
+        return Ok(Expect::Fault(f.to_string(), e.get("text").and_then(Value::as_str).map(str::to_string)));
     }
     let (Some(ty), Some(text)) = (ty, e.get("value").and_then(literal_text)) else {
         return Err(Error::Define("a test's expect is a typed value or a fault".into()));
@@ -156,6 +158,8 @@ struct Probe<'a> {
     empty: BTreeSet<String>,
     /// The cells the test withdraws ([`cell_key`]).
     withdrawn: BTreeSet<String>,
+    /// The text of the evaluated body's own `stop`.
+    said: Option<String>,
 }
 
 impl Probe<'_> {
@@ -232,6 +236,10 @@ impl World for Probe<'_> {
 
     fn asof(&mut self) -> Result<String, Stop<Infallible>> {
         World::asof(&mut self.world)
+    }
+
+    fn stopped(&mut self, text: &str) {
+        self.said = Some(text.to_string());
     }
 
     fn blob(&mut self, sha256: &str, length: u64) -> Result<Option<Vec<u8>>, Stop<Infallible>> {
@@ -412,6 +420,16 @@ impl Resolver {
             let expect = match t.get("expect") {
                 None => return Err(Error::Request(format!("{p}: an expect, a value or {{\"fault\": code}}"))),
                 Some(e) => match e.get("fault").and_then(Value::as_str) {
+                    Some(code) if code == Code::Stop.as_str() && e.get("text").is_some() => {
+                        let text = e.get("text").and_then(Value::as_str);
+                        let text = text.ok_or_else(|| Error::Request(format!("{p}.expect.text: a string")))?;
+                        datumesh_core::Stopped::new(text)
+                            .map_err(|e| Error::Request(format!("{p}.expect.text: {e}")))?;
+                        Value::Object(vec![
+                            ("fault".into(), Value::String(code.to_string())),
+                            ("text".into(), Value::String(text.to_string())),
+                        ])
+                    }
                     Some(code) if code.starts_with("E_FORMULA_") => {
                         Value::Object(vec![("fault".into(), Value::String(code.to_string()))])
                     }
@@ -514,15 +532,33 @@ impl Resolver {
                 misses: BTreeSet::new(),
                 empty: BTreeSet::new(),
                 withdrawn,
+                said: None,
             };
-            let _ = eval::evaluate_observed(
+            let mut arms = Coverage::new();
+            let ran = eval::evaluate_observed(
                 &compiled,
                 &function,
                 &scalar_args(&spec.call.cell.args)?,
                 &spec.asof,
                 &mut probe,
-                &mut cov as &mut dyn EvalObserver,
+                &mut arms as &mut dyn EvalObserver,
             );
+            // The arms of a run that stopped count only for a test that expects that stop (7.2).
+            let counts = match ran {
+                Err(Stop::Code(Code::Stop)) => {
+                    let said = probe.said.take().or_else(|| probe.world.stopped().map(|(_, text)| text));
+                    match &spec.expect {
+                        Expect::Fault(code, text) => {
+                            code == Code::Stop.as_str() && text.as_ref().is_none_or(|t| said.as_ref() == Some(t))
+                        }
+                        Expect::Value => false,
+                    }
+                }
+                _ => true,
+            };
+            if counts {
+                cov.union(&arms);
+            }
             for (arg, a) in &spec.call.cell.args {
                 let Some(lex) = lexical_of(a) else { continue };
                 if function.signature.args.get(arg).is_some_and(|d| d.ty == Type::Number) {
@@ -542,7 +578,7 @@ impl Resolver {
                     }
                 }
             }
-            if matches!(&spec.expect, Expect::Fault(c) if c == "E_FORMULA_ABSENT") {
+            if matches!(&spec.expect, Expect::Fault(c, _) if c == "E_FORMULA_ABSENT") {
                 absent_hits.extend(probe.misses.iter().cloned());
             }
             empty_hits.extend(probe.empty.iter().cloned());
@@ -768,7 +804,10 @@ fn tests_value(count: u64, total: u64, last_run: Value, cases: Vec<Value>) -> Va
 fn expect_text(e: Option<&Value>) -> String {
     let Some(e) = e else { return String::new() };
     if let Some(code) = e.get("fault").and_then(Value::as_str) {
-        return format!("fault {code}");
+        return match e.get("text").and_then(Value::as_str) {
+            Some(text) => format!("fault {code}: {text}"),
+            None => format!("fault {code}"),
+        };
     }
     match e.get("value") {
         Some(v) => literal_text(v).unwrap_or_else(|| String::from_utf8_lossy(&v.to_jcs()).into_owned()),

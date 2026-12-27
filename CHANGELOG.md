@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased: a formula that stops (SPEC 15.12; provisional)
+
+Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh-formula and datumesh-http with the word `stop`.
+
+- **`stop(text)`** gives a figure no value, with the reason its author wrote, and nothing above it has one. `get`, `calc`, `whatif` (one
+  request and several), `explain`, `warm`, a slice and `serve` say it: on the command line and in the text of an MCP answer
+  `No figure. <text>` and `Stopped at: <cell>`, in the structured content `fault` `E_FORMULA_STOP` and `stop`. A calculation's
+  own `stop` names no cell. Exit codes are those of any fault.
+- **A list says which texts its left-out ids gave**: `left_out.stops`, `{text: count}`, and in words.
+- **A stop that another mesh answers is a stop here**, not a missing input, and its cell is never left out of a list in silence.
+- **`publish --to-folder`** leaves out a figure that stops, and names it with its text.
+- **Tests**: `"expect": {"fault": "E_FORMULA_STOP"}`, with `"text"` for one text only. The branches of a run that stopped count only for a
+  test that expects that stop.
+- **New: `Error::Stopped`**, with `Error::code` `E_FORMULA_STOP`.
+
 ## Unreleased: the regular figures beforehand
 
 - **`datumesh warm <file> --day <date>`** (provisional) asks a pack's regular figures, listed in one file, so that they are held when

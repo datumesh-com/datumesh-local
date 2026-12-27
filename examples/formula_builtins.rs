@@ -59,6 +59,7 @@ const TABLE: &[(&str, &[(&str, &str)])] = &[
         "Time of the evaluation",
         &[
             ("`otherwise(x, fallback)`", "`x`, or `fallback` when `x` is `E_FORMULA_EMPTY` or `E_FORMULA_ABSENT`."),
+            ("`stop(text)`", "No value, and nothing above it has one: `E_FORMULA_STOP`, with `text` (written out in quotes) as the reason. `otherwise` does not catch it, but it does not look past an ordinary fault either: put the check outside the fallback, `check() + otherwise(x, 0)`. Only as a whole body, a branch of `if`, the body of a `let` or a fallback (15.12, provisional)."),
             ("`asof()`", "The evaluation's asof, a constant within an evaluation."),
             ("`asof(cell, T)`", "The value of the cell's version answering as of `T`; a `T` after the evaluation's asof is `E_FORMULA_FUTURE`."),
             ("`versions(cell, from, to)`", "The slice of the cell's versions with `tx` in `[from, to]`, keyed by `tx` (a `to` after the evaluation's asof is `E_FORMULA_FUTURE`)."),

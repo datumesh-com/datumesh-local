@@ -14,7 +14,7 @@ use crate::calc::{js, number_of, obj, split_page, PAGE};
 use crate::computed_slice::{next_page, LeftOut};
 use crate::fetch::{host_of, END};
 use crate::gate::is_unrooted;
-use crate::resolver::{call_form, call_form_of, client_error, is_slice_page};
+use crate::resolver::{call_form, call_form_of, client_error, is_slice_page, stop_of, stopped_error};
 use crate::{Error, Resolver};
 
 /// An override of a `whatif` request as the tool is given it: a cell with a plain literal, or a
@@ -212,14 +212,15 @@ fn core_overrides(ovs: &[Ov]) -> Result<Value, Error> {
     Ok(Value::Array(items))
 }
 
-/// The error of an engine refusal, as the tool reports it: `not_covered` with its fault, or the
-/// override's code.
+/// The error of an engine refusal, as the tool reports it: `not_covered` with its fault, what a cell
+/// that stopped said, or the override's code.
 fn engine_error(e: EngineError) -> Error {
     match e {
         EngineError::Override(code) => Error::Client { code: code.clone(), detail: code },
         EngineError::NotCovered { fault } => {
             Error::Client { code: "not_covered".into(), detail: fault.map(|f| f.to_string()).unwrap_or_default() }
         }
+        EngineError::Stopped(s) => stopped_error(&s),
         EngineError::WhatifNoSolution => {
             Error::Client { code: "not_covered".into(), detail: "E_WHATIF_NO_SOLUTION".into() }
         }
@@ -411,6 +412,7 @@ impl Resolver {
                 Err(Error::Client { code, detail }) if code == "not_covered" => {
                     left_out.add(if detail.is_empty() { code } else { detail })
                 }
+                Err(Error::Stopped(said)) => left_out.add_stopped(&said.text),
                 Err(Error::Client { code, .. }) if code == "E_EVAL_UNAVAILABLE" => left_out.add(code),
                 Err(e) => return Err(e),
             }
@@ -612,6 +614,9 @@ impl Resolver {
         let outcome = envelope.get("outcome").and_then(Value::as_str).unwrap_or("").to_string();
         if outcome == "scenario" {
             return scenario_result(envelope.get("scenario").unwrap_or(&Value::Null));
+        }
+        if let Some(said) = stop_of(&envelope) {
+            return Err(Error::Stopped(said));
         }
         // A checked error answer is reported with its code. It carries no value to present as a fact.
         let code = envelope.get("error").and_then(Value::as_str).unwrap_or(&outcome).to_string();

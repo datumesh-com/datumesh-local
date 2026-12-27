@@ -240,8 +240,8 @@ impl CallEnv for Env<'_> {
 
     /// A chain link's cell as of `asof`, read as the answer of the cell path (fetched, evaluated and gated as any request):
     /// the key encoding it holds. A cell with no value is `None` (as the mesh's chain answers). An answer that is not the
-    /// cell's (unavailable, a licence refusal, payment, the mesh's own failures) is the answer of the whole request: it is
-    /// recorded as `unavailable` is, so the parse stops and the request gives that reply.
+    /// cell's (unavailable, a licence refusal, payment, the mesh's own failures), or a stop (15.12), is the answer of the
+    /// whole request: it is recorded as `unavailable` is, so the parse stops and the request gives that reply.
     fn chain(&self, cell: &CellRef, asof: &str) -> Result<Option<String>, String> {
         let mut at = cell.clone();
         at.asof = Some(asof.to_string());
@@ -257,6 +257,7 @@ impl CallEnv for Env<'_> {
         let outcome = reply.outcome();
         let carried = reply.status == FOREIGN_UNAVAILABLE_STATUS
             || refused_value(&reply)
+            || reply.stopped().is_some()
             || matches!(outcome.as_deref(), Some("unlicensed" | "payment_required"))
             || (outcome.as_deref() == Some("error")
                 && matches!(
@@ -285,7 +286,7 @@ impl CallEnv for Env<'_> {
         let Some(method) = d.lookup.clone() else { return Ok(None) };
         let rest = format!("{class}/{method}?label={}&asof={asof}", pct(label));
         let reply = self.resolver.answer(&rest, &self.fetched, crate::calc::PAGE).map_err(|e| e.to_string())?;
-        if reply.status == FOREIGN_UNAVAILABLE_STATUS || refused_value(&reply) {
+        if reply.status == FOREIGN_UNAVAILABLE_STATUS || refused_value(&reply) || reply.stopped().is_some() {
             return Err(self.unavailable(reply));
         }
         if reply.status != 200 {

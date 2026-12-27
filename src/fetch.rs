@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 
 use datumesh_core::json::{self, Value};
 use datumesh_core::{
-    Arg, Args, Cell, ErrorCode, ForeignDetail, FunctionDescriptor, KeyDocument, Keys, LicenceReason, Receipt,
-    Reference, Request, Scalar, Type, Withdrawal,
+    Arg, Args, Cell, ErrorCode, Fault, ForeignDetail, FunctionDescriptor, KeyDocument, Keys, LicenceReason, Receipt,
+    Reference, Request, Scalar, Stopped, Type, Withdrawal,
 };
-use datumesh_engine::{Budget, Clock, EvalError, FnBinding, Input, Inputs, Member, Pattern, Runtime, SlicePattern};
+use datumesh_engine::{
+    Budget, Clock, EvalError, FnBinding, Input, Inputs, Member, Pattern, Runtime, SlicePattern, Stopping,
+};
 use datumesh_http::client::{pct, Client, ClientError, Fetched};
 use datumesh_store::Store;
 
@@ -1042,7 +1044,7 @@ impl Runtime for Gated {
         budget: &mut Budget,
     ) -> Result<Scalar, EvalError> {
         let function = format!("{}/{}", cell.ns, cell.fn_name);
-        let mut through = Through { inner: inputs, shared: &self.shared, function, served: false };
+        let mut through = Through { inner: inputs, shared: &self.shared, function, served: false, said: None };
         let out = self.inner.evaluate(descriptor, cell, &mut through, budget);
         // The engine's own reason: the fuel, and not the work, which is another bound. The request's own cell is evaluated
         // last, so what stands is why the request stopped.
@@ -1050,14 +1052,28 @@ impl Runtime for Gated {
         note(|c| c.limit = stopped.then(|| budget.limit()));
         // An answer that read fetched members from memory is not the engine's to keep: its stored
         // inputs would omit them. The evaluation runs again once they are kept (item 12).
+        let (served, said) = (through.served, through.said.take());
+        if let Some(said) = said {
+            // Another mesh said that a cell read stopped: so has this one, whatever the runtime made of it; but a time after
+            // the asof comes before the cells (15.13).
+            if !matches!(out, Err(EvalError::Fault(Fault::Future))) {
+                // An answer that depends on the asof is not kept for a later one: that mesh is asked again.
+                inputs.asof();
+                return Err(EvalError::StoppedElsewhere(said));
+            }
+        }
         match out {
-            Ok(_) if through.served => Err(EvalError::Runtime("read fetched members not yet kept".into())),
+            Ok(_) if served => Err(EvalError::Runtime("read fetched members not yet kept".into())),
             other => other,
         }
     }
 
     fn asof_dependent(&self, descriptor: &FunctionDescriptor) -> bool {
         self.inner.asof_dependent(descriptor)
+    }
+
+    fn stopping(&self, descriptor: &FunctionDescriptor) -> Stopping {
+        self.inner.stopping(descriptor)
     }
 }
 
@@ -1068,6 +1084,8 @@ struct Through<'a> {
     function: String,
     /// A read took members from the fetched, not yet kept (item 12).
     served: bool,
+    /// What another mesh said of a cell read that stopped there (SPEC 9.6, 15.12).
+    said: Option<Stopped>,
 }
 
 fn unavailable(why: String) -> EvalError {
@@ -1601,7 +1619,9 @@ impl Through<'_> {
         reference.fn_hash = pinned.map(str::to_string);
         // A files host's versions are stored by the files reader itself (no namespace step here).
         let files = self.shared.files_host(&host).ok().flatten().is_some();
+        let mut said = None;
         let fetched = self.shared.fetch_cell(&host, &reference).and_then(|f| {
+            said = f.answer.stop.clone();
             if let (Some(want), Some(r)) = (pinned, f.answer.receipt.as_ref()) {
                 if r.cell().fn_hash != want {
                     return Err(ce(
@@ -1620,6 +1640,11 @@ impl Through<'_> {
             }
             Ok(())
         });
+        if let Some(said) = said {
+            // Not a missing input, nor a failure to reach the mesh.
+            self.said = Some(said);
+            return Err(EvalError::Fault(Fault::Stop));
+        }
         match fetched {
             Ok(()) => {
                 // A read as of an instant leaves the cell's stored latest possibly not the latest; a read of the latest

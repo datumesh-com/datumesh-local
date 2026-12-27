@@ -237,6 +237,9 @@ pub enum Error {
     /// Nothing could be fetched: [`FOREIGN_UNAVAILABLE`], with the failure (`offline`,
     /// `network`, `dns`, `tls`, `timeout`, `refused`, `not allowed`).
     ForeignUnavailable(String),
+    /// The cell stopped (SPEC 15.12): its formula, or that of a cell it reads here or on another mesh, said that there is no
+    /// value, and why. Its code is `E_FORMULA_STOP` ([`Error::code`]). Provisional.
+    Stopped(datumesh_core::Stopped),
     /// The request is malformed or not supported.
     Request(String),
     /// A function under a rooted namespace reads one under an unrooted namespace (SPEC 2.5):
@@ -313,6 +316,14 @@ impl std::fmt::Display for Error {
                 _ => write!(f, "{code}: {detail}"),
             },
             Error::ForeignUnavailable(d) => write!(f, "{FOREIGN_UNAVAILABLE}: {d}"),
+            // What a person reads: the author's text, and where it was said.
+            Error::Stopped(s) => {
+                write!(f, "No figure. {}", s.text)?;
+                match &s.cell {
+                    Some(cell) => write!(f, "\nStopped at: {cell}"),
+                    None => Ok(()),
+                }
+            }
             Error::Request(d) => write!(f, "request: {d}"),
             Error::UnrootedInput { function, input } => write!(
                 f,
@@ -368,6 +379,7 @@ impl Error {
             Error::ForeignUnavailable(_) => Some(FOREIGN_UNAVAILABLE),
             Error::ListedElsewhere { .. } => Some("E_LISTED_ELSEWHERE"),
             Error::TestsMissing(_) => Some("E_TESTS_MISSING"),
+            Error::Stopped(_) => Some(datumesh_core::Fault::Stop.as_str()),
             _ => None,
         }
     }

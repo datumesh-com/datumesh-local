@@ -351,6 +351,7 @@ pub datumesh_local::Error::StartBeforeNow
 pub datumesh_local::Error::StartBeforeNow::name: alloc::string::String
 pub datumesh_local::Error::StartBeforeNow::now: alloc::string::String
 pub datumesh_local::Error::StartBeforeNow::start: alloc::string::String
+pub datumesh_local::Error::Stopped(datumesh_core::envelope::Stopped)
 pub datumesh_local::Error::Store(alloc::string::String)
 pub datumesh_local::Error::TestsMissing(alloc::vec::Vec<datumesh_local::MissingTests>)
 pub datumesh_local::Error::Trust(alloc::string::String)

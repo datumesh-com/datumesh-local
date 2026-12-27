@@ -135,8 +135,13 @@ pub(crate) fn local_hint(text: &str) -> String {
 }
 
 /// The error of an evaluation that did not answer a value: its code (the envelope's `error` or
-/// `fault`, else its outcome) and its detail.
-fn answer_failure(reply: &Reply) -> Error {
+/// `fault`, else its outcome) and its detail; or what it said when it stopped. `name` is the function the calculation runs as:
+/// a stop of its own names no cell, for the formula asked is none (5.5).
+fn answer_failure(reply: &Reply, name: &str) -> Error {
+    if let Some(mut said) = reply.stopped() {
+        said.cell = said.cell.filter(|c| c.split(['(', '@']).next() != Some(name));
+        return Error::Stopped(said);
+    }
     // A read the mesh refused for its rate limit is never an absent cell (datumesh-local 0.5.7).
     if let Some(detail) = reply.detail.as_deref().filter(|d| fetch::refused_detail(d)) {
         return Error::Client { code: fetch::RATE_LIMITED.into(), detail: detail.to_string() };
@@ -384,7 +389,7 @@ impl Resolver {
         };
         let receipt = match reply.receipt() {
             Some(r) if reply.status == 200 => r,
-            _ => return Err(answer_failure(&reply)),
+            _ => return Err(answer_failure(&reply, &name)),
         };
         if !constant {
             self.bind_new(&name, &def.bytes, &def.fn_hash, &now)?;
@@ -613,6 +618,9 @@ impl Resolver {
         if status == 200 && v.get("kind").and_then(Value::as_str) == Some("calculation") {
             return Ok(v);
         }
+        if let Some(said) = crate::resolver::stop_of(&v) {
+            return Err(Error::Stopped(said));
+        }
         let code = ["error", "fault", "outcome"]
             .iter()
             .find_map(|k| v.get(k).and_then(Value::as_str))
@@ -808,13 +816,16 @@ impl Resolver {
 
 /// Whether a host's answer says that the cell has no value as of the instant: `not_covered`, plain, with a withdrawal, or
 /// with its name not bound by then. The codes that say who may answer instead (a listed name, a suspended namespace) do
-/// not say that.
+/// not say that; nor does a stop, which nothing passes over (15.12).
 fn no_value(a: &Answer) -> bool {
-    a.outcome == AnswerOutcome::NotCovered && matches!(a.error, None | Some(ErrorCode::NameUnbound))
+    a.outcome == AnswerOutcome::NotCovered && a.stop.is_none() && matches!(a.error, None | Some(ErrorCode::NameUnbound))
 }
 
 /// The error of a list one of whose cells its host did not answer: the answer's code (else its outcome) and the cell.
 fn no_answer(cell: &Cell, host: &str, a: &Answer) -> Error {
+    if let Some(said) = &a.stop {
+        return Error::Stopped(said.clone());
+    }
     let outcome = a.outcome.as_str();
     let code = match (a.error, a.outcome) {
         (Some(c), _) => c.as_str(),

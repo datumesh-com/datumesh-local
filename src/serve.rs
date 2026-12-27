@@ -159,6 +159,16 @@ fn scenario_envelope(answer: Result<Value, Error>) -> (StatusCode, Value) {
             let body = vec![("outcome".into(), Value::String("scenario".into())), ("scenario".into(), sc)];
             (StatusCode::OK, Value::Object(body))
         }
+        Err(Error::Stopped(said)) => {
+            let fault = datumesh_core::Fault::Stop.as_str();
+            let body = vec![
+                ("error".into(), Value::String("not_covered".into())),
+                ("detail".into(), Value::String(format!("not_covered: {fault}"))),
+                ("fault".into(), Value::String(fault.into())),
+                ("stop".into(), crate::resolver::stop_value(&said)),
+            ];
+            (StatusCode::UNPROCESSABLE_ENTITY, Value::Object(body))
+        }
         Err(e) => {
             let detail = e.to_string();
             let code = crate::mcp::tool_code_of(e);

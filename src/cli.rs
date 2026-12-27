@@ -494,6 +494,11 @@ fn run_with_clock_info(
             let _ = writeln!(err, "{m}\nsee: datumesh {}--help", help_target(args));
             2
         }
+        // What the author of the formula wrote for the reader, as it is.
+        Err(Failure::Error(e @ Error::Stopped(_))) => {
+            let _ = writeln!(err, "{e}");
+            1
+        }
         Err(Failure::Error(e)) => {
             let _ = writeln!(err, "datumesh: {e}");
             if let Some(hint) = crate::units::hint(&e.to_string()) {
@@ -872,6 +877,9 @@ fn run_inner(
                     writeln!(err, "{waiting}").map_err(io)?;
                 }
                 writeln!(err, "{line}").map_err(io)?;
+                if let Some(said) = reply.stopped() {
+                    writeln!(err, "{}", Error::Stopped(said)).map_err(io)?;
+                }
             }
             Ok(code)
         }
@@ -1101,6 +1109,9 @@ fn run_inner(
             if reply.is_listed() {
                 writeln!(err, "{}", reply.detail.as_deref().unwrap_or_default()).map_err(io)?;
             }
+            if let Some(said) = reply.stopped() {
+                writeln!(err, "{}", Error::Stopped(said)).map_err(io)?;
+            }
             Ok(if reply.status == 200 { 0 } else { 3 })
         }
         "find" => {
@@ -1229,6 +1240,7 @@ fn run_inner(
                     match answer {
                         answer if a.has("--json") => jline(out, crate::mcp::answer_item(request, answer))?,
                         Ok(v) => writeln!(out, "{}", scenario_text(&v)).map_err(io)?,
+                        Err(e @ Error::Stopped(_)) => writeln!(err, "{request}: {e}").map_err(io)?,
                         Err(e) => {
                             let text = e.to_string();
                             let tool = crate::mcp::tool_code_of(e);
@@ -1252,6 +1264,10 @@ fn run_inner(
                 Ok(v) => {
                     writeln!(out, "{}", scenario_text(&v)).map_err(io)?;
                     Ok(0)
+                }
+                Err(e @ Error::Stopped(_)) => {
+                    writeln!(err, "{e}").map_err(io)?;
+                    Ok(3)
                 }
                 Err(e) => {
                     let text = e.to_string();

@@ -22,7 +22,7 @@ use axum::response::Response;
 use axum::routing::any;
 use axum::Router;
 use datumesh_core::json::{self, Value};
-use datumesh_core::{ClassDescriptor, Receipt};
+use datumesh_core::{ClassDescriptor, Fault, Receipt, Stopped};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -237,6 +237,7 @@ impl From<Error> for ToolError {
                     ("detail", json::parse(detail.as_bytes()).unwrap_or_else(|_| s(detail))),
                 ])),
             },
+            Error::Stopped(said) => stop_failure(said, Fault::Stop.as_str()),
             _ => {
                 let code = e.code().map(str::to_string).or_else(|| match &e {
                     Error::Client { code, .. } => Some(code.clone()),
@@ -246,6 +247,13 @@ impl From<Error> for ToolError {
             }
         }
     }
+}
+
+/// A figure that stopped: the text is what a person reads, the code stands in the structured content.
+fn stop_failure(said: &Stopped, error: &str) -> ToolError {
+    let body =
+        obj(vec![("error", s(error)), ("fault", s(Fault::Stop.as_str())), ("stop", crate::resolver::stop_value(said))]);
+    ToolError { code: None, detail: Error::Stopped(said.clone()).to_string(), body: Some(body) }
 }
 
 /// A missing-tests report as the tool gives it (`E_TESTS_MISSING`'s `functions`).
@@ -668,6 +676,9 @@ impl McpServer {
         }
         // A failed get (status 400 or more) is an error whose text names the code and every detail (datumesh-local
         // 0.5.3): the answer block is the structured content, as it is for any answer.
+        if let Some(said) = reply.stopped() {
+            return Err(ToolError { body: Some(block), ..stop_failure(&said, "not_covered") });
+        }
         if reply.status >= 400 {
             let extra: Vec<String> = reply.detail.iter().cloned().chain(note).collect();
             return Err(failed(block, &extra));
@@ -775,7 +786,12 @@ impl McpServer {
     fn failure_note(&self, reply: &Reply, request: &str) -> Option<String> {
         // The mesh's own failure (a limit reached, an input not had) is not about the call's name, key or date, and asking
         // again would do the same work again.
-        if reply.status < 400 || !request.contains('(') || reply.outcome().as_deref() == Some("error") {
+        // A stop has said why itself.
+        if reply.status < 400
+            || !request.contains('(')
+            || reply.outcome().as_deref() == Some("error")
+            || reply.stopped().is_some()
+        {
             return None;
         }
         self.candidate_note(request)
@@ -803,7 +819,7 @@ impl McpServer {
         if error_code_of(&reply).as_deref() == Some("E_NAME_UNBOUND") {
             return Some(self.name_note(&full));
         }
-        if reply.receipt().is_some() || reply.outcome().as_deref() != Some("not_covered") {
+        if reply.receipt().is_some() || reply.outcome().as_deref() != Some("not_covered") || reply.stopped().is_some() {
             return None;
         }
         for (key, value) in string_args(args) {
@@ -962,6 +978,9 @@ impl McpServer {
         let reply = self.resolver.explain(request, Some(depth))?;
         let node = json::parse(&reply.body).unwrap_or(Value::Null);
         let block = self.explain_answer(num(u64::from(reply.status)), &node, reply.label.as_deref(), page, limit);
+        if let Some(said) = reply.stopped() {
+            return Err(ToolError { body: Some(block), ..stop_failure(&said, "not_covered") });
+        }
         if reply.status >= 400 {
             return Err(failed(block, &reply.detail.iter().cloned().collect::<Vec<_>>()));
         }
@@ -1288,6 +1307,7 @@ impl McpServer {
         };
         match self.resolver.calc(formula, asof, remote) {
             Ok(v) => Ok(self.calc_answer(v)),
+            Err(e @ Error::Stopped(_)) => Err(e.into()),
             Err(e) => {
                 let mut failure = ToolError::from(e);
                 if let Some(note) = self.calc_note(formula, &failure) {
@@ -1299,7 +1319,7 @@ impl McpServer {
     }
 
     /// `whatif` (E6): the scenario of the request, from the mesh that answers for the cell or from
-    /// this machine's engine. A `not_covered` answer carries its fault.
+    /// this machine's engine. A `not_covered` answer carries its fault, and what a formula that stopped said.
     fn whatif(&self, args: &Value) -> ToolResult {
         let request = str_arg(args, "request")?.to_string();
         let (overrides, asof) = change_args(args)?;
@@ -1326,6 +1346,7 @@ impl McpServer {
         let req = WhatifArgs { request, overrides, asof, solve };
         match self.resolver.whatif(&req) {
             Ok(v) => Ok(v),
+            Err(Error::Stopped(said)) => Err(stop_failure(&said, "not_covered")),
             Err(Error::Client { code, detail }) if code == "not_covered" => Err(ToolError {
                 code: Some("not_covered".into()),
                 detail: format!("not_covered: {detail}"),
@@ -1642,6 +1663,9 @@ fn content_members(texts: Vec<String>, structured: Value, is_error: bool) -> Vec
 /// The code the MCP tools give an error: its spec code, else `error` (what `whatif` answers the CLI and
 /// `serve` with too).
 pub(crate) fn tool_code_of(e: Error) -> String {
+    if matches!(e, Error::Stopped(_)) {
+        return Fault::Stop.as_str().to_string();
+    }
     ToolError::from(e).code.unwrap_or_else(|| "error".to_string())
 }
 
@@ -2340,10 +2364,18 @@ fn compare_text(quoted: &str, blob: &str) -> (bool, Option<usize>) {
     (false, Some(a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()))))
 }
 
-/// One of the answers to several `whatif` requests: `{"request", "scenario"}`, or `{"request", "error", "detail"}`.
+/// One of the answers to several `whatif` requests: `{"request", "scenario"}`, or `{"request", "error", "detail"}`
+/// (with `fault` and `stop` for one that stopped).
 pub(crate) fn answer_item(request: &str, answer: Result<Value, Error>) -> Value {
     match answer {
         Ok(v) => obj(vec![("request", s(request)), ("scenario", v)]),
+        Err(Error::Stopped(said)) => obj(vec![
+            ("detail", s(Fault::Stop.as_str())),
+            ("error", s("not_covered")),
+            ("fault", s(Fault::Stop.as_str())),
+            ("request", s(request)),
+            ("stop", crate::resolver::stop_value(&said)),
+        ]),
         Err(Error::Client { code, detail }) => {
             obj(vec![("detail", s(detail)), ("error", s(code)), ("request", s(request))])
         }

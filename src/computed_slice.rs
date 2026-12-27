@@ -6,13 +6,14 @@
 //! An id with no value does not appear, and the answer says so: `left_out` is `{"count", "reasons"}` (provisional), how many
 //! ids gave no member and how many for each fault, code or outcome. Here it counts **the whole list on every page**, as
 //! `summary.count` does, since the list is evaluated before it is cut. (A mesh's `/slice`, `serve`'s included, evaluates a
-//! page at a time, and its `left_out` counts the page.) It is absent when no id was left out.
+//! page at a time, and its `left_out` counts the page.) It is absent when no id was left out. With the reason
+//! `E_FORMULA_STOP` it has `stops` too: the texts of the ids that stopped, and how many gave each (15.12, provisional).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 
 use datumesh_core::json::{self, Value};
-use datumesh_core::{Arg, Cell, Receipt};
+use datumesh_core::{Arg, Cell, Fault, Receipt};
 use datumesh_formula::eval::{cmp_scalar, extent_cells, PatternArg, SliceKey};
 use datumesh_formula::{Code, Function};
 
@@ -27,6 +28,7 @@ use crate::{Error, Resolver, Source};
 pub(crate) struct LeftOut {
     count: usize,
     reasons: BTreeMap<String, usize>,
+    stops: BTreeMap<String, usize>,
 }
 
 impl LeftOut {
@@ -35,11 +37,23 @@ impl LeftOut {
         *self.reasons.entry(reason).or_default() += 1;
     }
 
+    /// An id that stopped, with its text.
+    pub(crate) fn add_stopped(&mut self, text: &str) {
+        self.add(Fault::Stop.as_str().to_string());
+        *self.stops.entry(text.to_string()).or_default() += 1;
+    }
+
     /// The answer's `left_out` member; `None` when nothing was left out.
     pub(crate) fn value(&self) -> Option<Value> {
         (self.count > 0).then(|| {
-            let reasons = self.reasons.iter().map(|(k, n)| (k.clone(), number_of(&n.to_string()))).collect();
-            obj(vec![("count", number_of(&self.count.to_string())), ("reasons", Value::Object(reasons))])
+            let counts = |of: &BTreeMap<String, usize>| {
+                Value::Object(of.iter().map(|(k, n)| (k.clone(), number_of(&n.to_string()))).collect())
+            };
+            let mut m = vec![("count", number_of(&self.count.to_string())), ("reasons", counts(&self.reasons))];
+            if !self.stops.is_empty() {
+                m.push(("stops", counts(&self.stops)));
+            }
+            obj(m)
         })
     }
 }
@@ -55,7 +69,13 @@ pub(crate) fn left_out_text(answer: &Value) -> Option<String> {
         _ => Vec::new(),
     };
     let ids = if count == "1" { "id" } else { "ids" };
-    Some(format!("{count} {ids} left out of the whole list for having no value ({})", reasons.join(", ")))
+    let mut text = format!("{count} {ids} left out of the whole list for having no value ({})", reasons.join(", "));
+    if let Some(Value::Object(m)) = o.get("stops") {
+        let stops: Vec<String> =
+            m.iter().map(|(k, n)| format!("\"{k}\" ({})", n.as_number_text().unwrap_or_default())).collect();
+        text.push_str(&format!("; stopped: {}", stops.join(", ")));
+    }
+    Some(text)
 }
 
 /// A class's keys, and its objects as its lists give them.
@@ -209,6 +229,10 @@ impl Resolver {
                     members.push(Held { cell, receipt })
                 }
                 _ => {
+                    if let Some(said) = reply.stopped() {
+                        left_out.add_stopped(&said.text);
+                        continue;
+                    }
                     let why =
                         ["fault", "error", "outcome"].iter().find_map(|k| envelope.get(k).and_then(Value::as_str));
                     left_out.add(why.map_or_else(|| format!("status {}", reply.status), str::to_string));

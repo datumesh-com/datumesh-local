@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use datumesh_core::json::{self, Value};
-use datumesh_core::{Arg, ErrorCode, FunctionDescriptor, Receipt, Request, Scalar, Type};
+use datumesh_core::{Arg, ErrorCode, Fault, FunctionDescriptor, Receipt, Request, Scalar, Stopped, Type};
 use datumesh_http::client::{Client, ClientConfig, ClientError};
 use datumesh_http::{Config as MeshConfig, Mesh};
 use datumesh_store::{SqliteStore, Store};
@@ -156,10 +156,63 @@ impl Reply {
         self.envelope().and_then(|v| v.get("outcome").and_then(Value::as_str).map(str::to_string))
     }
 
+    /// What a formula that stopped said, when that is the answer (SPEC 5.5, 15.12).
+    pub(crate) fn stopped(&self) -> Option<Stopped> {
+        self.envelope().as_ref().and_then(stop_of)
+    }
+
     /// The receipt, parsed, when the envelope has one.
     pub fn receipt(&self) -> Option<Receipt> {
         let v = self.envelope()?;
         Receipt::from_value(v.get("receipt")?).ok()
+    }
+}
+
+/// The stop an envelope carries (5.5): with the fault `E_FORMULA_STOP`, its text and, when it says it, the cell.
+pub(crate) fn stop_of(envelope: &Value) -> Option<Stopped> {
+    if envelope.get("fault").and_then(Value::as_str) != Some(Fault::Stop.as_str()) {
+        return None;
+    }
+    let stop = envelope.get("stop")?;
+    let said = Stopped::new(stop.get("text")?.as_str()?).ok()?;
+    match stop.get("cell").and_then(Value::as_str) {
+        Some(cell) => said.with_cell(cell).ok(),
+        None => Some(said),
+    }
+}
+
+/// A stop as an envelope's `stop` member.
+pub(crate) fn stop_value(said: &Stopped) -> Value {
+    let mut m = vec![("text".to_string(), Value::String(said.text.clone()))];
+    if let Some(cell) = &said.cell {
+        m.push(("cell".into(), Value::String(cell.clone())));
+    }
+    Value::Object(m)
+}
+
+/// The engine's answer that a cell stopped, as an error: what another mesh said, as it said it; else the text, and the
+/// canonical call of the cell whose own formula stopped (the owner of this home may see every cell held here).
+pub(crate) fn stopped_error(s: &datumesh_engine::Stopped) -> Error {
+    if let Some(said) = &s.said {
+        return Error::Stopped(said.clone());
+    }
+    // As `call_form`, in the order of the names (16.7).
+    let args: Vec<String> = s
+        .cell
+        .args
+        .iter()
+        .map(|(k, a)| match a {
+            Arg::Value(v @ (Scalar::String(_) | Scalar::Blob(_))) => {
+                format!("{k}: \"{}\"", v.lexical().replace('"', "\"\""))
+            }
+            Arg::Value(v) => format!("{k}: {}", v.lexical()),
+            Arg::Slice => format!("{k}: *"),
+        })
+        .collect();
+    let call = format!("{}/{}({})", s.cell.ns, s.cell.fn_name, args.join(", "));
+    match Stopped::new(&s.text).and_then(|said| said.with_cell(&call)) {
+        Ok(said) => Error::Stopped(said),
+        Err(e) => Error::Client { code: "E_EVAL_UNAVAILABLE".into(), detail: e.to_string() },
     }
 }
 
