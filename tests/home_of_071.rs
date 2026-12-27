@@ -9,11 +9,17 @@
 //! `ALTER TABLE computed_checks DROP COLUMN mark` and migration 19 deleted from `datumesh_schema_migrations`.
 //! * `a_home_of_0_7_1_is_proved_again_and_answers_99`: the new store migrates at the first question; `top` and `above` give 99,
 //!   twice; migration 19 is recorded; every receipt held before is unchanged byte for byte; the checks now handed out carry
-//!   the mark `1 <checked_seq> <checked_recorded>`.
+//!   the mark `3 <checked_seq> <checked_recorded>` (the joined line's generation).
 //! * `guard_a_trusted_moved_check_gives_the_old_figure`: the same rows with the column kept and the mark set to
-//!   `'1 ' || checked_seq || ' ' || checked_recorded` (a trusted check): the answer is the OLD figure 10. If it is not 10, the
+//!   `'3 ' || checked_seq || ' ' || checked_recorded` (a trusted check): the answer is the OLD figure 10. If it is not 10, the
 //!   rows are not the dangerous ones and the first test proves nothing (the engine's horizon rules,
 //!   `Req::row_fresh`/`inputs_hold`, may ask for more than checked_seq: then the UPDATE must be widened).
+//! * `a_mark_of_0_7_2_is_not_trusted_and_the_figure_is_proved_again`: the same rows with every mark set to
+//!   `'1 ' || checked_seq || ' ' || checked_recorded` (exactly what 0.7.2 writes, so 0.7.2 would trust it), and again on a
+//!   home of its own with a mark beginning `'2 '` (written only by a build between, never released): the joined line
+//!   trusts neither, so `top` and `above` give 99 at the first question and at the second, every receipt held before is
+//!   unchanged byte for byte, and the checks handed out afterwards carry the joined line's mark `3 ...`. The guard above
+//!   shows that the same rows do give 10 when the mark is trusted.
 
 mod common;
 
@@ -162,15 +168,15 @@ fn a_home_of_0_7_1_is_proved_again_and_answers_99() {
     assert!(marked >= 2, "a check with a mark for top and one for above ({marked})");
     let wrong: i64 = one(
         &dir,
-        "SELECT count(*) FROM computed_checks WHERE mark <> '' AND mark <> '1 ' || checked_seq || ' ' || checked_recorded",
+        "SELECT count(*) FROM computed_checks WHERE mark <> '' AND mark <> '3 ' || checked_seq || ' ' || checked_recorded",
     );
-    assert_eq!(wrong, 0, "every mark is `1 <checked_seq> <checked_recorded>`");
+    assert_eq!(wrong, 0, "every mark is `3 <checked_seq> <checked_recorded>`");
 }
 
 #[test]
 fn guard_a_trusted_moved_check_gives_the_old_figure() {
     let dir = moved_home();
-    sql(&dir, "UPDATE computed_checks SET mark = '1 ' || checked_seq || ' ' || checked_recorded");
+    sql(&dir, "UPDATE computed_checks SET mark = '3 ' || checked_seq || ' ' || checked_recorded");
     for f in ["top", "above"] {
         let v = get(&dir, &call(f, "id"));
         assert_eq!(
@@ -178,5 +184,38 @@ fn guard_a_trusted_moved_check_gives_the_old_figure() {
             "{f}: a trusted check moved over c 99 must give the OLD figure 10; if it does not, these rows are not the dangerous ones \
              and a_home_of_0_7_1_is_proved_again_and_answers_99 proves nothing (got {v})"
         );
+    }
+}
+
+#[test]
+fn a_mark_of_0_7_2_is_not_trusted_and_the_figure_is_proved_again() {
+    // `1` is what release 0.7.2 writes; `2` was written only by a build between, never released.
+    for generation in ["1", "2"] {
+        let dir = moved_home();
+        let set = format!("'{generation} ' || checked_seq || ' ' || checked_recorded");
+        sql(&dir, &format!("UPDATE computed_checks SET mark = {set}"));
+        let old: i64 = one(&dir, &format!("SELECT count(*) FROM computed_checks WHERE mark = {set}"));
+        assert!(old >= 2, "generation {generation}: the checks of top and above carry the mark just set ({old})");
+        let before = receipts(&dir);
+        for f in ["top", "above"] {
+            let t = call(f, "id");
+            assert_eq!(
+                get(&dir, &t),
+                "99",
+                "{f}: a check moved over c 99 with a mark of generation {generation} is not trusted by the joined line"
+            );
+            assert_eq!(get(&dir, &t), "99", "{f} asked again (generation {generation})");
+        }
+        let after = receipts(&dir);
+        for (h, b) in &before {
+            let held = after.iter().find(|(h2, _)| h2 == h).unwrap_or_else(|| panic!("receipt {h} is gone"));
+            assert!(held.1 == *b, "receipt {h} changed (generation {generation})");
+        }
+        // Rows of older versions of the figures may rightly keep their old mark: only the good ones are counted.
+        let good: i64 = one(
+            &dir,
+            "SELECT count(*) FROM computed_checks WHERE mark = '3 ' || checked_seq || ' ' || checked_recorded",
+        );
+        assert!(good >= 2, "generation {generation}: a good mark of the joined line for top and for above ({good})");
     }
 }
