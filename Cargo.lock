@@ -707,8 +707,7 @@ dependencies = [
 [[package]]
 name = "datumesh-http"
 version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e04092d9ee166b3ed22c13b1351d6ede06c2cb237d32b761af60a745ee49b18"
+source = "git+https://github.com/datumesh-com/datumesh-http?rev=06c71e32895497a63f36922fe66b17da9119d099#06c71e32895497a63f36922fe66b17da9119d099"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
@@ -3563,8 +3562,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "datumesh-http"
-version = "0.7.1"
-source = "git+https://github.com/datumesh-com/datumesh-http?rev=c3f4f00fcf7a693c669dd200ac5ce34395531174#c3f4f00fcf7a693c669dd200ac5ce34395531174"
