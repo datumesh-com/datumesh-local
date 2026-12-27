@@ -126,12 +126,12 @@ pub mod datumesh_local::config
 #[non_exhaustive] pub struct datumesh_local::config::Config
 pub datumesh_local::config::Config::aliases_file: std::path::PathBuf
 pub datumesh_local::config::Config::allowlist: alloc::vec::Vec<alloc::string::String>
+pub datumesh_local::config::Config::cache_mb: usize
 pub datumesh_local::config::Config::config_dir: std::path::PathBuf
 pub datumesh_local::config::Config::data_dir: std::path::PathBuf
 pub datumesh_local::config::Config::find_meshes: alloc::vec::Vec<alloc::string::String>
 pub datumesh_local::config::Config::forward_mesh: core::option::Option<alloc::string::String>
 pub datumesh_local::config::Config::host: alloc::string::String
-pub datumesh_local::config::Config::kept_mb: usize
 pub datumesh_local::config::Config::key_file: std::path::PathBuf
 pub datumesh_local::config::Config::licence: alloc::string::String
 pub datumesh_local::config::Config::offline: bool
@@ -150,8 +150,8 @@ pub fn datumesh_local::config::Config::clone(&self) -> Self
 impl core::fmt::Debug for datumesh_local::config::Config
 pub fn datumesh_local::config::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub const datumesh_local::config::DEFAULT_ALIASES: &str
+pub const datumesh_local::config::DEFAULT_CACHE_MB: usize
 pub const datumesh_local::config::DEFAULT_CONFIG: &str
-pub const datumesh_local::config::DEFAULT_KEPT_MB: usize
 pub fn datumesh_local::config::check_host(&str) -> core::result::Result<(), datumesh_local::Error>
 pub fn datumesh_local::config::default_dirs() -> core::result::Result<(std::path::PathBuf, std::path::PathBuf), datumesh_local::Error>
 pub fn datumesh_local::config::is_machine_host(&str) -> bool
@@ -443,12 +443,12 @@ impl core::marker::StructuralPartialEq for datumesh_local::BlobAnswer
 #[non_exhaustive] pub struct datumesh_local::Config
 pub datumesh_local::Config::aliases_file: std::path::PathBuf
 pub datumesh_local::Config::allowlist: alloc::vec::Vec<alloc::string::String>
+pub datumesh_local::Config::cache_mb: usize
 pub datumesh_local::Config::config_dir: std::path::PathBuf
 pub datumesh_local::Config::data_dir: std::path::PathBuf
 pub datumesh_local::Config::find_meshes: alloc::vec::Vec<alloc::string::String>
 pub datumesh_local::Config::forward_mesh: core::option::Option<alloc::string::String>
 pub datumesh_local::Config::host: alloc::string::String
-pub datumesh_local::Config::kept_mb: usize
 pub datumesh_local::Config::key_file: std::path::PathBuf
 pub datumesh_local::Config::licence: alloc::string::String
 pub datumesh_local::Config::offline: bool
@@ -684,7 +684,6 @@ pub fn datumesh_local::Resolver::revoke_licence(&self, &str) -> core::result::Re
 impl datumesh_local::Resolver
 pub fn datumesh_local::Resolver::aliases(&self) -> alloc::rcs::arc::Arc<datumesh_local::alias::AliasMap>
 pub fn datumesh_local::Resolver::blob_of(&self, &datumesh_local::Reply) -> core::result::Result<core::option::Option<datumesh_local::BlobAnswer>, datumesh_local::Error>
-pub fn datumesh_local::Resolver::check_figures(&self, datumesh_http::check_figures::Options, &[alloc::string::String]) -> core::result::Result<datumesh_http::check_figures::Report, datumesh_local::Error>
 pub fn datumesh_local::Resolver::config(&self) -> &datumesh_local::config::Config
 pub fn datumesh_local::Resolver::define(&self, &str, &[u8]) -> core::result::Result<datumesh_local::Defined, datumesh_local::Error>
 pub fn datumesh_local::Resolver::define_formula(&self, &str, &str, &datumesh_core::json::Value) -> core::result::Result<datumesh_local::Defined, datumesh_local::Error>
@@ -704,6 +703,7 @@ pub fn datumesh_local::Resolver::prefetch(&self, &str, core::option::Option<usiz
 pub fn datumesh_local::Resolver::publish(&self, &std::path::Path) -> core::result::Result<datumesh_http::publish::Published, datumesh_local::Error>
 pub fn datumesh_local::Resolver::publish_cells(&self, &std::path::Path) -> core::result::Result<datumesh_local::PublishedCells, datumesh_local::Error>
 pub fn datumesh_local::Resolver::quarantined(&self) -> core::result::Result<alloc::vec::Vec<datumesh_local::Quarantined>, datumesh_local::Error>
+pub fn datumesh_local::Resolver::recheck(&self, datumesh_http::recheck::Options, &[alloc::string::String]) -> core::result::Result<datumesh_http::recheck::Report, datumesh_local::Error>
 pub fn datumesh_local::Resolver::refresh(&self) -> core::result::Result<datumesh_local::Refreshed, datumesh_local::Error>
 pub fn datumesh_local::Resolver::reload_aliases(&self) -> core::result::Result<(), datumesh_local::Error>
 pub fn datumesh_local::Resolver::rotate_key(&self) -> core::result::Result<datumesh_local::Rotated, datumesh_local::Error>
