@@ -158,7 +158,7 @@ fn id(i: usize) -> String {
 
 const C: &str = "local/rowc";
 
-/// The rows world: class `rowc` (key `row`), stored `net` and `adj`, `total` = net + adj, `from: [net]`; R01..R09 have a net of
+/// The rows world: class `rowc` (key `row`), stored `net` and `adj`, `total` = net + adj, `objects_from: [net]`; R01..R09 have a net of
 /// 10 i and every one but R07 an adj of 1.
 fn rows(label: &str) -> Home {
     let h = home(label);
