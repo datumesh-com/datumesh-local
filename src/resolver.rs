@@ -1790,7 +1790,8 @@ impl Resolver {
         let mut last_binding: Option<(String, String, Option<String>)> = None;
         for c in cells {
             let Some(name) = c.get("cell").and_then(|x| x.get("fn")).and_then(Value::as_str) else { continue };
-            let Some(tx) = c.get("tx").and_then(Value::as_str) else { continue };
+            // A line without a tx was recorded at the clock of the publish: its version is the cell's latest.
+            let tx = c.get("tx").and_then(Value::as_str).unwrap_or(END);
             let fn_hash = match &last_binding {
                 Some((n, t, h)) if n == name && t == tx => h.clone(),
                 _ => {
