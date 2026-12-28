@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use datumesh_core::json::{self, Value};
-use datumesh_core::{Receipt, Type};
+use datumesh_core::{Cell, Receipt, Type, Withdrawal};
 use datumesh_engine::Engine;
 
 use crate::fetch::{cell_rest, host_of, Shared, END, START};
@@ -114,6 +114,50 @@ fn obj(m: Vec<(&str, Value)>) -> Value {
     Value::Object(m.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
+/// What a version's bytes are: a receipt, or a withdrawal (SPEC 8.1), which `import` refused until datumesh-local 0.7.2.
+enum Held {
+    Receipt(Receipt),
+    Withdrawal(Withdrawal),
+}
+
+impl Held {
+    fn from_json(bytes: &[u8]) -> datumesh_core::Result<Held> {
+        let v = json::parse(bytes)?;
+        if v.get("withdrawn").is_some() {
+            return Withdrawal::from_value(&v).map(Held::Withdrawal);
+        }
+        Receipt::from_value(&v).map(Held::Receipt)
+    }
+
+    fn signer_host(&self) -> &str {
+        match self {
+            Held::Receipt(r) => r.signer_host(),
+            Held::Withdrawal(w) => w.signer_host(),
+        }
+    }
+
+    fn key_id(&self) -> &str {
+        match self {
+            Held::Receipt(r) => r.key_id(),
+            Held::Withdrawal(w) => w.key_id(),
+        }
+    }
+
+    fn hash(&self) -> &str {
+        match self {
+            Held::Receipt(r) => r.hash(),
+            Held::Withdrawal(w) => w.hash(),
+        }
+    }
+
+    fn cell(&self) -> &Cell {
+        match self {
+            Held::Receipt(r) => r.cell(),
+            Held::Withdrawal(w) => w.cell(),
+        }
+    }
+}
+
 fn st(e: impl std::fmt::Display) -> Error {
     Error::Store(e.to_string())
 }
@@ -144,6 +188,46 @@ fn rebuild_manifest(s: &Shared, engine: &mut Option<Engine>, entry: &str, asof: 
 }
 
 impl Resolver {
+    /// The cells that this home's own recorded functions have in the store, under every definition their names have had. The
+    /// index does not know all of them: until datumesh-local 0.7.2 a line published without a `tx` was recorded and not
+    /// entered there, and the bundle left it out without a word. One that was withdrawn since is still not known here.
+    fn recorded_here(&self) -> Result<BTreeSet<String>, Error> {
+        let (s, store) = (&self.shared, &self.shared.store);
+        let mut found = BTreeSet::new();
+        for (name, host) in s.index.names()? {
+            if host != s.config.host {
+                continue;
+            }
+            let Some((ns, fn_name)) = name.rsplit_once('/') else { continue };
+            for fn_hash in store.bound_functions(&name, END).map_err(st)? {
+                let Some(d) = store.descriptor(&fn_hash).and_then(|b| json::parse(&b).ok()) else { continue };
+                if d.get("code").and_then(|c| c.get("lang")).and_then(Value::as_str) != Some("stored") {
+                    continue;
+                }
+                let args: Vec<(String, Value)> = match d.get("signature").and_then(|x| x.get("args")) {
+                    Some(Value::Object(a)) => a.iter().map(|(k, _)| (k.clone(), Value::String("*".into()))).collect(),
+                    _ => Vec::new(),
+                };
+                let single = args.is_empty();
+                let cell = obj(vec![
+                    ("args", Value::Object(args)),
+                    ("fn", Value::String(fn_name.to_string())),
+                    ("fn_hash", Value::String(fn_hash)),
+                    ("ns", Value::String(ns.to_string())),
+                ]);
+                if single {
+                    found.insert(Cell::from_value(&cell).map_err(st)?.id());
+                    continue;
+                }
+                let slice = datumesh_core::Slice::from_value(&cell).map_err(st)?;
+                for v in store.slice_values(&slice, END).map_err(st)? {
+                    found.insert(v.version.cell_id);
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// The bundle of everything held: names (bindings, descriptors), stored cells (every
     /// version), the receipts this machine answered with and their lineage (input receipts,
     /// manifests), blobs held for those values, forwarded answers, and the key documents of
@@ -166,10 +250,12 @@ impl Resolver {
         let mut receipts: Vec<String> = Vec::new();
         let mut seen = BTreeSet::new();
         let mut versions = Vec::new();
-        for c in s.index.cells()? {
-            for v in store.versions(&c.cell_id, START, END).map_err(st)? {
+        let mut cell_ids: BTreeSet<String> = s.index.cells()?.into_iter().map(|c| c.cell_id).collect();
+        cell_ids.extend(self.recorded_here()?);
+        for cell_id in cell_ids {
+            for v in store.versions(&cell_id, START, END).map_err(st)? {
                 versions.push(obj(vec![
-                    ("cell_id", Value::String(c.cell_id.clone())),
+                    ("cell_id", Value::String(cell_id.clone())),
                     ("receipt", Value::String(v.receipt_hash.clone())),
                     ("tx", Value::String(v.tx.clone())),
                 ]));
@@ -393,7 +479,7 @@ impl Resolver {
         // are kept aside.
         let mut stored = BTreeSet::new();
         for text in strs("receipts") {
-            let r = match Receipt::from_json(text.as_bytes()) {
+            let r = match Held::from_json(text.as_bytes()) {
                 Ok(r) => r,
                 Err(e) => {
                     out.failed.push(format!("receipt: {e}"));
@@ -408,10 +494,12 @@ impl Resolver {
                 out.quarantined.push(r.hash().to_string());
                 continue;
             }
-            // A value is of its function's type (8.1): the descriptors are stored above.
-            if let Err(e) = s.check_value(&r) {
-                out.failed.push(format!("receipt {}: {}: {}", r.hash(), e.code.as_str(), e.detail));
-                continue;
+            // A value is of its function's type (8.1): the descriptors are stored above. A withdrawal has none.
+            if let Held::Receipt(r) = &r {
+                if let Err(e) = s.check_value(r) {
+                    out.failed.push(format!("receipt {}: {}: {}", r.hash(), e.code.as_str(), e.detail));
+                    continue;
+                }
             }
             match store.put_receipt(text.as_bytes()) {
                 Ok(h) => {
@@ -452,7 +540,7 @@ impl Resolver {
             if !stored.contains(&h) {
                 continue;
             }
-            let r = match store.receipt(&h).map(|b| Receipt::from_json(&b)) {
+            let r = match store.receipt(&h).map(|b| Held::from_json(&b)) {
                 Some(Ok(r)) => r,
                 _ => continue,
             };
