@@ -71,7 +71,7 @@ fn get_says_what_the_checks_say_in_each_case() {
     }
     // The short names of this machine, and the option after the request.
     let (out, err) = h.ok(&["get", r#"local/ledger("1200").balance()"#, "--checks"]);
-    assert_eq!(value_of(&out), "1557");
+    assert_eq!(value_of(&asked(&out)), "1557");
     of_1200(NS).told(&words(&out, &err), "an object's method");
 }
 
@@ -221,8 +221,8 @@ fn whatif_without_the_option_gives_exactly_its_old_answer() {
     }
 }
 
-/// In JSON the checks stand beside what is printed without them, one for each figure in their order, and nothing else changes. The
-/// envelope that `get` prints has none of it.
+/// In JSON the checks stand beside what is printed without them, one for each figure in their order, and nothing else changes. `get`
+/// prints the two side by side, the envelope byte for byte as without the option.
 #[test]
 fn in_json_the_checks_stand_beside_the_answer() {
     let h = Home::new("lck-json");
@@ -232,11 +232,12 @@ fn in_json_the_checks_stand_beside_the_answer() {
     };
     let (one, two) = (balance("1200"), balance("1000"));
     for call in [&one, &two] {
-        assert_eq!(
-            line(&["get", "--checks", call]),
-            line(&["get", call]),
-            "{call}: the envelope is what it is without"
-        );
+        let (plain, _) = h.ok(&["get", call]);
+        let (out, _) = h.ok(&["get", "--checks", call]);
+        assert_eq!(out.lines().count(), 1, "{call}: one line for the request: {out}");
+        assert_eq!(asked(&out), plain.trim_end(), "{call}: the envelope is the line without the option");
+        let said = if call == &one { of_1200(NS) } else { agreed(4) };
+        said.is_member(beside(&parse(out.trim_end()), call), call);
     }
     let formula = format!("{one} * 2");
     let (plain, asked) = (line(&["calc", &formula]), line(&["calc", "--checks", &formula]));
@@ -289,7 +290,7 @@ fn without_the_option_nothing_of_it_is_printed_before_and_after_it_was_asked() {
     let before = plain();
     for c in &calls {
         let (out, _) = h.ok(&["get", "--checks", c]);
-        assert!(value_of(&out).len() > 1);
+        assert!(value_of(&asked(&out)).len() > 1);
     }
     assert_eq!(plain(), before, "the same words after the checks were asked");
 }
@@ -313,7 +314,12 @@ fn a_figure_without_a_value_has_no_line_about_checks() {
         let without: Vec<&str> = args.iter().copied().filter(|a| *a != "--checks").collect();
         let (plain_code, plain_out, plain_err) = h.run(&without);
         assert_ne!(code, 0, "{args:?}: {out}");
-        assert_eq!((code, &out, &err), (plain_code, &plain_out, &plain_err), "{args:?}: as without the option");
+        // `get` prints the envelope in its place, alone.
+        let want = match args[0] {
+            "get" => format!("{{\"envelope\":{}}}\n", plain_out.trim_end()),
+            _ => plain_out,
+        };
+        assert_eq!((code, &out, &err), (plain_code, &want, &plain_err), "{args:?}: as without the option");
         silent(&out, &err, "no figure");
     }
     let (_, out, err) = h.run(&cases[0]);

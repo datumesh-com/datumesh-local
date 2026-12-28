@@ -68,6 +68,12 @@ impl OtherMeshes for There {
         class_of(fn_name).is_some_and(|(class, _)| !matches!(s.held_class(class, asof.unwrap_or(END)), Ok(Some(_))))
     }
 
+    fn theirs(&self, fn_name: &str) -> bool {
+        // A host that cannot be asked now: what is held here of its classes is looked at here.
+        let (s, host) = (&self.0, host_of(fn_name));
+        s.is_files_host(host) || (!is_unrooted(host) && s.may_fetch(host).is_ok())
+    }
+
     fn checks(&self, cell: &Cell, asof: Option<&str>) -> Result<Checks, Unsaid> {
         let s = &self.0;
         let host = host_of(&cell.ns).to_string();

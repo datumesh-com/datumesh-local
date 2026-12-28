@@ -1374,6 +1374,7 @@ fn run_inner(
                 Value::Object(vec![
                     ("bindings".into(), s(im.bindings.to_string())),
                     ("blobs".into(), s(im.blobs.to_string())),
+                    ("classes".into(), s(im.classes.to_string())),
                     ("computed".into(), s(im.computed.to_string())),
                     ("descriptors".into(), s(im.descriptors.to_string())),
                     ("failed".into(), list(&im.failed)),

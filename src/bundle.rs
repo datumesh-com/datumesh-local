@@ -12,6 +12,10 @@
 //! It is refused for this machine's own host, whose documents are never merged. Receipts signed
 //! under rooted namespaces verify normally.
 //!
+//! A class travels with its bindings, every class it is built on and its methods' descriptors (`classes`,
+//! `class_bindings`), so its methods are bound and its checks known where the bundle is imported. A program that does not
+//! know the two members reads the rest.
+//!
 //! The format is one JSON object (canonical JSON), `"bundle": "datumesh-local/1"`; byte
 //! strings (receipts, descriptors, key documents, manifests, envelopes) are kept as JSON
 //! strings of their exact text, blobs in base64.
@@ -19,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use datumesh_core::json::{self, Value};
-use datumesh_core::{Receipt, Type};
+use datumesh_core::{ClassDescriptor, Receipt, Type};
 use datumesh_engine::Engine;
 
 use crate::fetch::{cell_rest, host_of, Shared, END, START};
@@ -46,6 +50,8 @@ pub struct Imported {
     pub descriptors: usize,
     /// Names bound.
     pub bindings: usize,
+    /// Classes bound, with their methods.
+    pub classes: usize,
     /// Manifests stored.
     pub manifests: usize,
     /// Blobs stored.
@@ -143,8 +149,28 @@ fn rebuild_manifest(s: &Shared, engine: &mut Option<Engine>, entry: &str, asof: 
     }
 }
 
+/// Puts in `classes` the class `hash`, by its hash, and every class it is built on, and in `descriptors` the functions of
+/// their methods.
+fn with_parents(
+    s: &Shared,
+    hash: &str,
+    classes: &mut BTreeMap<String, String>,
+    descriptors: &mut BTreeSet<String>,
+) -> Result<(), Error> {
+    let mut next = Some(hash.to_string());
+    while let Some(hash) = next.take().filter(|h| !classes.contains_key(h)) {
+        // A parent of another host may be known by its hash alone.
+        let Some(bytes) = s.store.class(&hash).map_err(st)? else { break };
+        let class = ClassDescriptor::from_json(&bytes).map_err(st)?;
+        descriptors.extend(class.methods.values().cloned());
+        classes.insert(hash, String::from_utf8_lossy(&bytes).into_owned());
+        next = class.parent;
+    }
+    Ok(())
+}
+
 impl Resolver {
-    /// The bundle of everything held: names (bindings, descriptors), stored cells (every
+    /// The bundle of everything held: names (bindings, descriptors), classes (every binding), stored cells (every
     /// version), the receipts this machine answered with and their lineage (input receipts,
     /// manifests), blobs held for those values, forwarded answers, and the key documents of
     /// every signer (this machine's own included).
@@ -160,6 +186,24 @@ impl Resolver {
                     ("fn_hash", Value::String(b.fn_hash)),
                     ("name", Value::String(name)),
                     ("since", Value::String(b.tx)),
+                ]));
+            }
+        }
+        // The classes: every binding of each that is bound now, so that a read as of an earlier instant means the class of then.
+        let mut history: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
+        for (name, since, hash) in store.class_bindings_from(START).map_err(st)? {
+            history.entry(name).or_default().push((since, hash));
+        }
+        let (mut classes, mut class_bindings) = (BTreeMap::new(), Vec::new());
+        for (name, bindings) in history {
+            // Those since it was closed last, for which a bundle has no word: none for one that is closed now.
+            let open = bindings.iter().rposition(|(_, hash)| hash.is_none()).map_or(0, |at| at + 1);
+            for (since, hash) in bindings.into_iter().skip(open).filter_map(|(since, h)| Some((since, h?))) {
+                with_parents(s, &hash, &mut classes, &mut descriptors)?;
+                class_bindings.push(obj(vec![
+                    ("class_hash", Value::String(hash)),
+                    ("name", Value::String(name.clone())),
+                    ("since", Value::String(since)),
                 ]));
             }
         }
@@ -295,6 +339,8 @@ impl Resolver {
             ("bindings", Value::Array(bindings)),
             ("blobs", Value::Object(blobs.into_iter().map(|(k, v)| (k, Value::String(v))).collect())),
             ("bundle", Value::String(FORMAT.into())),
+            ("class_bindings", Value::Array(class_bindings)),
+            ("classes", Value::Array(classes.into_values().map(Value::String).collect())),
             ("computed", Value::Array(computed)),
             ("descriptors", Value::Array(descriptor_values)),
             ("exported_at", Value::String(s.now())),
@@ -369,6 +415,8 @@ impl Resolver {
                 Err(e) => out.failed.push(format!("descriptor: {e}")),
             }
         }
+        // Before the functions: a class binds its methods from each of its own instants on.
+        self.import_classes(&strs("classes"), &arr("class_bindings"), &trusted, &now, &mut out)?;
         let mut bindings = arr("bindings");
         bindings.sort_by(|a, b| a.get("since").and_then(Value::as_str).cmp(&b.get("since").and_then(Value::as_str)));
         for b in bindings {
@@ -501,6 +549,64 @@ impl Resolver {
             out.forwarded += 1;
         }
         mesh.clear_memo();
+        mesh.engine().clear_kept();
         Ok(out)
+    }
+
+    /// The classes of a bundle, and their bindings in the order of their time, each with its methods. As with a function's
+    /// name, what is bound here to another class stays, but for a trusted machine's own class that the bundle's history
+    /// goes on from.
+    fn import_classes(
+        &self,
+        classes: &[String],
+        bindings: &[Value],
+        trusted: &BTreeSet<String>,
+        now: &str,
+        out: &mut Imported,
+    ) -> Result<(), Error> {
+        let s = &self.shared;
+        for c in classes {
+            if let Err(e) = s.store.put_class(c.as_bytes()) {
+                out.failed.push(format!("class: {e}"));
+            }
+        }
+        // By name, each binding's time and class.
+        let mut history: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for b in bindings {
+            let g = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            history.entry(g("name")).or_default().push((g("since"), g("class_hash")));
+        }
+        for (name, mut theirs) in history {
+            theirs.sort();
+            if let Some(held) = s.store.resolve_class_binding(&name, END).map_err(st)? {
+                let is_last = theirs.last().is_some_and(|(_, hash)| *hash == held.class_hash);
+                let known = theirs.iter().position(|(since, hash)| *since == held.tx && *hash == held.class_hash);
+                match known.filter(|_| trusted.contains(host_of(&name))) {
+                    _ if is_last => {
+                        s.index.hold_name(&name, host_of(&name), now)?;
+                        continue;
+                    }
+                    Some(at) => drop(theirs.drain(..=at)),
+                    None => {
+                        out.failed
+                            .push(format!("{name}: bound here to another class; the bundle's binding is not taken"));
+                        continue;
+                    }
+                }
+            }
+            // The last is what the name means now. An earlier one may be older than what is held of a method.
+            let mut last = Ok(());
+            for (since, hash) in theirs {
+                last = s.store.bind_class(&name, &hash, &since);
+            }
+            match last {
+                Ok(()) => {
+                    out.classes += 1;
+                    s.index.hold_name(&name, host_of(&name), now)?;
+                }
+                Err(e) => out.failed.push(format!("bind class {name}: {e}")),
+            }
+        }
+        Ok(())
     }
 }

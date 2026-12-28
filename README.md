@@ -358,7 +358,7 @@ Not agreed: 3 of 2200. 40 not checked, 5 explained.
 - **Another host's cells** are asked for at that host. When it cannot be reached or may not be, or is a host of plain files, each of its
   functions counts as one not checked, unless its class is held here or it can be no method of a class. In a what-if no other host is asked.
 - It costs a look at everything below the figure that has a check, each time, and the checks themselves the first time.
-- `export` carries no classes, so none of their checks: ask in the home where the class is defined.
+- `export` carries the classes, so an imported figure has its checks where the bundle is imported.
 
 ## What-if: several figures under one change
 
@@ -459,7 +459,7 @@ by another process.
 
 ## Export and import
 
-`export` writes the working set as one JSON bundle (`datumesh-local/1`): names, descriptors,
+`export` writes the working set as one JSON bundle (`datumesh-local/1`): names, classes, descriptors,
 every version of held cells, the receipts this machine answered with and their lineage,
 blobs, forwarded answers, and every signer's key document, this machine's included. `import`
 verifies every receipt again. Signed (rooted) receipts answer with identical bytes; a receipt

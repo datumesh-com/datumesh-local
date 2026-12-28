@@ -81,6 +81,7 @@ pub mod datumesh_local::bundle
 #[non_exhaustive] pub struct datumesh_local::bundle::Imported
 pub datumesh_local::bundle::Imported::bindings: usize
 pub datumesh_local::bundle::Imported::blobs: usize
+pub datumesh_local::bundle::Imported::classes: usize
 pub datumesh_local::bundle::Imported::computed: usize
 pub datumesh_local::bundle::Imported::descriptors: usize
 pub datumesh_local::bundle::Imported::failed: alloc::vec::Vec<alloc::string::String>
@@ -518,6 +519,7 @@ impl core::marker::StructuralPartialEq for datumesh_local::Found
 #[non_exhaustive] pub struct datumesh_local::Imported
 pub datumesh_local::Imported::bindings: usize
 pub datumesh_local::Imported::blobs: usize
+pub datumesh_local::Imported::classes: usize
 pub datumesh_local::Imported::computed: usize
 pub datumesh_local::Imported::descriptors: usize
 pub datumesh_local::Imported::failed: alloc::vec::Vec<alloc::string::String>

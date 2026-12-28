@@ -290,9 +290,21 @@ impl Home {
     /// `get --checks`: the figure is `value`, and what is told is `said`.
     pub fn says(&self, call: &str, value: &str, said: &Said, what: &str) {
         let (out, err) = self.ok(&["get", "--checks", call]);
-        assert_eq!(value_of(&out), value, "{what}: {call}: {out}");
+        assert_eq!(value_of(&asked(&out)), value, "{what}: {call}: {out}");
+        said.is_member(beside(&parse(out.trim_end()), what), what);
         said.told(&words(&out, &err), &format!("{what}: {call}"));
     }
+}
+
+/// The envelope in the line of `get --checks`, `{"checks": ..., "envelope": ...}`, as it is written there. The first member is not there
+/// for an answer without a value, and where the checks are not known.
+pub fn asked(out: &str) -> String {
+    let line = out.lines().next().unwrap_or_else(|| panic!("nothing on standard output"));
+    let v = parse(line);
+    let envelope = jcs(v.get("envelope").unwrap_or_else(|| panic!("no envelope: {line}")));
+    let checks = v.get("checks").map(|c| format!(r#""checks":{},"#, jcs(c))).unwrap_or_default();
+    assert_eq!(line, format!(r#"{{{checks}"envelope":{envelope}}}"#), "the two members and no other");
+    envelope
 }
 
 /// The value of the envelope at the head of a `get`'s output.

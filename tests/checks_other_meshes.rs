@@ -5,8 +5,8 @@
 //! 1. a mesh that says its checks: its figure asked here, and a figure here over it; its calls as it names them; a change there;
 //! 2. one that did not look at everything: `(not all looked at)`, and never agreed;
 //! 3. one of before, that refuses the question; one that is not reached: the figure is given, and it is not checked;
-//! 4. export, and import into another home: what is said there is what was said here, or that it is not checked, never that there is
-//!    no check or that all agree when it is not known; a second import brings the change.
+//! 4. export, and import into another home: the classes come with the figures, so the checks are worked out there and say what they
+//!    said here; a second import brings the change; a class name that is bound there to another class stays, and the import says so.
 
 #![cfg(unix)]
 
@@ -44,7 +44,7 @@ fn ask(home: &Path, more: &[&str], call: &str) -> (String, Vec<String>) {
     args.extend(["get", "--checks", call]);
     let (code, out, err) = dm(home, &args);
     assert_eq!(code, 0, "{args:?}\n{out}\n{err}");
-    (value_of(&out), words(&out, &err))
+    (value_of(&asked(&out)), words(&out, &err))
 }
 
 // ---- 1. a mesh that says it ------------------------------------------------------------------------------------------------------------
@@ -124,9 +124,10 @@ fn unknown(home: &Path, more: &[&str], call: &str, what: &str) {
     args.extend(["get", "--checks", call]);
     let (code, out, err) = dm(home, &args);
     assert_eq!(code, 0, "{what}: {call}: {out}\n{err}");
-    let value = value_of(&out);
+    let answer = asked(&out);
+    let value = value_of(&answer);
     assert!(value == "30" || value == "1557", "{what}: {call}: {value}");
-    let envelope = parse(out.lines().next().unwrap());
+    let envelope = parse(&answer);
     let signer = common::s(envelope.get("receipt").unwrap(), "computed_by");
     let here = signer.starts_with(&format!("{NS}#"));
     assert!(here || !call.starts_with(NS), "{what}: {call}: a figure of this home is worked out here: {signer}");
@@ -186,23 +187,10 @@ fn a_figure_that_is_held_while_its_mesh_is_not_reached_is_not_checked() {
 const T0: &str = "2026-11-15T10:00:00.000000Z";
 const T1: &str = "2026-12-01T10:00:00.000000Z";
 const T2: &str = "2026-12-05T10:00:00.000000Z";
-
-/// An import carries no classes for now. One line: something is not checked, or the mesh that gave the figure does not say.
-fn not_known(lines: &[String], what: &str) {
-    assert_eq!(lines.len(), 1, "{what}: {lines:?}");
-    assert!(lines[0] == NOT_KNOWN || lines[0].starts_with("Not checked: "), "{what}: {lines:?}");
-}
-
-/// `lines` is what `said` says, or that nothing is known of it.
-fn as_there_or_not_known(lines: &[String], said: &Said, what: &str) {
-    if lines != said.exact() {
-        not_known(lines, what);
-    }
-    eprintln!("checks_other_meshes: {what}: {lines:?}");
-}
+const T3: &str = "2026-12-06T10:00:00.000000Z";
 
 #[test]
-fn an_imported_figure_says_what_was_said_or_that_it_is_not_checked() {
+fn an_imported_figure_says_what_its_checks_say_worked_out_here() {
     let (dir, files) = (TempDir::new("lco-export"), TempDir::new("lco-export-files"));
     let mut c = Config::in_dir(dir.path()).unwrap();
     c.offline = true;
@@ -233,22 +221,41 @@ fn an_imported_figure_says_what_was_said_or_that_it_is_not_checked() {
 
     let other = TempDir::new("lco-import");
     let key = a.key_id().to_string();
-    let import = |bundle: &[u8]| {
-        let b = open(other.path());
-        let im = b.import(bundle, std::slice::from_ref(&key)).unwrap();
-        assert!(im.failed.is_empty(), "{:?}", im.failed);
+    // `import`, by the command: its report, and what it says besides.
+    let import = |name: &str, bundle: &[u8]| {
+        let file = files.path().join(name);
+        std::fs::write(&file, bundle).unwrap();
+        let (code, out, err) = dm(other.path(), &["--offline", "import", &file.to_string_lossy(), "--trust-key", &key]);
+        assert_eq!(code, 0, "{name}: {out}\n{err}");
+        (parse(out.lines().next().unwrap()), format!("{out}{err}"))
     };
     let here = |account: &str, value: &str, said: &Said, what: &str| {
         let (got, lines) = ask(other.path(), &["--offline"], &of(LAPTOP, "ledger/balance", account));
         assert_eq!(got, value, "{what}: {account}");
-        as_there_or_not_known(&lines, said, &format!("{what}: {account}"));
+        said.told(&lines, &format!("{what}: {account}"));
     };
-    import(&first);
+    let described = || {
+        let (code, out, err) = dm(other.path(), &["--offline", "describe", &format!("{LAPTOP}/ledger")]);
+        assert_eq!(code, 0, "{out}\n{err}");
+        let class = parse(out.lines().next().unwrap());
+        assert!(jcs(&class).contains(r#""checked_by":{"movement":["bank_agrees"]}"#), "{out}");
+        common::s(&class, "class_hash")
+    };
+    let (report, _) = import("1.json", &first);
+    assert_eq!(common::s(&report, "classes"), "3", "ledger, vat and tax_ledger: {}", jcs(&report));
+    let class = described();
     here("1200", "1557", &of_1200(LAPTOP), "the first import");
     here("1000", "30", &agreed(4), "the first import");
-    import(&second);
+    import("2.json", &second);
     here("1000", "30", &broken, "the second import");
     here("1200", "1557", &of_1200(LAPTOP), "the second import");
+    // The class is another one there now, without a check. Here its name is bound, and stays.
+    clock.set(T3);
+    a.define_class(&format!("{LAPTOP}/ledger"), ledger(LAPTOP, false).as_bytes()).unwrap();
+    let (report, all) = import("3.json", &a.export().unwrap());
+    assert!(all.contains(&format!("{LAPTOP}/ledger")), "the import names the class that it did not bind: {all}");
+    assert_eq!(described(), class, "the class is the one it was: {}", jcs(&report));
+    here("1000", "30", &broken, "the third import");
     // The figures and their receipts verify there as before, asked with the checks or without.
     let (code, out, err) = dm(other.path(), &["--offline", "get", &of(LAPTOP, "ledger/balance", "1000")]);
     assert_eq!(code, 0, "{err}");
