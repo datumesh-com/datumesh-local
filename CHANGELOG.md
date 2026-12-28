@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased: old totals in a published folder
+
+- **Fixed: `publish --to-folder` could leave an old total in the folder**, from 0.7.0 to 0.7.2, at the second publish and later:
+  - a total over a list that held exactly one row did not see a second one;
+  - a total over a list of worked-out figures did not see a change in the rows below them.
+- **A folder that is wrong comes right at its next publish.** `check-folder` could not show it: every receipt was true for its own time.
+
 ## Unreleased: a formula that stops (SPEC 15.12; provisional)
 
 Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh-formula and datumesh-http with the word `stop`.
