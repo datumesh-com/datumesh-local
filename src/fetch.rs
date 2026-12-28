@@ -58,6 +58,10 @@ pub(crate) struct Shared {
     /// The other hosts' classes whose checks were asked for (16.10): a class is asked for again after a minute, and after
     /// `refresh`.
     pub(crate) classes: datumesh_http::checks::ClassesThere,
+    /// The meshes of which this process said that their what-ifs follow an older rule.
+    pub(crate) older_rule: std::sync::Mutex<HashSet<String>>,
+    /// What there is to say beside the next answer that a person reads ([`Resolver::take_notes`](crate::Resolver)).
+    pub(crate) notes: std::sync::Mutex<Vec<String>>,
 }
 
 /// The host of a function name or a URI rest.
@@ -417,6 +421,8 @@ thread_local! {
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
     /// The instant the evaluation in progress reads at (the request's as-of), if it has one.
     static EVAL_AT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The cells that the scenario in progress changes, by cell id.
+    static CHANGED: RefCell<Option<Arc<HashSet<String>>>> = const { RefCell::new(None) };
     /// The function a receipt was last checked against (`Shared::check_value`), by its hash: a slice's are all one's.
     static RETURNS: RefCell<Option<(String, std::rc::Rc<datumesh_core::FunctionDescriptor>)>> = const { RefCell::new(None) };
 }
@@ -428,6 +434,19 @@ pub(crate) fn with_eval_at<T>(at: Option<String>, f: impl FnOnce() -> T) -> T {
     let out = f();
     EVAL_AT.with(|c| *c.borrow_mut() = saved);
     out
+}
+
+/// Runs `f`, a scenario that changes the cells `ids`: what another mesh has recorded for them is not asked.
+pub(crate) fn with_changed<T>(ids: Arc<HashSet<String>>, f: impl FnOnce() -> T) -> T {
+    let saved = CHANGED.with(|c| c.replace(Some(ids)));
+    let out = f();
+    CHANGED.with(|c| *c.borrow_mut() = saved);
+    out
+}
+
+/// Whether the scenario in progress, if there is one, changes the cell `id`.
+fn is_changed(id: &str) -> bool {
+    CHANGED.with(|c| c.borrow().as_ref().is_some_and(|ids| ids.contains(id)))
 }
 
 /// The instant the evaluation in progress reads at, if it has one.
@@ -470,6 +489,15 @@ pub(crate) fn cell_rest(cell: &Cell) -> String {
 impl Shared {
     pub(crate) fn now(&self) -> String {
         self.clock.now()
+    }
+
+    /// Says once in this process that the what-ifs of `host` follow the rule of before `whatif: every_list` (9.6).
+    pub(crate) fn tell_older_rule(&self, host: &str) {
+        if self.older_rule.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string()) {
+            self.notes.lock().unwrap_or_else(|p| p.into_inner()).push(format!(
+                "{host} follows an older rule for what-ifs: a changed row may be missing from some of its totals."
+            ));
+        }
     }
 
     /// Whether the latest version of a cell is held and is the latest read: a stored latest that came from a read as of
@@ -1383,6 +1411,22 @@ impl Shared {
         Ok(())
     }
 
+    /// Another mesh's list `fn_name(args)`, whole: fetched and kept when it is not held. The cells kept.
+    pub(crate) fn hold_list(&self, fn_name: &str, args: &Args) -> Result<Vec<String>, Stop> {
+        let pattern: SlicePattern = args
+            .iter()
+            .map(|(k, a)| (k.clone(), if let Arg::Value(v) = a { Pattern::Value(v.clone()) } else { Pattern::Open }))
+            .collect();
+        let whole = slice_rest(fn_name, &pattern);
+        if self.index.slice_held(&whole).map_err(|e| Stop::Unavailable(format!("index: {e}")))? {
+            return Ok(Vec::new());
+        }
+        let need = Need { fn_name: fn_name.to_string(), pattern, key: whole.clone(), whole, interval: false };
+        let mut acc = Ctx::default();
+        self.fetch_need(&need, &mut acc)?;
+        self.keep_slices(&acc.pending).map_err(Stop::Remote)
+    }
+
     /// The evaluation `run` as an answer (item 12): a run that needs a slice fetches it and runs again; a run
     /// that read fetched members is run again once they are kept, so the engine records the inputs it read from
     /// the store; the last run's context is returned, with the cells kept on the way.
@@ -1591,14 +1635,15 @@ impl Through<'_> {
 
     /// A foreign stored cell not held: fetched when allowed.
     fn cell(&mut self, fn_name: &str, args: &Args) -> Result<(), EvalError> {
-        self.cell_of(fn_name, None, args)
+        self.cell_of(fn_name, None, args, false)
     }
 
     /// A foreign stored cell not held: fetched when allowed. `pinned` is the function hash of a pinned read
     /// (`super`, 16.3), whose cell is that function's, whatever the name is bound to now: the descriptor is the
     /// store's by that hash (one that is not stored is the engine's to refuse), no binding is looked at or
-    /// imported, and a receipt of another function hash is refused.
-    fn cell_of(&mut self, fn_name: &str, pinned: Option<&str>, args: &Args) -> Result<(), EvalError> {
+    /// imported, and a receipt of another function hash is refused. A cell the scenario in progress changes is not fetched,
+    /// unless its `versions` are read, which stay as recorded.
+    fn cell_of(&mut self, fn_name: &str, pinned: Option<&str>, args: &Args, versions: bool) -> Result<(), EvalError> {
         let host = host_of(fn_name).to_string();
         if is_unrooted(&host) {
             return Ok(());
@@ -1624,6 +1669,9 @@ impl Through<'_> {
                 return Ok(());
             }
             let cell = Cell { ns: ns.to_string(), fn_name: f.to_string(), fn_hash, args: args.clone() };
+            if !versions && is_changed(&cell.id()) {
+                return Ok(());
+            }
             let held = match &at {
                 Some(t) => self
                     .shared
@@ -1713,7 +1761,7 @@ impl Inputs for Through<'_> {
     }
 
     fn read_pinned(&mut self, fn_name: &str, fn_hash: &str, args: &Args) -> Result<Input, EvalError> {
-        self.cell_of(fn_name, Some(fn_hash), args)?;
+        self.cell_of(fn_name, Some(fn_hash), args, false)?;
         let i = self.inner.read_pinned(fn_name, fn_hash, args)?;
         self.shared.gate_check(&self.function, &mut *self.inner, &i.receipt_hash)?;
         Ok(i)
@@ -1730,13 +1778,14 @@ impl Inputs for Through<'_> {
         self.reach_list(fn_name, pattern)?;
         let members = self.inner.read_slice(fn_name, pattern)?;
         let mut members = self.gated(members)?;
-        // The fetched members the pattern takes (not held: the store's are read above).
+        // The fetched members the pattern takes (not held: the store's are read above); of a cell the scenario changes it
+        // is the scenario's word, above, that counts.
         let fetched: Vec<Receipt> = noted(|c| {
             c.pending
                 .iter()
                 .filter(|p| p.fn_name == fn_name)
                 .flat_map(|p| p.members.iter())
-                .filter(|r| matches_pattern(pattern, &r.cell().args))
+                .filter(|r| matches_pattern(pattern, &r.cell().args) && !is_changed(&r.cell().id()))
                 .cloned()
                 .collect()
         })
@@ -1797,7 +1846,7 @@ impl Inputs for Through<'_> {
     }
 
     fn read_versions(&mut self, fn_name: &str, args: &Args, from: &str, to: &str) -> Result<Vec<Input>, EvalError> {
-        self.cell(fn_name, args)?;
+        self.cell_of(fn_name, None, args, true)?;
         let vs = self.inner.read_versions(fn_name, args, from, to)?;
         self.shared.gate_check_all(&self.function, &mut *self.inner, vs.iter().map(|i| i.receipt_hash.as_str()))?;
         Ok(vs)
@@ -1832,7 +1881,7 @@ impl Inputs for Through<'_> {
 
 /// Whether a stored descriptor's `code.lang` is `stored`: read from the JSON, so that a Python function's, which a
 /// build without the `python` feature does not parse, is not taken for a stored one.
-fn is_stored_descriptor(bytes: &[u8]) -> bool {
+pub(crate) fn is_stored_descriptor(bytes: &[u8]) -> bool {
     json::parse(bytes)
         .ok()
         .is_some_and(|d| d.get("code").and_then(|c| c.get("lang")).and_then(Value::as_str) == Some("stored"))

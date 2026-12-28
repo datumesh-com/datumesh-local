@@ -3,17 +3,25 @@
 //! (`Engine::whatif`, E1 and E2). Any other cell is asked of its mesh's `whatif` endpoint (spec-0.6.0
 //! 5.9), and the answer is checked against the request with core's `check_answer`. Nothing is
 //! stored, signed or memoised in either case, and the answer carries no receipt.
+//!
+//! A scenario is the answer the books would give if the change were recorded. The cells given a value that are not recorded
+//! are named in the answer (`new_cells`, provisional). A mesh whose document does not say that its what-ifs follow this
+//! rule is told of once.
+
+use std::cell::OnceCell;
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use datumesh_core::json::{self, Value};
 use datumesh_core::{
     check_answer, lexical, Answer, Arg, Args, Cell, CellRef, Checks, Keys, Request, Scalar, Scenario, Slice, Type,
 };
-use datumesh_engine::{EngineError, Figure, ListMissed, Overrides, ScenarioAnswer, Solve};
+use datumesh_engine::{EngineError, Figure, Overrides, ScenarioAnswer, Solve};
 
 use crate::calc::{js, number_of, obj, split_page, PAGE};
-use crate::checks::{Answered, Said};
+use crate::checks::{Answered, Ask, Said};
 use crate::computed_slice::{next_page, LeftOut};
-use crate::fetch::{host_of, END};
+use crate::fetch::{host_of, with_changed, END};
 use crate::gate::is_unrooted;
 use crate::resolver::{call_form, call_form_of, client_error, is_slice_page, stop_of, stopped_error};
 use crate::{Error, Resolver};
@@ -116,6 +124,57 @@ impl Ov {
             Ov::Value { cell, .. } => cell.cell.id(),
             Ov::Slice { id, .. } => id.clone(),
         }
+    }
+}
+
+/// The most cells `new_cells` names.
+const MOST_NAMED: usize = 10;
+
+/// The change a `whatif` asks for: its overrides, resolved.
+pub(crate) struct Change {
+    /// As they were written.
+    ovs: Vec<Ov>,
+    /// In the canonical order (5.9): as the answer lists them.
+    canonical: Vec<Ov>,
+    /// The calls of the cells given a value that are not recorded, once an answer said which.
+    new_cells: OnceCell<Vec<String>>,
+}
+
+impl Change {
+    fn new(ovs: Vec<Ov>) -> Change {
+        let mut canonical = ovs.clone();
+        for o in &mut canonical {
+            if let Ov::Slice { add, remove, .. } = o {
+                add.sort_by_cached_key(|(r, _)| r.cell.id());
+                remove.sort_by_cached_key(|r| r.cell.id());
+            }
+        }
+        canonical.sort_by_cached_key(Ov::id);
+        Change { ovs, canonical, new_cells: OnceCell::new() }
+    }
+
+    /// The cells it gives a value, as they were written.
+    fn given(&self) -> impl Iterator<Item = &Resolved> {
+        self.ovs.iter().flat_map(|o| {
+            let (one, many) = match o {
+                Ov::Value { cell, .. } => (Some(cell), None),
+                Ov::Slice { add, .. } => (None, Some(add.iter().map(|(c, _)| c))),
+            };
+            one.into_iter().chain(many.into_iter().flatten())
+        })
+    }
+
+    /// The cells it removes.
+    fn removed(&self) -> impl Iterator<Item = &Resolved> {
+        self.ovs.iter().flat_map(|o| match o {
+            Ov::Value { .. } => &[][..],
+            Ov::Slice { remove, .. } => &remove[..],
+        })
+    }
+
+    /// The ids of the cells it changes, and of the one a solve varies: what is recorded for them is not read.
+    fn changed(&self, vary: Option<&Resolved>) -> Arc<HashSet<String>> {
+        Arc::new(self.given().chain(self.removed()).chain(vary).map(|c| c.cell.id()).collect())
     }
 }
 
@@ -252,55 +311,51 @@ fn engine_overrides(ovs: &[Ov]) -> Overrides {
     overrides
 }
 
+/// The solve as the engine takes it.
+fn engine_solve(s: &SolveReq) -> Solve {
+    Solve::new(s.vary.reference.clone(), s.target.reference.clone(), s.equals.clone(), s.lo.clone(), s.hi.clone())
+}
+
+/// The members that name the cells given a value and not recorded: at most ten, and how many there are when more.
+fn new_cells_members(calls: &[String]) -> Vec<(&'static str, Value)> {
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    let mut m = vec![("new_cells", Value::Array(calls.iter().take(MOST_NAMED).map(js).collect()))];
+    if calls.len() > MOST_NAMED {
+        m.push(("new_cells_total", number_of(&calls.len().to_string())));
+    }
+    m
+}
+
+/// `result`, a scenario as [`scenario_result`] gives it, with the cells of `calls` named.
+fn with_new_cells(mut result: Value, calls: &[String]) -> Value {
+    if let Value::Object(m) = &mut result {
+        // Kept in the order of the names, as every member.
+        let at = m.iter().position(|(k, _)| k.as_str() > "new_cells").unwrap_or(m.len());
+        for (i, (k, v)) in new_cells_members(calls).into_iter().enumerate() {
+            m.insert(at + i, (k.to_string(), v));
+        }
+    }
+    result
+}
+
 /// The engine's scenario answer, as [`scenario_result`] gives it, with its checks when they were asked.
-fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov], checks: Option<Checks>) -> Result<Answered, Error> {
+fn scenario_of(
+    answer: &ScenarioAnswer,
+    change: &Change,
+    new_cells: &[String],
+    checks: Option<Checks>,
+) -> Result<Answered, Error> {
     let shape = |e: datumesh_core::Error| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() };
-    let mut sc =
-        Scenario::new(answer.cell.clone(), answer.value.clone(), &answer.asof, &core_overrides(ovs)?).map_err(shape)?;
+    let overrides = core_overrides(&change.canonical)?;
+    let mut sc = Scenario::new(answer.cell.clone(), answer.value.clone(), &answer.asof, &overrides).map_err(shape)?;
     if let Some((vary, value)) = &answer.solved {
         sc = sc.with_solved(vary.clone(), value.clone()).map_err(shape)?;
     }
     let envelope = Answer::scenario(sc).to_value();
-    let mut result = scenario_result(&envelope.get("scenario").cloned().unwrap_or(Value::Null))?;
-    if let (Value::Object(m), false) = (&mut result, answer.lists_missed.is_empty()) {
-        // Kept in the order of the names, as every member.
-        let at = m.iter().position(|(k, _)| k.as_str() > "lists_missed").unwrap_or(m.len());
-        m.insert(
-            at,
-            ("lists_missed".into(), Value::Array(answer.lists_missed.iter().map(list_missed_result).collect())),
-        );
-    }
-    Ok((result, checks.map(Said::One)))
-}
-
-/// A list the figure read that the overrides do not reach, though the cells named belong to it (provisional).
-fn list_missed_result(n: &ListMissed) -> Value {
-    let calls = |cells: &[Cell]| Value::Array(cells.iter().map(|c| js(call_form(c))).collect());
-    obj(vec![
-        ("list", js(slice_form(&n.list.to_value()))),
-        ("not_added", calls(&n.not_added)),
-        ("not_removed", calls(&n.not_removed)),
-    ])
-}
-
-/// `more` joined to `held`, both as [`list_missed_result`] gives them: each list once, each of its calls once.
-fn join_lists_missed(held: &mut Vec<Value>, more: &Value) {
-    let Value::Array(more) = more else { return };
-    for n in more {
-        let Some(Value::Object(m)) = held.iter_mut().find(|h| h.get("list") == n.get("list")) else {
-            held.push(n.clone());
-            continue;
-        };
-        for (k, calls) in m {
-            if let (Value::Array(calls), Some(Value::Array(new))) = (calls, n.get(k)) {
-                for c in new {
-                    if !calls.contains(c) {
-                        calls.push(c.clone());
-                    }
-                }
-            }
-        }
-    }
+    let result = scenario_result(&envelope.get("scenario").cloned().unwrap_or(Value::Null))?;
+    Ok((with_new_cells(result, new_cells), checks.map(Said::One)))
 }
 
 impl Resolver {
@@ -346,7 +401,7 @@ impl Resolver {
         // A slice's page past the first (`?page=<n>`), as `get` takes it.
         let (request, page) = if is_slice_page(&a.request) { split_page(&a.request)? } else { (a.request.clone(), 1) };
         let target = self.resolve_cell(&request, asof)?;
-        let ovs = self.overrides_of(&a.overrides, asof)?;
+        let change = self.change_of(&a.overrides, asof)?;
         let solve = match &a.solve {
             None => None,
             Some(s) => Some(SolveReq {
@@ -357,7 +412,99 @@ impl Resolver {
                 hi: typed_literal(Type::Number, &s.hi)?,
             }),
         };
-        self.whatif_of(&target, asof, &ovs, solve.as_ref(), page, a.checks)
+        self.refuse_conflict(&change, solve.as_ref(), asof)?;
+        self.whatif_of(&target, asof, &change, solve.as_ref(), page, a.checks)
+    }
+
+    /// Refuses a change that contradicts itself (5.9), with a sentence that names the cell, before anything is fetched or
+    /// asked.
+    fn refuse_conflict(&self, change: &Change, solve: Option<&SolveReq>, asof: Option<&str>) -> Result<(), Error> {
+        let engine = self.mesh().engine().clone();
+        match engine.override_conflict(&engine_overrides(&change.ovs), solve.map(engine_solve).as_ref(), asof) {
+            Ok(Some(c)) => Err(Error::Client { code: c.code.to_string(), detail: c.to_string() }),
+            // An override that cannot be read is refused where the change is worked out.
+            Ok(None) | Err(_) => Ok(()),
+        }
+    }
+
+    /// Whether the function `fn_hash` is a recorded one, as its definition held here says.
+    fn is_recorded(&self, fn_hash: &str) -> bool {
+        self.shared.store.descriptor(fn_hash).is_some_and(|d| crate::fetch::is_stored_descriptor(&d))
+    }
+
+    /// Before the engine is asked: another mesh's lists from which the change removes a cell that is not held here. The
+    /// engine takes a cell out of a list only when it is recorded.
+    fn hold_removed(&self, change: &Change, asof: Option<&str>) -> Result<(), Error> {
+        let at = asof.unwrap_or(END);
+        for o in &change.ovs {
+            let Ov::Slice { slice, remove, .. } = o else { continue };
+            if is_unrooted(host_of(&slice.reference.ns)) || !self.is_recorded(&slice.fn_hash) {
+                continue;
+            }
+            let held = |c: &Resolved| self.shared.store.stored_asof(&c.cell.id(), at).is_ok_and(|v| v.is_some());
+            if !remove.iter().all(held) {
+                let name = format!("{}/{}", slice.reference.ns, slice.reference.fn_name);
+                let added = self.shared.hold_list(&name, &slice.reference.args).map_err(|stop| stop.into_error())?;
+                self.whatif_wrote(&added);
+            }
+        }
+        Ok(())
+    }
+
+    /// The calls of the cells the change gives a value that are not recorded, of those the engine does not find here
+    /// (`given`): one of another mesh may be recorded there and not held here, so that mesh is asked. The same for every
+    /// answer under one change.
+    fn new_cells<'c>(&self, change: &'c Change, given: &[Cell], asof: Option<&str>) -> &'c [String] {
+        change.new_cells.get_or_init(|| {
+            let new = |c: &&Cell| is_unrooted(host_of(&c.ns)) || self.not_recorded_there(c, asof);
+            given.iter().filter(new).map(call_form).collect()
+        })
+    }
+
+    /// Whether another mesh says that its cell `c` has no value. One that it does not tell is not said to be new.
+    fn not_recorded_there(&self, c: &Cell, asof: Option<&str>) -> bool {
+        let mut reference = datumesh_core::Reference::new(c.ns.clone(), c.fn_name.clone(), c.args.clone());
+        reference.asof = asof.map(str::to_string);
+        let text = datumesh_core::format_reference(&reference);
+        let reply = self.answer(&text, &std::cell::Cell::new(false), Ask::plain(1));
+        reply.is_ok_and(|r| r.outcome().as_deref() == Some("not_covered"))
+    }
+
+    /// The calls of the `count` cells that the mesh which worked a scenario out says are not recorded: it gives their number
+    /// alone. All that the change gives a value, when there are no more; else each is asked for.
+    fn new_cells_there(
+        &self,
+        change: &Change,
+        vary: Option<&Resolved>,
+        count: usize,
+        asof: Option<&str>,
+    ) -> Vec<String> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut given: Vec<&Cell> = change
+            .given()
+            .chain(vary)
+            .map(|c| &c.cell)
+            .filter(|c| seen.insert(c.id()) && self.is_recorded(&c.fn_hash))
+            .collect();
+        if given.len() != count {
+            given.retain(|c| self.not_recorded_there(c, asof));
+        }
+        given.into_iter().map(call_form).collect()
+    }
+
+    /// The cells of the slice of cells `slice` of a recorded function as the change leaves it, of its `recorded` ones.
+    pub(crate) fn whatif_list(
+        &self,
+        change: &Change,
+        slice: &Slice,
+        recorded: Vec<Cell>,
+        asof: Option<&str>,
+    ) -> Result<Vec<Cell>, Error> {
+        let engine = self.mesh().engine().clone();
+        engine.whatif_list(slice, recorded, asof, &engine_overrides(&change.ovs)).map_err(engine_error)
     }
 
     /// The scenario of `target` (of page `page` of it, when it is a slice of a computed method).
@@ -365,24 +512,28 @@ impl Resolver {
         &self,
         target: &Resolved,
         asof: Option<&str>,
-        ovs: &[Ov],
+        change: &Change,
         solve: Option<&SolveReq>,
         page: usize,
         checks: bool,
     ) -> Result<Answered, Error> {
+        let here = is_unrooted(host_of(&target.cell.ns));
+        if here {
+            self.hold_removed(change, asof)?;
+        }
         if target.cell.is_slice() {
-            if let Some(cells) = self.computed_cells(&target.cell, asof)? {
-                if solve.is_some() || !is_unrooted(host_of(&target.cell.ns)) {
+            if let Some(cells) = self.computed_cells(&target.cell, asof, Some(change).filter(|_| here))? {
+                if solve.is_some() || !here {
                     let why = if solve.is_some() { "with solve" } else { "of another mesh's method" };
                     return Err(Error::Request(format!("whatif {why} takes one cell, not a slice: name one member")));
                 }
-                return self.whatif_slice(target, cells, asof, ovs, page, checks);
+                return self.whatif_slice(target, cells, asof, change, page, checks);
             }
         }
-        if is_unrooted(host_of(&target.cell.ns)) {
-            self.whatif_here(target, asof, ovs, solve, checks)
+        if here {
+            self.whatif_here(target, asof, change, solve, checks)
         } else {
-            self.whatif_remote(target, asof, ovs, solve, checks)
+            self.whatif_remote(target, asof, change, solve, checks)
         }
     }
 
@@ -395,26 +546,23 @@ impl Resolver {
         target: &Resolved,
         cells: Vec<Cell>,
         asof: Option<&str>,
-        ovs: &[Ov],
+        change: &Change,
         page: usize,
         checks: bool,
     ) -> Result<Answered, Error> {
         let at = asof.map_or_else(|| self.shared.now(), str::to_string);
-        let (mut members, mut left_out, mut lists_missed) = (Vec::new(), LeftOut::default(), Vec::new());
+        let (mut members, mut left_out) = (Vec::new(), LeftOut::default());
         let one = |cell: Cell| {
             let reference = CellRef { args: cell.args.clone(), ..target.reference.clone() };
             Resolved { reference, cell, ty: target.ty }
         };
         let each: Vec<Resolved> = cells.into_iter().map(one).collect();
         let mut said = checks.then(Checks::default);
-        for answer in self.whatif_here_each(&each, &at, ovs, checks)? {
+        for answer in self.whatif_here_each(&each, &at, change, checks)? {
             match answer {
                 Ok((sc, of)) => {
                     if let (Some(all), Some(Said::One(c))) = (&mut said, of) {
                         all.add(c);
-                    }
-                    if let Some(lists) = sc.get("lists_missed") {
-                        join_lists_missed(&mut lists_missed, lists);
                     }
                     members.push(obj(vec![
                         ("call", sc.get("call").cloned().unwrap_or(Value::Null)),
@@ -431,27 +579,23 @@ impl Resolver {
         }
         let (call, count) = (slice_call(&target.reference), members.len());
         let shown = members.into_iter().skip((page - 1).saturating_mul(PAGE)).take(PAGE).collect();
-        let overrides = overrides_result(&core_overrides(ovs)?);
-        let mut m = vec![
-            ("asof", js(&at)),
-            ("members", Value::Array(shown)),
-            ("outcome", js("scenario")),
-            ("overrides", Value::Array(overrides)),
-            ("slice", js(&call)),
-        ];
+        let overrides = overrides_result(&core_overrides(&change.canonical)?);
+        let mut m = vec![("asof", js(&at)), ("members", Value::Array(shown))];
+        // None when no member has a value: nothing was answered.
+        m.extend(new_cells_members(change.new_cells.get().map_or(&[][..], Vec::as_slice)));
+        m.push(("outcome", js("scenario")));
+        m.push(("overrides", Value::Array(overrides)));
+        m.push(("slice", js(&call)));
         if count > PAGE {
             m.push(("summary", obj(vec![("count", number_of(&count.to_string()))])));
         }
         m.extend(next_page(&call, None, page, PAGE, count).map(|n| ("next", n)));
         m.extend(left_out.value().map(|o| ("left_out", o)));
-        if !lists_missed.is_empty() {
-            m.push(("lists_missed", Value::Array(lists_missed)));
-        }
         Ok((obj(m), said.map(Said::One)))
     }
 
-    /// The overrides of a request, resolved and in the canonical order.
-    fn overrides_of(&self, given: &[OverrideArg], asof: Option<&str>) -> Result<Vec<Ov>, Error> {
+    /// The overrides of a request, resolved.
+    fn change_of(&self, given: &[OverrideArg], asof: Option<&str>) -> Result<Change, Error> {
         let mut ovs = Vec::new();
         for o in given {
             ovs.push(match o {
@@ -473,14 +617,11 @@ impl Resolver {
                     for c in remove {
                         gone.push(self.resolve_cell(c, asof)?);
                     }
-                    members.sort_by_key(|(r, _)| r.cell.id());
-                    gone.sort_by_key(|r| r.cell.id());
                     Ov::Slice { slice: SliceRef { reference, fn_hash }, id, add: members, remove: gone }
                 }
             });
         }
-        ovs.sort_by_key(Ov::id);
-        Ok(ovs)
+        Ok(Change::new(ovs))
     }
 
     /// The scenarios of several requests under one set of overrides and as of one instant (provisional): one answer for
@@ -497,7 +638,8 @@ impl Resolver {
         if let Some(t) = &a.asof {
             lexical::check_instant(t, "$.asof").map_err(|e| Error::Request(e.to_string()))?;
         }
-        let ovs = self.overrides_of(&a.overrides, a.asof.as_deref())?;
+        let change = self.change_of(&a.overrides, a.asof.as_deref())?;
+        self.refuse_conflict(&change, None, a.asof.as_deref())?;
         let at = a.asof.clone().unwrap_or_else(|| self.shared.now());
         let mut answers: Vec<Option<Result<Answered, Error>>> = Vec::new();
         let (mut here, mut places) = (Vec::new(), Vec::new());
@@ -513,10 +655,13 @@ impl Resolver {
                     places.push(i);
                     None
                 }
-                Ok((target, page)) => Some(self.whatif_of(&target, Some(&at), &ovs, None, page, a.checks)),
+                Ok((target, page)) => Some(self.whatif_of(&target, Some(&at), &change, None, page, a.checks)),
             });
         }
-        for (i, answer) in places.into_iter().zip(self.whatif_here_each(&here, &at, &ovs, a.checks)?) {
+        if !here.is_empty() {
+            self.hold_removed(&change, a.asof.as_deref())?;
+        }
+        for (i, answer) in places.into_iter().zip(self.whatif_here_each(&here, &at, &change, a.checks)?) {
             answers[i] = Some(answer);
         }
         Ok(answers.into_iter().flatten().collect())
@@ -528,27 +673,31 @@ impl Resolver {
         &self,
         targets: &[Resolved],
         at: &str,
-        ovs: &[Ov],
+        change: &Change,
         checks: bool,
     ) -> Result<Vec<Result<Answered, Error>>, Error> {
         if targets.len() > 1 {
             let refs: Vec<CellRef> = targets.iter().map(|t| t.reference.clone()).collect();
-            let overrides = engine_overrides(ovs);
+            let (overrides, changed) = (engine_overrides(&change.ovs), change.changed(None));
             let engine = self.mesh().engine().clone();
-            if let Ok((answers, ctx)) = self.shared.evaluating(|| engine.whatif_many(&refs, Some(at), &overrides)) {
+            let asked = self
+                .shared
+                .evaluating(|| with_changed(changed.clone(), || engine.whatif_many(&refs, Some(at), &overrides)));
+            if let Ok((answers, ctx)) = asked {
                 if ctx.unavailable.is_none() {
                     self.whatif_wrote(&ctx.added);
                     let answers = answers.map_err(engine_error)?;
                     let one = |a: Result<ScenarioAnswer, EngineError>| {
                         let a = a.map_err(engine_error)?;
-                        scenario_of(&a, ovs, checks.then(|| self.scenario_checks(&a)))
+                        let new = self.new_cells(change, &a.new_cells, Some(at));
+                        scenario_of(&a, change, new, checks.then(|| self.scenario_checks(&a)))
                     };
                     return Ok(answers.into_iter().map(one).collect());
                 }
                 self.whatif_wrote(&ctx.added);
             }
         }
-        Ok(targets.iter().map(|t| self.whatif_here(t, Some(at), ovs, None, checks)).collect())
+        Ok(targets.iter().map(|t| self.whatif_here(t, Some(at), change, None, checks)).collect())
     }
 
     /// The versions a scenario's fetches kept, this process's own writes: told, then accounted for (not caught up, which
@@ -571,27 +720,21 @@ impl Resolver {
         &self,
         target: &Resolved,
         asof: Option<&str>,
-        ovs: &[Ov],
+        change: &Change,
         solve: Option<&SolveReq>,
         checks: bool,
     ) -> Result<Answered, Error> {
-        let overrides = engine_overrides(ovs);
-        let solve = solve.map(|s| {
-            Solve::new(
-                s.vary.reference.clone(),
-                s.target.reference.clone(),
-                s.equals.clone(),
-                s.lo.clone(),
-                s.hi.clone(),
-            )
-        });
+        let (overrides, changed) = (engine_overrides(&change.ovs), change.changed(solve.map(|s| &s.vary)));
+        let solve = solve.map(engine_solve);
         let engine = self.mesh().engine().clone();
         // The slices a read needs are fetched and kept first (item 12), as an evaluation does.
-        let (answer, ctx) =
-            match self.shared.evaluating(|| engine.whatif(&target.reference, asof, &overrides, solve.as_ref())) {
-                Ok(answered) => answered,
-                Err(stop) => return Err(stop.into_error()),
-            };
+        let asked = self.shared.evaluating(|| {
+            with_changed(changed.clone(), || engine.whatif(&target.reference, asof, &overrides, solve.as_ref()))
+        });
+        let (answer, ctx) = match asked {
+            Ok(answered) => answered,
+            Err(stop) => return Err(stop.into_error()),
+        };
         if let Some(why) = ctx.unavailable {
             return Err(Error::ForeignUnavailable(why));
         }
@@ -604,7 +747,7 @@ impl Resolver {
         })?;
         self.whatif_wrote(&ctx.added);
         let checks = checks.then(|| self.scenario_checks(&answer));
-        scenario_of(&answer, ovs, checks)
+        scenario_of(&answer, change, self.new_cells(change, &answer.new_cells, asof), checks)
     }
 
     /// A scenario of a foreign cell: the answering mesh's `whatif` endpoint is asked (its URL from
@@ -613,7 +756,7 @@ impl Resolver {
         &self,
         target: &Resolved,
         asof: Option<&str>,
-        ovs: &[Ov],
+        change: &Change,
         solve: Option<&SolveReq>,
         checks: bool,
     ) -> Result<Answered, Error> {
@@ -627,32 +770,38 @@ impl Resolver {
         })?;
         let url = self.peer_url(&url, &host);
         let send = |checks: bool| {
-            let body = request_body(target, asof, ovs, solve, checks);
-            crate::net::post(&url, &body.to_jcs(), s.config.timeout).map_err(Error::ForeignUnavailable)
+            let body = request_body(target, asof, &change.canonical, solve, checks);
+            crate::net::post_for(&url, &body.to_jcs(), s.config.timeout, "datumesh-new-cells")
+                .map_err(Error::ForeignUnavailable)
         };
-        let (mut status, mut bytes) = send(checks)?;
+        let (mut status, mut bytes, mut new_cells) = send(checks)?;
         // A mesh of an earlier revision does not know the word (16.10): asked again without it, and the checks are not known.
         let asked = checks && !crate::checks::not_known(status, &bytes);
         if checks && !asked {
-            (status, bytes) = send(false)?;
+            (status, bytes, new_cells) = send(false)?;
         }
         // Every answer, errors included, is checked against the request (spec-0.6.0 5.9, as core
         // checks it): a solver code is valid only for a request with solve.
         let vary_id = solve.map(|s| s.vary.cell.id());
         let request = Request::new(&target.cell.id(), asof)
             .map_err(|e| Error::Request(e.to_string()))?
-            .with_whatif(&core_overrides(ovs)?, vary_id.as_deref())
+            .with_whatif(&core_overrides(&change.canonical)?, vary_id.as_deref())
             .map_err(|e| Error::Request(e.to_string()))?;
         let request = if asked { request.with_checks() } else { request };
         check_answer(status, &bytes, &Keys::new(), &request).map_err(|e| Error::Client {
             code: "E_ENVELOPE".into(),
             detail: format!("the mesh's answer is not the answer asked for: {e}"),
         })?;
+        if !doc.whatif_every_list {
+            s.tell_older_rule(&host);
+        }
         let envelope =
             json::parse(&bytes).map_err(|e| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() })?;
         let outcome = envelope.get("outcome").and_then(Value::as_str).unwrap_or("").to_string();
         if outcome == "scenario" {
             let result = scenario_result(envelope.get("scenario").unwrap_or(&Value::Null))?;
+            let count = new_cells.and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+            let result = with_new_cells(result, &self.new_cells_there(change, solve.map(|s| &s.vary), count, asof));
             return Ok((result, if checks { crate::checks::taken_out(envelope).1 } else { None }));
         }
         if let Some(said) = stop_of(&envelope) {

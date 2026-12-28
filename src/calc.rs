@@ -680,7 +680,7 @@ impl Resolver {
         let cell: &Cell = &t.cell;
         let host = host_of(&cell.ns).to_string();
         // The clock is read after what the list needs is fetched: the answer is of an instant that has it.
-        if let Some(cells) = self.computed_cells(cell, t.asof())? {
+        if let Some(cells) = self.computed_cells(cell, t.asof(), None)? {
             let now = s.now();
             let (members, ids_left_out, source) = self.computed_members(&t, cells, &now)?;
             let asof = t.asof().unwrap_or(&now);

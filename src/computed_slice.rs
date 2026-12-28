@@ -13,11 +13,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 
 use datumesh_core::json::{self, Value};
-use datumesh_core::{Arg, Cell, Fault, Receipt};
+use datumesh_core::{Arg, Cell, CellRef, Fault, Receipt, Slice};
 use datumesh_formula::eval::{cmp_scalar, extent_cells, PatternArg, SliceKey};
 use datumesh_formula::{Code, Function};
 
 use crate::calc::{js, number_of, obj, Held};
+use crate::calculus::{slice_value, Change};
 use crate::checks::Ask;
 use crate::fetch::{host_of, END};
 use crate::gate::is_unrooted;
@@ -85,8 +86,13 @@ type ObjectsOf = (Vec<String>, Vec<datumesh_core::Args>);
 impl Resolver {
     /// The cells of a computed method's slice, in key order; `None` for a stored function's slice. An open argument
     /// with no ids is refused with what to do. `asof` is the instant the request named: a class's objects are those of it,
-    /// or of now. A scenario's overrides add no object to the list.
-    pub(crate) fn computed_cells(&self, slice: &Cell, asof: Option<&str>) -> Result<Option<Vec<Cell>>, Error> {
+    /// or of now. Under a scenario's `change` they are the objects of the recorded methods' cells as the change leaves them.
+    pub(crate) fn computed_cells(
+        &self,
+        slice: &Cell,
+        asof: Option<&str>,
+        change: Option<&Change>,
+    ) -> Result<Option<Vec<Cell>>, Error> {
         let Some(bytes) = self.shared.store.descriptor(&slice.fn_hash) else { return Ok(None) };
         let bad = |e: String| Error::Store(format!("descriptor {}: {e}", slice.fn_hash));
         let f = json::parse(&bytes).map_err(|e| bad(e.to_string()))?;
@@ -108,7 +114,7 @@ impl Resolver {
         // The objects, each its keys; one with no key when every open argument has its ids.
         let objects = match slice.args.keys().find(|k| open(k) && without(k)) {
             None => vec![datumesh_core::Args::new()],
-            Some(k) => match self.objects_of(slice, &f, asof)? {
+            Some(k) => match self.objects_of(slice, &f, asof, change)? {
                 None => return Err(no_ids(k)),
                 Some((keys, objects)) => {
                     if let Some(k) = slice.args.keys().find(|k| open(k) && without(k) && !keys.contains(k)) {
@@ -157,8 +163,14 @@ impl Resolver {
     /// The objects of the class whose method `f` the slice is of, by its keys as the slice gives them, each once, and the
     /// class's keys: the keys of the cells recorded, as of the instant, in the methods the class names in `extent.objects_from`
     /// (16.1). Another host's are fetched as a slice of them is. `None` when the function is no computed method of such
-    /// a class that takes all its keys.
-    fn objects_of(&self, slice: &Cell, f: &Function, asof: Option<&str>) -> Result<Option<ObjectsOf>, Error> {
+    /// a class that takes all its keys. Under a scenario's `change`, of those cells as the change leaves them.
+    fn objects_of(
+        &self,
+        slice: &Cell,
+        f: &Function,
+        asof: Option<&str>,
+        change: Option<&Change>,
+    ) -> Result<Option<ObjectsOf>, Error> {
         let s = &self.shared;
         // A function straight under a host (`local/f`) is no method: its host is not a class name (2.3).
         if !datumesh_formula::names::is_function_name(&slice.ns) {
@@ -188,11 +200,19 @@ impl Resolver {
             reference.asof = asof.map(str::to_string);
             let uri = datumesh_core::format_reference(&reference);
             let rest = uri.strip_prefix("cell://").unwrap_or(&uri);
-            for m in self.stored_members(&cell, rest, asof)?.0 {
+            let mut cells: Vec<Cell> = self.stored_members(&cell, rest, asof)?.0.into_iter().map(|m| m.cell).collect();
+            if let Some(change) = change {
+                let list =
+                    CellRef { ns: cell.ns.clone(), fn_name: cell.fn_name.clone(), args: keys.clone(), asof: None };
+                let list = Slice::from_value(&slice_value(&list, &cell.fn_hash))
+                    .map_err(|e| Error::Request(format!("slice: {e}")))?;
+                cells = self.whatif_list(change, &list, cells, asof)?;
+            }
+            for c in cells {
                 let key: Vec<String> =
-                    m.cell.args.values().filter_map(|a| a.scalar().map(|v| v.lexical().to_string())).collect();
+                    c.args.values().filter_map(|a| a.scalar().map(|v| v.lexical().to_string())).collect();
                 if seen.insert(key) {
-                    objects.push(m.cell.args);
+                    objects.push(c.args);
                 }
             }
         }

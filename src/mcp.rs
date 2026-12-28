@@ -80,7 +80,7 @@ const TOOLS: &str = r#"[
 {"name":"define","description":"Defines a function under local/ (a formula with its signature, or a stored function with its signature) or a class (its descriptor). A formula may come with its tests, in the same call: each names the function as its call, with its expect (a plain literal typed by the return type, or {\"fault\": code}) and optionally asof and inputs. Tests are optional here, and a stored function takes none; a publish to a public mesh needs them (publish_public).","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"name":{"type":"string"},"formula":{"type":"string"},"signature":{"type":"object"},"stored":{"type":"boolean"},"class":{"type":"object"},"tests":{"type":"array","items":{"type":"object"}}},"required":["name"],"additionalProperties":false}},
 {"name":"publish","description":"Publishes publish-stored lines under local/ (functions, classes and cells), each cell signed by this machine.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"lines":{"type":"array","items":{"type":"object"}}},"required":["lines"],"additionalProperties":false}},
 {"name":"subscribe","description":"Not implemented in this version.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":"string"}},"required":["request"],"additionalProperties":false}},
-{"name":"whatif","description":"The spreadsheet what-if (also called a diddle or a tweak, for those who know SecDB-style systems): the value a cell would have if some cells held other values, or the value of one cell that makes another equal a number (solve). The answer is a labelled scenario, never signed or stored, and never a fact: it has no receipt and is not verified. Nothing else changes. A cell override (a bare canonical number, e.g. 0.07) reaches every read of that cell. A slice override reaches only a read of exactly that slice, not a range of it: lists_missed in the answer names each list the figure read that the change misses; add and remove may be in any order. An override nothing reads is accepted: the real value answers. request may be a list of calls: each is answered under the same change, with its own error if it has one.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":["string","array"],"items":{"type":"string"}},"overrides":{"type":"array","items":{"type":"object"}},"asof":{"type":"string"},"solve":{"type":"object","properties":{"vary":{"type":"string"},"target":{"type":"string"},"equals":{},"lo":{},"hi":{}},"required":["vary","target","equals","lo","hi"],"additionalProperties":false}},"required":["request"],"additionalProperties":false}},
+{"name":"whatif","description":"The spreadsheet what-if (also called a diddle or a tweak, for those who know SecDB-style systems): the value a cell would have if some cells held other values, or the value of one cell that makes another equal a number (solve). The answer is a labelled scenario, never signed or stored, and never a fact: it has no receipt and is not verified. Nothing else changes. The answer is what the books would give if the change were recorded: a cell given a value (a bare canonical number, e.g. 0.07) is in every list it belongs to, a removed one in none. new_cells names those not recorded, so a mistyped key shows. add and remove may be in any order. An override nothing reads is accepted: the real value answers. request may be a list of calls: each is answered under the same change, with its own error if it has one.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":["string","array"],"items":{"type":"string"}},"overrides":{"type":"array","items":{"type":"object"}},"asof":{"type":"string"},"solve":{"type":"object","properties":{"vary":{"type":"string"},"target":{"type":"string"},"equals":{},"lo":{},"hi":{}},"required":["vary","target","equals","lo","hi"],"additionalProperties":false}},"required":["request"],"additionalProperties":false}},
 {"name":"calc","description":"Calculate here, not in code: the formula runs beside the data and returns only the result, with its lineage (the cells it read). Try find for an existing function first. The result is memoised on this machine, so the same calculation is not run twice; with remote it is scoped on the forward mesh and nothing is kept.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"formula":{"type":"string"},"asof":{"type":"string"},"remote":{"type":"boolean"}},"required":["formula"],"additionalProperties":false}},
 {"name":"interval","description":"The forward mesh's members of a function over a range of keys (x_interval), each with its receipt, resolving aliases. Keys may be omitted for an unkeyed series. Over 100 members it answers a summary (count, first and last keys, min, max and mean for numbers), the first 100 members, and the interval call for the rest.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"function":{"type":"string"},"keys":{"type":"object"},"from":{"type":"string"},"to":{"type":"string"}},"required":["function","from","to"],"additionalProperties":false}},
 {"name":"publish_public","description":"Publishes a rooted namespace of this machine's names to a public mesh (the bundle, with its tests). Each formula needs tests that cover its derived cases and every branch (E_TESTS_MISSING lists what is missing); the mesh checks the rest and refuses with its code.","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"to":{"type":"string"},"namespace":{"type":"string"},"key":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"export":{"type":"string"}},"required":["to","namespace","key","names"],"additionalProperties":false}}
@@ -501,13 +501,18 @@ impl McpServer {
         if name == "whatif" {
             if matches!(args.get("request"), Some(Value::Array(_))) {
                 return Ok(match self.whatif_many(&args) {
-                    Ok((texts, v)) => content_members(texts, v, false),
+                    Ok((mut texts, v)) => {
+                        self.add_notes(&mut texts);
+                        content_members(texts, v, false)
+                    }
                     Err(e) => tool_failure(e),
                 });
             }
             return Ok(match self.whatif(&args) {
                 Ok((v, said)) => {
-                    content_members(vec![scenario_text(&v, said.as_ref())], beside(v, said.as_ref()), false)
+                    let mut texts = vec![scenario_text(&v, said.as_ref())];
+                    self.add_notes(&mut texts);
+                    content_members(texts, beside(v, said.as_ref()), false)
                 }
                 Err(e) => tool_failure(e),
             });
@@ -1334,6 +1339,16 @@ impl McpServer {
                 }
                 Err(failure)
             }
+        }
+    }
+
+    /// What there is to say of the meshes asked ([`Resolver::take_notes`]): under the last of `texts`, and on standard error.
+    fn add_notes(&self, texts: &mut [String]) {
+        let Some(last) = texts.last_mut() else { return };
+        for note in self.resolver.take_notes() {
+            eprintln!("datumesh mcp: {note}");
+            last.push('\n');
+            last.push_str(&note);
         }
     }
 
@@ -2424,14 +2439,27 @@ fn change_args(args: &Value) -> Result<(Vec<OverrideArg>, Option<String>), ToolE
     }
 }
 
+/// Refuses an object with a member that is not one of `known`; `what` says what the object is.
+fn known_members(v: &Value, what: &str, known: &[&str]) -> Result<(), ToolError> {
+    let Value::Object(m) = v else { return Ok(()) };
+    match m.iter().find(|(k, _)| !known.contains(&k.as_str())) {
+        Some((k, _)) => Err(ToolError::arg(format!("{what}: {k} is not known here; it takes {}", known.join(", ")))),
+        None => Ok(()),
+    }
+}
+
 /// An override of a `whatif` request, from its JSON (`{cell, value}` or `{slice, add, remove}`).
+/// A member it does not know is refused: passed over, it would leave the change without what it says.
 fn override_arg(v: &Value) -> Result<OverrideArg, ToolError> {
+    let of_slice = v.get("slice").is_some();
+    known_members(v, "an override", if of_slice { &["slice", "add", "remove"] } else { &["cell", "value"] })?;
     if let Some(slice) = v.get("slice").and_then(Value::as_str) {
         let add = match v.get("add") {
             None => Vec::new(),
             Some(Value::Array(items)) => items
                 .iter()
                 .map(|m| {
+                    known_members(m, "add", &["cell", "value"])?;
                     let cell =
                         m.get("cell").and_then(Value::as_str).ok_or_else(|| ToolError::arg("add: {cell, value}"))?;
                     let value = m.get("value").cloned().ok_or_else(|| ToolError::arg("add: {cell, value}"))?;
@@ -2457,6 +2485,9 @@ fn override_arg(v: &Value) -> Result<OverrideArg, ToolError> {
     let value = v.get("value").cloned().ok_or_else(|| ToolError::arg("an override: {cell, value}"))?;
     Ok(OverrideArg::Value { cell: cell.to_string(), value })
 }
+
+/// How many of the cells that are not recorded the text of a scenario names.
+const NEW_CELLS_SAID: usize = 3;
 
 /// The text of a scenario's answer: its first line is the label (E6). Under the value stands what is `said` of its
 /// checks (16.10), when they were asked for.
@@ -2500,26 +2531,12 @@ pub(crate) fn scenario_text(v: &Value, said: Option<&Said>) -> String {
             });
         }
     }
-    if let Some(Value::Array(lists)) = v.get("lists_missed") {
-        for n in lists {
-            let calls = |k: &str| match n.get(k) {
-                Some(Value::Array(c)) => c.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "),
-                _ => String::new(),
-            };
-            let (added, removed) = (calls("not_added"), calls("not_removed"));
-            let mut said = Vec::new();
-            if !added.is_empty() {
-                said.push(format!("without {added}, which belongs there"));
-            }
-            if !removed.is_empty() {
-                said.push(format!("still with {removed}, removed elsewhere"));
-            }
-            lines.push(format!(
-                "  Careful: this figure also reads the list {}, which the what-if does not change: {}.",
-                member_of(n, "list"),
-                said.join("; ")
-            ));
-        }
+    if let Some(Value::Array(calls)) = v.get("new_cells") {
+        let total = v.get("new_cells_total").and_then(Value::as_number_text).and_then(|n| n.parse().ok());
+        let named: Vec<&str> = calls.iter().filter_map(Value::as_str).take(NEW_CELLS_SAID).collect();
+        let more = total.unwrap_or(calls.len()).saturating_sub(named.len());
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        lines.push(format!("  New here, not recorded: {}{more}", named.join("; ")));
     }
     if let Some(sv) = v.get("solved") {
         lines.push(format!("  solved: {} = {}", member_of(sv, "vary"), member_of(sv, "value")));

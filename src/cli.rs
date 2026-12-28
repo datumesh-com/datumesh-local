@@ -418,6 +418,14 @@ fn peers_command(config: &Config, rest: &[String], out: &mut dyn Write) -> Resul
     Ok(0)
 }
 
+/// What there is to say of the meshes that a what-if asked.
+fn say_notes(r: &Resolver, err: &mut dyn Write) -> Result<(), Failure> {
+    for note in r.take_notes() {
+        writeln!(err, "datumesh: {note}").map_err(io)?;
+    }
+    Ok(())
+}
+
 fn allow_list(config: &Config, out: &mut dyn Write) -> Result<i32, Failure> {
     for d in &config.allowlist {
         writeln!(out, "{d}").map_err(io)?;
@@ -1245,7 +1253,9 @@ fn run_inner(
                 let requests = a.positional.clone();
                 let asof = a.value("--asof").map(str::to_string);
                 let many = WhatifMany { requests: requests.clone(), overrides, asof, checks };
-                let answers = match r.whatif_many(&many) {
+                let answers = r.whatif_many(&many);
+                say_notes(&r, err)?;
+                let answers = match answers {
                     Ok(answers) => answers,
                     Err(e) => {
                         let text = e.to_string();
@@ -1281,7 +1291,9 @@ fn run_inner(
                 solve: None,
                 checks,
             };
-            match r.whatif(&req) {
+            let answer = r.whatif(&req);
+            say_notes(&r, err)?;
+            match answer {
                 Ok((v, said)) if a.has("--json") => {
                     jline(out, beside(v, said.as_ref()))?;
                     Ok(0)

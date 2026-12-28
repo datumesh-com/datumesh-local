@@ -112,9 +112,22 @@ Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh
   `cache_mb`, or 256, whatever the variable said. When set it goes before the file, as before; the help says so.
 - **The licence of a figure's inputs is judged without opening their receipts a second time**: the engine, which has read them, gives
   licence and signer. What is allowed and what is refused is unchanged.
-- **`whatif` says which lists the change does not reach** (provisional). A change of a list reaches only the reads of exactly that list:
-  a figure that reads another one, to which an added or changed cell belongs too, came out without it and without a word. The answer
-  now names the list and the cells, in the text and as `lists_missed`. No value changes. A cell of another mesh is not told so yet.
+- **A what-if reaches every list.** Its answer is the one the books would give if the change were recorded. **Answers of released versions
+  change:** a row added or removed under one slice is so in every list, range and whole column it belongs to; a removed row read alone has
+  no value, nor has a figure that needs it; **a value for a cell that is not recorded, `--set` too, puts the cell in its lists**, as does the
+  `vary` of a `solve`; a list over a class's objects counts the objects a change adds and leaves out those it removes; two different
+  values for one cell are refused (`E_CANON_ARG_DUPLICATE`), and so are a value and a removal of one cell (`E_SLICE_MEMBER`), with a sentence that
+  names the cell. The same value under two lists, or by a value override and under a list, counts once; two value overrides of one cell stay
+  refused.
+- **The MCP tool `whatif` refuses a member of an override that it does not know**, `members` among them, and names those it does. It passed
+  them over, so such a change changed nothing and nothing said so.
+- **A what-if names the cells it adds to the books** (provisional): `New here, not recorded: <call>` in the text, `new_cells` in the JSON (ten at
+  most, then `new_cells_total`), so a mistyped key is seen. Another mesh's cell that is not held here is asked for first; one that its
+  mesh does not tell is not named.
+- **A changed cell of another mesh is not fetched** for a what-if: the change says what it holds. A list of another mesh from which a row is
+  removed is fetched first when it is not held; it was refused.
+- **A mesh that follows the older rule for what-ifs is told of**, once in a process, on standard error and in the tools' text, when it worked a what-if
+  out: `<host> follows an older rule for what-ifs: a changed row may be missing from some of its totals.`
 - **A scenario of a slice of a computed method** works out what its members share once.
 - **A what-if over the limit of steps gives its own advice**: ask for a part of the figure. It said that what a part works out is kept,
   which is so for `get` and never for a what-if.

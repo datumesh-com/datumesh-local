@@ -117,7 +117,9 @@ async fn whatif(State(r): State<Arc<Resolver>>, req: Request, next: Next) -> Res
         let answer = tokio::task::spawn_blocking(move || {
             let many = whatif_cells(&bytes)?;
             let requests = many.requests.clone();
-            r.whatif_many(&many).map(|answers| (requests, answers))
+            let answers = r.whatif_many(&many);
+            say_notes(&r);
+            answers.map(|answers| (requests, answers))
         })
         .await;
         return match answer {
@@ -141,7 +143,9 @@ async fn whatif(State(r): State<Arc<Resolver>>, req: Request, next: Next) -> Res
     }
     let answer = tokio::task::spawn_blocking(move || {
         let args = whatif_request(&bytes)?;
-        r.whatif(&args)
+        let answer = r.whatif(&args);
+        say_notes(&r);
+        answer
     })
     .await;
     match answer {
@@ -150,6 +154,13 @@ async fn whatif(State(r): State<Arc<Resolver>>, req: Request, next: Next) -> Res
             json_response(status, body.to_jcs())
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// What there is to say of the meshes asked, on standard error.
+fn say_notes(r: &Resolver) {
+    for note in r.take_notes() {
+        eprintln!("datumesh serve: {note}");
     }
 }
 

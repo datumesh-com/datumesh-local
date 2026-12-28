@@ -35,12 +35,23 @@ pub(crate) fn get_retry(url: &str, timeout: Duration) -> Result<(u16, Vec<u8>, O
 
 /// `POST url` with a JSON `body`: the status and the body.
 pub(crate) fn post(url: &str, body: &[u8], timeout: Duration) -> Result<(u16, Vec<u8>), String> {
+    post_for(url, body, timeout, "").map(|(status, body, _)| (status, body))
+}
+
+/// `POST url` with a JSON `body`: the status, the body, and the answer's header `name` when it has one.
+pub(crate) fn post_for(
+    url: &str,
+    body: &[u8],
+    timeout: Duration,
+    name: &str,
+) -> Result<(u16, Vec<u8>, Option<String>), String> {
     let mut resp = agent(timeout)
         .post(url)
         .header("content-type", "application/json")
         .send(body)
         .map_err(|e| format!("{url}: {e}"))?;
     let status = resp.status().as_u16();
+    let header = resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
     let answer = resp.body_mut().with_config().limit(LIMIT).read_to_vec().map_err(|e| format!("{url}: {e}"))?;
-    Ok((status, answer))
+    Ok((status, answer, header))
 }

@@ -579,6 +579,8 @@ impl Resolver {
             refreshed: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             bindings_read: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             classes: datumesh_http::checks::ClassesThere::new(std::time::Duration::from_secs(60)),
+            older_rule: std::sync::Mutex::new(std::collections::HashSet::new()),
+            notes: std::sync::Mutex::new(Vec::new()),
         });
         publish_key_document(&shared)?;
         let r = Resolver {
@@ -591,6 +593,12 @@ impl Resolver {
         };
         r.sync_acceptance();
         Ok(r)
+    }
+
+    /// What there is to say beside the answer just given, each once in this process: that a mesh which worked a what-if out
+    /// follows an older rule for them (5.9, 9.6).
+    pub(crate) fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.shared.notes.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
     /// The machine id: the key id of this machine's current key.

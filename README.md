@@ -376,20 +376,27 @@ An override that is well formed is accepted. The answer does not say whether the
 reads matches the override, the scenario value is the real figure, with no warning. When a change is expected, compare
 with a plain `get`.
 
+- **The answer is the one the books would give if the change were recorded.** A changed cell is seen so by every read it belongs to, a
+  read of the cell alone, a list, a range or a whole column, whichever slice the change was written under.
 - **A value override of one cell** (`{"cell": "local/rate(day: 2026-11-02)", "value": "0.07"}`, or `--set` on the CLI)
-  reaches every read of that cell, stored or computed: a read of the cell alone, or of any slice that has it as a member,
-  ranged or not. Overriding a computed cell works, and what is computed from it follows.
-- **A slice override** (`{"slice": ..., "add": [...], "remove": [...]}`; MCP and `POST /whatif` only) reaches only a read
-  of exactly that slice: the same function and the same key pattern (`date: *` is not `date: [2000-01-01..2026-11-01]`).
-  A read of a range of it, or of any other pattern, is not reached and answers the real figure; the what-if is still
-  accepted. A member added outside a ranged read is not seen by it either. For a ranged read, override the cells it
-  holds, one by one, with value overrides.
+  may be of a stored or a computed cell. Overriding a computed cell works, and what is computed from it follows.
+- **A slice override** (`{"slice": ..., "add": [...], "remove": [...]}`; MCP and `POST /whatif` only) adds and removes
+  recorded rows of the slice it names. A removed row has no value, nor has a figure that needs it.
+- **A cell that is not recorded may be given a value**: it joins the lists it belongs to. The answer names such cells
+  (`New here, not recorded: ...`; `new_cells` in the JSON), so a mistyped key is seen.
+- **A change that contradicts itself is refused**: two value overrides of one cell, or two different values for it (`E_CANON_ARG_DUPLICATE`), or a cell given a
+  value and also removed (`E_SLICE_MEMBER`).
+- **Not as recorded in four things:** a changed cell is read so at every earlier instant too, while `versions` stays as recorded; a
+  worked-out cell may be given a value, which cannot be recorded; a given cell counts under your own licence, not its publisher's;
+  and the limit of steps may be met at another place.
+- **A mesh of an earlier release** answers its own cells by an older rule, by which a changed row may be missing from some totals; you are told
+  once when one worked an answer out.
 - **A ranged slice cannot be named in an override**: a slice is written with its open arguments as `*`. A range there
   is refused (`E_PARSE_URI`).
 - **A value is a bare canonical number** (a string or `true`/`false` for those types): `"value": "0.07"` or
   `"value": 0.07`. A typed form such as `{"type": "number", "value": "0.07"}` is refused with `E_CANON_TYPE`, as is a
   value of the wrong type or not canonical (`1.50`).
-- **The `add` and `remove` lists may be in any order**; each cell may appear once (a repeat is refused with
+- **The `add` and `remove` lists may be in any order**; in each, a cell may appear once (a repeat is refused with
   `E_CANON_ARG_DUPLICATE`).
 
 ## The localhost endpoint

@@ -293,12 +293,12 @@ fn the_full_profile_is_today_s_surface_and_the_default() {
     assert_eq!(tools_of(&want).len(), 12);
 }
 
-/// The words the unreleased description puts in the middle of the slice-override sentence (a what-if says which lists it does not reach).
-const LISTS_MISSED_SENTENCE: &str =
-    "not a range of it: lists_missed in the answer names each list the figure read that the change misses; add";
+/// The sentences of 0.7.1 on what an override reaches, and what stands in their place (28 December 2026, a what-if reaches every list).
+const REACHES_071: &str = "A cell override (a bare canonical number, e.g. 0.07) reaches every read of that cell. A slice override reaches only a read of exactly that slice, not a range of it; add and remove may be in any order.";
+const REACHES: &str = "The answer is what the books would give if the change were recorded: a cell given a value (a bare canonical number, e.g. 0.07) is in every list it belongs to, a removed one in none. new_cells names those not recorded, so a mistyped key shows. add and remove may be in any order.";
 
-/// The unreleased picture differs from 0.7.1's in `whatif` and nowhere else: the clause at the end of its description, the `lists_missed` words in the slice-override sentence, and `request` in its
-/// schema (a string or a list of strings).
+/// The unreleased picture differs from 0.7.1's in `whatif` and nowhere else: the clause at the end of its description, the sentences on what an
+/// override reaches, and `request` in its schema (a string or a list of strings).
 #[test]
 fn the_unreleased_snapshot_differs_from_0_7_1_s_only_in_whatif_s_list_of_calls() {
     let (old, new) = (snapshot_071(), snapshot_unreleased());
@@ -311,8 +311,9 @@ fn the_unreleased_snapshot_differs_from_0_7_1_s_only_in_whatif_s_list_of_calls()
             continue;
         }
         let clause = " request may be a list of calls: each is answered under the same change, with its own error if it has one.";
+        assert!(s(p, "description").contains(REACHES_071), "0.7.1's sentences: {}", s(p, "description"));
         assert_eq!(
-            format!("{}{clause}", s(p, "description").replace("not a range of it; add", LISTS_MISSED_SENTENCE)),
+            format!("{}{clause}", s(p, "description").replace(REACHES_071, REACHES)),
             s(q, "description"),
             "whatif's description gains the clause"
         );
