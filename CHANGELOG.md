@@ -16,6 +16,17 @@ Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh
   at its first use, and an older program then refuses it: `the database has migration 20, which this version does not know`. Stop a
   running `serve` or `mcp` of an older version before.
 
+## Unreleased: rows that an export left out
+
+- **Fixed: `export` left out every row that was published without a `tx`**, in every release until 0.7.2, without a word. The home that
+  recorded them counted them; a home that imported the bundle did not, and its totals were too small.
+- **A home made by an earlier release exports all its rows now.** Export it again, and import that bundle where the first one went.
+- Such a row is also in the list of what `publish` wrote.
+- **Fixed: `import-file` refused every new function** (`binding start ... is earlier than the mesh clock`), since it bound the name a moment
+  before the publish looked at the clock.
+- **Fixed: `import` refused every withdrawal** (it stood under `failed`, and the command ended as if all were well), so the other home kept a
+  value that had been withdrawn. It takes them now, from bundles of earlier releases too.
+
 ## Unreleased: old totals in a published folder
 
 - **Fixed: `publish --to-folder` could leave an old total in the folder**, from 0.7.0 to 0.7.2, at the second publish and later:

@@ -174,8 +174,14 @@ pub(crate) fn run(r: &Resolver, rest: &[String], out: &mut dyn Write, err: &mut 
         ("returns", s("blob")),
     ]);
     let mut lines: Vec<Value> = Vec::new();
+    let mut new = false;
     match r.bound_signature(&name) {
-        None => lines.push(obj(vec![("bound", s(now.clone())), ("function", s(function.clone())), ("signature", signature.clone())])),
+        // Bound at the clock of the publish, not at this one: a start that is past when the publish looks is refused (rule A),
+        // and until datumesh-local 0.7.2 it always was.
+        None => {
+            new = true;
+            lines.push(obj(vec![("function", s(function.clone())), ("signature", signature.clone())]));
+        }
         Some(theirs) if theirs.to_jcs() == signature.to_jcs() => {}
         Some(theirs) => {
             return refused(format!(
@@ -210,6 +216,10 @@ pub(crate) fn run(r: &Resolver, rest: &[String], out: &mut dyn Write, err: &mut 
             "source",
             obj(vec![("name", s(name.clone())), ("retrieved", s(retrieved)), ("url", s(url.clone()))]),
         ));
+    }
+    if new {
+        // No earlier than its function: the clock of the publish as well.
+        cell.retain(|(k, _)| *k != "asof" && *k != "tx");
     }
     lines.push(obj(cell));
     r.store().put_blob(&bytes).map_err(|e| Failed::Refused(format!("import-file: the store: {e}")))?;
