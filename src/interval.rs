@@ -8,6 +8,7 @@ use datumesh_core::json::{self, Value};
 use datumesh_core::Receipt;
 use datumesh_http::client::pct;
 
+use crate::checks::Said;
 use crate::resolver::{call_form, client_error};
 use crate::{Error, Resolver};
 
@@ -58,7 +59,7 @@ impl Resolver {
         from: &str,
         to: &str,
         size: usize,
-    ) -> Result<Value, Error> {
+    ) -> Result<(Value, Said), Error> {
         let s = &self.shared;
         let full = self.aliases_at(None).expand(function);
         if !datumesh_formula::names::is_function_name(&full) {
@@ -115,8 +116,8 @@ impl Resolver {
             }
             cells.extend(Receipt::from_value(receipt).ok().map(|r| r.cell().clone()));
         }
-        // What the checks of all the members say together, each check once (16.10).
-        let checks = self.checks_at(cells.into_iter(), None);
+        // The checks of all the members together, each check once (16.10).
+        let said = Said::One(self.checks_at(cells.into_iter(), None));
         let mut out = vec![
             ("function".to_string(), Value::String(full.clone())),
             (
@@ -126,7 +127,6 @@ impl Resolver {
             ("from".to_string(), Value::String(from.to_string())),
             ("to".to_string(), Value::String(to.to_string())),
             ("count".to_string(), num(members.len())),
-            ("checks".to_string(), checks.to_value()),
             ("members".to_string(), Value::Array(members.iter().take(size).map(listed).collect())),
         ];
         if members.len() > size {
@@ -150,7 +150,7 @@ impl Resolver {
                 Value::Object(vec![("tool".into(), Value::String("interval".into())), ("arguments".into(), args)]),
             ));
         }
-        Ok(Value::Object(out))
+        Ok((Value::Object(out), said))
     }
 }
 

@@ -244,7 +244,7 @@ declared is the fault `E_PY_INPUT_UNDECLARED`).
   the path `:memory:` specially.
 - **An MCP tool's answer** has two parts: `content` (text items: the short answer first, for `get` the value and its
   unit, the call, the as-of, the signer and the receipt's hash) and `structuredContent`, the answer block. For `get` it
-  is `{status, outcome, call, uri, trust, signer, signer_label, licence, value, receipt_hash, resolved, checks, envelope}`; the
+  is `{status, outcome, call, uri, trust, signer, signer_label, licence, value, receipt_hash, resolved, envelope}`, and `checks` beside them; the
   `envelope` is the answer `get` prints on the command line, with the receipt. A failed call has `isError: true`, the text
   `<code>: <detail>` and `structuredContent` `{error, detail}` (for a failed `get`, the answer block). A text value
   adds `blob_checked` (and `text` in the full profile).
@@ -351,7 +351,10 @@ Not agreed: 3 of 2200. 40 not checked, 5 explained.
 | `... (not all looked at)` | there was more than one question looks at (250,000 cells); it is never said to agree |
 | `Its checks are not known: ...` | another mesh of an earlier version answered |
 
-- **Of a list** the line is for all its members together, not only those of the page.
+- **In JSON** they stand beside the answer, which is the one given without them: `get --checks` writes `{"checks": ..., "envelope": ...}`, and
+  `calc`, `whatif --json` and the MCP tools have a member `checks` more. Only over http (`serve`) is it in the envelope.
+- **Of a list** the line and `checks` are for all its members together, each check once, not only those of the page. Of several requests in one
+  `whatif` each answer has its own.
 - **Another host's cells** are asked for at that host. When it cannot be reached or may not be, or is a host of plain files, each of its
   functions counts as one not checked, unless its class is held here or it can be no method of a class. In a what-if no other host is asked.
 - It costs a look at everything below the figure that has a check, each time, and the checks themselves the first time.

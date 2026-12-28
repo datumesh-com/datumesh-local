@@ -7,13 +7,15 @@ Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh
 - **A class may name the methods that check a method**, `"checked_by": {"movement": ["bank_agrees"]}`: a check answers `agreed`, `explained` or
   `not_agreed`, and takes no figure away. `describe` shows them. 0.7.2 and earlier refuse such a class.
 - **`get --checks`, `calc --checks`, `whatif --checks`** say what the checks on the figure's way answer, in one line and a line for each of the
-  first ten that do not agree: `Not agreed: 3 of 2200. 40 not checked, 5 explained.` For `get` and `calc` the words are on stderr, and
-  the JSON on stdout has `checks`.
-- **The MCP tools `get`, `calc`, `whatif`, `interval` and `explain` always ask**, and say it under the figure and as `checks` in the structured content.
-- **Of a list, the checks of all its members together**, each check once.
+  first ten that do not agree: `Not agreed: 3 of 2200. 40 not checked, 5 explained.` For `get` and `calc` the words are on stderr. The
+  JSON has `checks` beside the answer: `get` gives `{"checks": ..., "envelope": ...}`, the envelope as without the option. Without `--checks`
+  nothing changes.
+- **The MCP tools `get`, `calc`, `whatif`, `interval` and `explain` always ask**, and say it under the figure and as `checks` in the structured content,
+  beside the answer and never in its `envelope`; each answer of a `whatif` with several requests has its own, beside its `scenario`.
+- **Of a list, the checks of all its members together**, each check once, not only of those given.
 - **`serve`**: `dm_checks=1` at `/cell` and `/slice`, `"checks": true` in `POST /whatif` and `/x/calc`.
 - **Another host's cells** are asked for there; one that cannot be asked, or a host of plain files, counts as one `not checked` a function.
-- **New: `Resolver::get_with_checks`.**
+- **New: `Resolver::get_with_checks`, `Reply::checks`.**
 
 ## Unreleased: the rows whose value is this (SPEC 15.13; provisional)
 

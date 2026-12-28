@@ -101,6 +101,15 @@ fn args(requests: &[&str], extra: &str) -> String {
 /// The change: the computed middle point df answers 0.5.
 const CHANGE: &str = r#""overrides":[{"cell":"local/df(day: 2026-11-01)","value":"0.5"}]"#;
 
+/// An item of several is the same what-if alone: its `scenario` is what the tool gives alone without the member `checks`, which stands
+/// beside the scenario, as the same member.
+fn is_as_alone(item: &Value, alone: &Value, what: &str) {
+    let Value::Object(members) = alone else { panic!("{what}: an object: {}", jcs(alone)) };
+    let scenario = Value::Object(members.iter().filter(|(k, _)| k != "checks").cloned().collect());
+    assert_eq!(item.get("scenario"), Some(&scenario), "{what}: the same scenario as alone");
+    assert_eq!(item.get("checks"), alone.get("checks"), "{what}: the same checks as alone");
+}
+
 fn one_by_one(srv: &McpServer, request: &str) -> Value {
     let v = tool(srv, "whatif", &format!(r#"{{"request":{},{CHANGE}}}"#, q(request)));
     structured(&v).clone()
@@ -131,7 +140,7 @@ fn the_tool_answers_each_request_in_order_as_one_by_one_does() {
             assert!(answers[i].get("scenario").is_none());
         } else {
             let want = one_by_one(&srv, request);
-            assert_eq!(answers[i].get("scenario"), Some(&want), "item {i}: the same scenario as one by one");
+            is_as_alone(&answers[i], &want, &format!("item {i}"));
         }
     }
     // The figures themselves: pv = 100 * 0.5 = 50 with df set to 0.5; df answers its own override.
@@ -313,13 +322,12 @@ fn a_computed_slice_in_the_list_is_what_whatif_gives_it_alone_and_its_members_ar
     };
     assert_eq!(answers.len(), 2);
     let plain = tool(&srv, "whatif", &format!(r#"{{"request":{},{change}}}"#, q(PV)));
-    assert_eq!(answers[0].get("scenario"), Some(structured(&plain)), "the plain cell, as alone");
+    is_as_alone(&answers[0], structured(&plain), "the plain cell");
     assert_eq!(answers[0].get("scenario").and_then(|s| s.get("value")).and_then(Value::as_str), Some("80"));
     let alone = tool(&srv, "whatif", &format!(r#"{{"request":{},{change}}}"#, q(SLICE)));
     assert!(!is_error(&alone), "{}", jcs(&alone));
-    let want = structured(&alone).clone();
+    is_as_alone(&answers[1], structured(&alone), "the slice");
     let got = answers[1].get("scenario").expect("a scenario for the slice").clone();
-    assert_eq!(got, want, "the same as whatif alone");
     let members = match got.get("members") {
         Some(Value::Array(m)) => m.clone(),
         _ => panic!("members: {}", jcs(&got)),

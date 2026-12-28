@@ -666,6 +666,7 @@ pub datumesh_local::Reply::label: core::option::Option<alloc::string::String>
 pub datumesh_local::Reply::source: datumesh_local::Source
 pub datumesh_local::Reply::status: u16
 impl datumesh_local::Reply
+pub fn datumesh_local::Reply::checks(&self) -> core::option::Option<datumesh_core::json::Value>
 pub fn datumesh_local::Reply::envelope(&self) -> core::option::Option<datumesh_core::json::Value>
 pub fn datumesh_local::Reply::outcome(&self) -> core::option::Option<alloc::string::String>
 pub fn datumesh_local::Reply::receipt(&self) -> core::option::Option<datumesh_core::receipt::Receipt>

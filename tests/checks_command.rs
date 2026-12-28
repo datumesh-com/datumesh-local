@@ -18,6 +18,7 @@ mod common;
 mod files_host;
 
 use checks_books::*;
+use datumesh_core::json::Value;
 use datumesh_engine::{Clock, SystemClock};
 
 fn balance(account: &str) -> String {
@@ -43,9 +44,11 @@ fn the_words_of_the_contract() {
         r#"  not agreed: local.invalid/ledger/bank_agrees(account: "1200", day: 2026-03-03)"#.to_string(),
     ];
     assert_eq!(lines(&balance("1200")), want);
-    assert_eq!(of_1200(NS).exact().unwrap(), want, "the tests' own words");
+    assert_eq!(of_1200(NS).exact(), want, "the tests' own words");
     assert_eq!(lines(&balance("1000")), ["Checked: 4 agreed."]);
     assert_eq!(lines(&of(NS, "ledger/turnover", "1200")), ["No check on its way."]);
+    assert_eq!(lines(&balance("2000")), ["Explained: 1 of 4."]);
+    assert_eq!(lines(&balance("3000")), ["Not checked: 4 of 4."]);
     let day = day_call(NS, "ledger/movement", "1200", 2);
     assert_eq!(lines(&day), ["Not agreed: 1 of 1.".to_string(), want[1].clone()], "nothing else to say");
 }
@@ -91,8 +94,21 @@ fn ten_are_named_and_all_are_counted() {
     let calls: Vec<String> =
         accounts.iter().flat_map(|a| (0..4).map(move |d| day_call(NS, "ledger/bank_agrees", a, d))).collect();
     let want = said([0, 0, 12, 0], &calls);
-    assert_eq!(want.exact().unwrap().len(), 11, "a line and ten calls");
+    assert_eq!(want.exact().len(), 11, "a line and ten calls");
     h.says("local.invalid/three()", "12", &want, "twelve");
+}
+
+/// A list has one line for all its members together, and a check that several of them pass counts once.
+#[test]
+fn a_list_says_once_what_the_checks_of_its_members_say() {
+    let h = Home::new("lck-list");
+    h.ok(&["define", "local/upto", "--formula", UPTO, "--signature", &upto_sig()]);
+    for (list, said) in lists() {
+        let (out, err) = h.ok(&["get", "--checks", &list]);
+        said.told(&words(&out, &err), &list);
+        let (out, err) = h.ok(&["get", &list]);
+        silent(&out, &err, &list);
+    }
 }
 
 /// Several figures of one command: each its own lines, in their order.
@@ -101,9 +117,9 @@ fn several_figures_each_have_their_own_lines() {
     let h = Home::new("lck-several");
     let calls = [balance("1200"), balance("1000"), of(NS, "ledger/turnover", "1200")];
     let (out, err) = h.ok(&["get", "--checks", &calls[0], &calls[1], &calls[2]]);
-    let mut want = of_1200(NS).exact().unwrap();
-    want.extend(agreed(4).exact().unwrap());
-    want.extend(none().exact().unwrap());
+    let mut want = of_1200(NS).exact();
+    want.extend(agreed(4).exact());
+    want.extend(none().exact());
     assert_eq!(words(&out, &err), want, "{out}\n{err}");
 }
 
@@ -178,6 +194,76 @@ fn whatif_says_what_the_checks_say_with_its_changes() {
     none().told(&got[2..], "the third of several");
 }
 
+/// Without the option a what-if is what it was, to the last line: the label, the change, the closing words, and nothing in the other
+/// stream (the released form of the text, `scenario_text`, as `local_052_whatif.rs` reads it). Before the checks were asked and after.
+#[test]
+fn whatif_without_the_option_gives_exactly_its_old_answer() {
+    let h = Home::new("lck-whatif-old");
+    let row = format!(r#"{NS}/ledger/row(account: "1200", day: {}, n: 1)"#, DAYS[2]);
+    let (set, asof) = (format!("{row}=1250"), SystemClock.now());
+    let text = |call: &str, value: &str| {
+        format!(
+            "Scenario (not a fact): {call} = {value} as of {asof}.\n  with {row} = 1250\nA scenario is labelled: it is never signed or stored.\n"
+        )
+    };
+    let (one, two) = (balance("1200"), balance("1000"));
+    let single: [&str; 6] = ["whatif", &one, "--set", &set, "--asof", &asof];
+    let several: [&str; 7] = ["whatif", &one, &two, "--set", &set, "--asof", &asof];
+    for turn in ["before", "after"] {
+        assert_eq!(h.ok(&single), (text(&one, "1607"), String::new()), "{turn}");
+        let both = format!("{}{}", text(&one, "1607"), text(&two, "30"));
+        assert_eq!(h.ok(&several), (both, String::new()), "{turn}: several");
+        let json = [&single[..], &["--json"][..]].concat();
+        let (out, err) = h.ok(&json);
+        silent(&out, &err, turn);
+        assert_eq!((out.lines().count(), err.as_str()), (1, ""), "{turn}: one line of JSON: {out}");
+        h.ok(&[&single[..], &["--checks"][..]].concat());
+    }
+}
+
+/// In JSON the checks stand beside what is printed without them, one for each figure in their order, and nothing else changes. The
+/// envelope that `get` prints has none of it.
+#[test]
+fn in_json_the_checks_stand_beside_the_answer() {
+    let h = Home::new("lck-json");
+    let line = |args: &[&str]| -> Vec<Value> {
+        let (out, _) = h.ok(args);
+        out.lines().filter(|l| l.starts_with('{')).map(parse).collect()
+    };
+    let (one, two) = (balance("1200"), balance("1000"));
+    for call in [&one, &two] {
+        assert_eq!(
+            line(&["get", "--checks", call]),
+            line(&["get", call]),
+            "{call}: the envelope is what it is without"
+        );
+    }
+    let formula = format!("{one} * 2");
+    let (plain, asked) = (line(&["calc", &formula]), line(&["calc", "--checks", &formula]));
+    assert_eq!((plain.len(), asked.len()), (1, 1), "a calculation");
+    of_1200(NS).is_member(beside(&asked[0], "a calculation"), "a calculation");
+    assert_eq!(less(&asked[0], &["asof", "checks"]), less(&plain[0], &["asof"]), "a calculation");
+    let set = format!(r#"{NS}/ledger/row(account: "1200", day: {}, n: 1)=1250"#, DAYS[2]);
+    let asof = SystemClock.now();
+    let end: [&str; 5] = ["--set", &set, "--asof", &asof, "--json"];
+    let mended = said([2, 1, 0, 1], &[]);
+    let cases: [(Vec<&str>, Vec<Said>); 2] =
+        [(vec![one.as_str()], vec![mended.clone()]), (vec![two.as_str(), one.as_str()], vec![agreed(4), mended])];
+    for (calls, want) in &cases {
+        let mut args: Vec<&str> = vec!["whatif"];
+        args.extend(calls);
+        args.extend(end);
+        let plain = line(&args);
+        args.push("--checks");
+        let asked = line(&args);
+        assert_eq!((plain.len(), asked.len()), (want.len(), want.len()), "{calls:?}: a line for each");
+        for ((plain, asked), want) in plain.iter().zip(&asked).zip(want) {
+            want.is_member(beside(asked, "a what-if"), "a what-if");
+            assert_eq!(less(asked, &["checks"]), jcs(plain), "{calls:?}: beside it, and nothing else");
+        }
+    }
+}
+
 // ---- 2. nothing without the asking ---------------------------------------------------------------------------------------------------
 
 #[test]
@@ -217,9 +303,9 @@ fn a_figure_without_a_value_has_no_line_about_checks() {
     let calc = format!("{gated} + 1");
     let set = format!(r#"{NS}/ledger/row(account: "1200", day: {}, n: 1)=1250"#, DAYS[2]);
     let cases: [Vec<&str>; 4] = [
-        vec!["get", "--checks", &gated],
-        vec!["calc", "--checks", &calc],
-        vec!["whatif", "--checks", &gated, "--set", &set],
+        vec!["get", "--checks", gated.as_str()],
+        vec!["calc", "--checks", calc.as_str()],
+        vec!["whatif", "--checks", gated.as_str(), "--set", set.as_str()],
         vec!["get", "--checks", r#"local.invalid/ledger/bank(account: "1200", day: 2026-03-04)"#],
     ];
     for args in &cases {

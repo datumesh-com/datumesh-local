@@ -6,8 +6,8 @@
 //! 2. a server that lives while the two sources change, through it and past it;
 //! 3. a figure without a value; `describe`; a home whose classes name no check.
 //!
-//! Open in the contract and chosen here: where in the structured content the member stands; it is looked for by its name at any depth,
-//! and must be there once for each figure.
+//! The member stands beside `envelope`, or beside the scenario or the calculation, never inside; the envelope is byte for byte what
+//! `get` without the checks and the resource of the cell give.
 
 #![cfg(unix)]
 
@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use checks_books::*;
 use datumesh_core::json::Value;
-use datumesh_local::mcp::McpServer;
+use datumesh_local::mcp::{McpServer, Transport};
 use tools::{everything, is_error, items, structured, tool};
 
 fn server(h: &Home) -> McpServer {
@@ -41,9 +41,7 @@ fn third() -> String {
 /// The tool's answer says `said`, once in the structure and in the text.
 fn tells(v: &Value, said: &Said, what: &str) {
     assert!(!is_error(v), "{what}: {}", jcs(v));
-    let found = members(structured(v));
-    assert_eq!(found.len(), 1, "{what}: one member checks: {}", jcs(structured(v)));
-    said.is_member(found[0], what);
+    said.is_member(beside(structured(v), what), what);
     said.in_text(&items(v).join("\n"), what);
 }
 
@@ -88,6 +86,38 @@ fn get_always_says_what_the_checks_say() {
     }
 }
 
+/// The envelope says nothing of them: it is what the command without `--checks` prints, and what the resource of the cell is.
+#[test]
+fn the_envelope_is_what_it_is_without_the_checks() {
+    let h = Home::new("lct-envelope");
+    let srv = server(&h);
+    for call in
+        [balance("1200"), balance("1000"), of(NS, "ledger/turnover", "1200"), day_call(NS, "ledger/bank", "1200", 2)]
+    {
+        let answer = get(&srv, &call);
+        let content = structured(&answer);
+        beside(content, &call);
+        let envelope = jcs(content.get("envelope").unwrap_or_else(|| panic!("{call}: {}", jcs(content))));
+        let (out, _) = h.ok(&["get", &call]);
+        assert_eq!(out.trim_end(), envelope, "{call}: the command");
+        let uri = common::s(content, "uri");
+        let read = tools::rpc_on(&srv, Transport::Stdio, "resources/read", &format!(r#""uri":{}"#, q(&uri)));
+        let contents = tools::arr(tools::result(&read), "contents");
+        assert_eq!(common::s(&contents[0], "text"), envelope, "{call}: the resource {uri}");
+    }
+}
+
+/// A list has one member `checks`, for all its members together.
+#[test]
+fn a_list_says_once_what_the_checks_of_its_members_say() {
+    let h = Home::new("lct-list");
+    h.ok(&["define", "local/upto", "--formula", UPTO, "--signature", &upto_sig()]);
+    let srv = server(&h);
+    for (list, said) in lists() {
+        tells(&get(&srv, &list), &said, &list);
+    }
+}
+
 #[test]
 fn calc_always_says_what_the_checks_of_what_it_reads_say() {
     let h = Home::new("lct-calc");
@@ -124,9 +154,8 @@ fn whatif_always_says_what_the_checks_say_with_its_changes() {
     assert_eq!(answers.len(), 3);
     for (i, want) in want.iter().enumerate() {
         let what = format!("item {i}");
-        let found = members(&answers[i]);
-        assert_eq!(found.len(), 1, "{what}: {}", jcs(&answers[i]));
-        want.is_member(found[0], &what);
+        assert!(answers[i].get("scenario").is_some(), "{what}: {}", jcs(&answers[i]));
+        want.is_member(beside(&answers[i], &what), &what);
         want.in_text(&items(&v)[i], &what);
     }
     tells(&get(&srv, &balance("1200")), &of_1200(NS), "a scenario is never a fact");
@@ -194,9 +223,9 @@ fn describe_shows_the_checks_of_a_class() {
     }
 }
 
-/// Where no class has a check the tools answer as before: nothing that is agreed, and no failure.
+/// Where no class has a check the tools say that there is none on the way.
 #[test]
-fn a_home_without_any_check_is_never_said_to_agree() {
+fn a_home_without_any_check_is_told_that_there_is_none() {
     let h = Home::empty("lct-bare", false);
     h.publish(&cells(NS));
     let srv = server(&h);
@@ -204,12 +233,11 @@ fn a_home_without_any_check_is_never_said_to_agree() {
     assert_eq!(value(&v), "30");
     let calc = tool(&srv, "calc", &format!(r#"{{"formula":{}}}"#, q(&format!("{} + 0", balance("1000")))));
     assert_eq!(common::s(structured(&calc), "value"), "30");
-    for v in [v, calc] {
-        let said = items(&v).join("\n");
-        assert!(words(&said, "").iter().all(|w| w == "No check on its way."), "{said}");
-        assert!(!said.contains("agreed") && !said.to_lowercase().contains("not checked"), "{said}");
-        for c in members(structured(&v)) {
-            none().is_member(c, "no check in the home");
-        }
+    let set = [(format!(r#"{NS}/ledger/row(account: "1000", day: {}, n: 1)"#, DAYS[0]), 11)];
+    let scenario = whatif(&srv, &q(&balance("1000")), &set);
+    for v in [v, calc, scenario] {
+        tells(&v, &none(), "no check in the home");
     }
+    let list = format!(r#"{NS}/ledger/movement(account: "1200", day: *)"#);
+    tells(&get(&srv, &list), &none(), "a list of the home");
 }

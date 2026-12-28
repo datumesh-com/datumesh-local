@@ -103,27 +103,35 @@ fn what_was_not_all_looked_at_is_said_and_is_never_agreed() {
         let (_, lines) = ask(&home, &[], &call);
         assert!(!lines.is_empty(), "{call}: nothing was said");
         assert!(lines[0].ends_with("(not all looked at)"), "{call}: {lines:?}");
-        assert!(!lines[0].starts_with("Checked: ") || !lines[0].contains("agreed"), "{call}: a part: {lines:?}");
+        assert!(!lines[0].contains("agreed"), "{call}: a part: {lines:?}");
         assert!(!lines[0].starts_with("No check on its way."), "{call}: nobody knows that: {lines:?}");
     }
     let srv = McpServer::new(Arc::new(Resolver::open(Config::in_dir(&home).unwrap()).unwrap()));
     let v = tools::tool(&srv, "get", &format!(r#"{{"request":{}}}"#, q(&of(NS, "over", "1000"))));
     let text = tools::items(&v).join("\n");
     assert!(text.contains("not all looked at"), "{text}");
-    let found = members(tools::structured(&v));
-    assert_eq!(found.len(), 1, "{}", jcs(tools::structured(&v)));
-    assert_eq!(found[0].get("status").and_then(Value::as_str), Some("not_checked"), "{}", jcs(found[0]));
-    assert!(jcs(found[0]).contains(r#""unfinished":true"#), "{}", jcs(found[0]));
+    let checks = beside(tools::structured(&v), "a part");
+    assert_eq!(checks.get("status").and_then(Value::as_str), Some("not_checked"), "{}", jcs(checks));
+    assert!(jcs(checks).contains(r#""unfinished":true"#), "{}", jcs(checks));
 }
 
 // ---- 3. one that does not say --------------------------------------------------------------------------------------------------------------
 
-/// One line, which says that something is not checked, and neither that it agrees nor that there is no check.
-fn not_known(lines: &[String], what: &str) {
-    assert_eq!(lines.len(), 1, "{what}: {lines:?}");
-    let low = lines[0].to_lowercase();
-    assert!(low.contains("not checked"), "{what}: {lines:?}");
-    assert!(!low.contains("agreed") && !low.contains("no check on its way"), "{what}: {lines:?}");
+/// A figure whose checks a mesh does not say. Where that mesh answered for the whole figure (the receipt is signed by it), the sentence
+/// that it does not say; where the figure was worked out here, one function below it is not checked.
+fn unknown(home: &Path, more: &[&str], call: &str, what: &str) {
+    let mut args = more.to_vec();
+    args.extend(["get", "--checks", call]);
+    let (code, out, err) = dm(home, &args);
+    assert_eq!(code, 0, "{what}: {call}: {out}\n{err}");
+    let value = value_of(&out);
+    assert!(value == "30" || value == "1557", "{what}: {call}: {value}");
+    let envelope = parse(out.lines().next().unwrap());
+    let signer = common::s(envelope.get("receipt").unwrap(), "computed_by");
+    let here = signer.starts_with(&format!("{NS}#"));
+    assert!(here || !call.starts_with(NS), "{what}: {call}: a figure of this home is worked out here: {signer}");
+    let want = if here { said([0, 0, 0, 1], &[]).exact() } else { vec![NOT_KNOWN.to_string()] };
+    assert_eq!(words(&out, &err), want, "{what}: {call}, signed by {signer}");
 }
 
 #[test]
@@ -134,11 +142,14 @@ fn a_mesh_of_before_that_refuses_the_question_is_not_checked() {
     define_over(&home);
     for turn in ["first", "again"] {
         for call in [of(MESH_NS, "ledger/balance", "1000"), of(NS, "over", "1000"), of(NS, "over", "1200")] {
-            let (value, lines) = ask(&home, &[], &call);
-            assert!(value == "30" || value == "1557", "{turn}: {call}: {value}");
-            not_known(&lines, &format!("{turn}: {call}"));
+            unknown(&home, &[], &call, turn);
         }
     }
+    // A calculation that the mesh itself makes: it refuses the member, and is asked again without it.
+    let formula = format!("{} * 2", of(MESH_NS, "ledger/balance", "1000"));
+    let (code, out, err) = dm(&home, &["calc", "--remote", "--checks", &formula]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert_eq!(words(&out, &err), [NOT_KNOWN], "a calculation there");
 }
 
 #[test]
@@ -154,9 +165,7 @@ fn a_figure_that_is_held_while_its_mesh_is_not_reached_is_not_checked() {
     }
     drop(mesh);
     for call in &calls {
-        let (value, lines) = ask(&home, &["--offline"], call);
-        assert!(value == "30" || value == "1557", "{call}: {value}");
-        not_known(&lines, &format!("offline: {call}"));
+        unknown(&home, &["--offline"], call, "offline");
     }
     // A figure of this home beside it keeps its own checks.
     define(&open(&home), NS, true);
@@ -178,11 +187,16 @@ const T0: &str = "2026-11-15T10:00:00.000000Z";
 const T1: &str = "2026-12-01T10:00:00.000000Z";
 const T2: &str = "2026-12-05T10:00:00.000000Z";
 
+/// An import carries no classes for now. One line: something is not checked, or the mesh that gave the figure does not say.
+fn not_known(lines: &[String], what: &str) {
+    assert_eq!(lines.len(), 1, "{what}: {lines:?}");
+    assert!(lines[0] == NOT_KNOWN || lines[0].starts_with("Not checked: "), "{what}: {lines:?}");
+}
+
 /// `lines` is what `said` says, or that nothing is known of it.
 fn as_there_or_not_known(lines: &[String], said: &Said, what: &str) {
-    match said.exact() {
-        Some(want) if lines == want => {}
-        _ => not_known(lines, what),
+    if lines != said.exact() {
+        not_known(lines, what);
     }
     eprintln!("checks_other_meshes: {what}: {lines:?}");
 }
@@ -204,9 +218,7 @@ fn an_imported_figure_says_what_was_said_or_that_it_is_not_checked() {
     // What is asked there, with its checks, so that the home holds the figures and what the checks said.
     let ask_there = |account: &str, want: &Said, what: &str| {
         let v = tools::tool(&srv, "get", &format!(r#"{{"request":{}}}"#, q(&of(LAPTOP, "ledger/balance", account))));
-        let found = members(tools::structured(&v));
-        assert_eq!(found.len(), 1, "{what}: {}", jcs(tools::structured(&v)));
-        want.is_member(found[0], what);
+        want.is_member(beside(tools::structured(&v), what), what);
     };
     clock.set(T1);
     publish("1.jsonl", &cells(LAPTOP));

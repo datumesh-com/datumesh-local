@@ -3,6 +3,9 @@
 //! The mesh's own walk does the work ([`datumesh_http::Mesh::checks`]). What is of this home is who is asked for another
 //! host's cells ([`There`]): that host, when it may be fetched from, and else what is held of its classes. A host of plain
 //! files (9.10) has no checks to ask for, so those of its cells are not known.
+//!
+//! Here the checks stand beside an answer, never in it, so that the answer is the same whether they were asked for or not.
+//! Only over http (`serve`) are they a member of the envelope, as the specification has it.
 
 use std::sync::Arc;
 
@@ -124,24 +127,67 @@ impl Resolver {
         }
     }
 
-    /// `reply`, the answer to a request as of `asof`, with the checks beside its figure when it has one.
-    pub(crate) fn beside(&self, mut reply: Reply, asof: Option<&str>) -> Reply {
-        let Some(answer) = reply.envelope() else { return reply };
-        let Some(checks) = self.checks_beside(&answer, asof) else { return reply };
-        reply.body = with_checks(answer, Some(&checks)).to_jcs();
-        reply.canonical = reply.canonical.map(|url| datumesh_http::call::with_checks(&url));
+    /// `reply`, the answer to a request as of `asof`, with the checks beside its figure when it has one; its envelope is
+    /// left as it is.
+    pub(crate) fn with_said(&self, mut reply: Reply, asof: Option<&str>) -> Reply {
+        if reply.said.is_none() {
+            reply.said = reply.envelope().and_then(|e| self.checks_beside(&e, asof)).map(Said::One);
+        }
         reply
     }
 }
 
-/// `answer`, an object, with `checks` as its member of that name, in the order of the names.
-pub(crate) fn with_checks(answer: Value, checks: Option<&Checks>) -> Value {
-    let Some(checks) = checks else { return answer };
+/// What is said of the checks of an answer whose checks were asked for. It stands beside the answer, never in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    /// The mesh that answered does not say.
+    NotKnown,
+    /// Of the figure; of a list, all its members together, those not given too.
+    One(Checks),
+}
+
+impl Said {
+    /// As the member `checks` beside the answer; none when they are not known.
+    pub(crate) fn value(&self) -> Option<Value> {
+        match self {
+            Said::NotKnown => None,
+            Said::One(c) => Some(c.to_value()),
+        }
+    }
+
+    /// In words.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        match self {
+            Said::NotKnown => vec![NOT_KNOWN.to_string()],
+            Said::One(c) => words(c),
+        }
+    }
+}
+
+/// An answer, and what is said of its checks when they were asked for.
+pub(crate) type Answered = (Value, Option<Said>);
+
+/// `answer`, an object, with what is `said` of its checks beside its members.
+pub(crate) fn beside(answer: Value, said: Option<&Said>) -> Value {
+    let Some(checks) = said.and_then(Said::value) else { return answer };
     let Value::Object(mut m) = answer else { return answer };
-    m.retain(|(k, _)| k != "checks");
-    let at = m.iter().position(|(k, _)| k.as_str() > "checks").unwrap_or(m.len());
-    m.insert(at, ("checks".into(), checks.to_value()));
+    m.push(("checks".into(), checks));
     Value::Object(m)
+}
+
+/// The answer of a mesh asked with checks, `answer`, without its member `checks`, and what that says.
+pub(crate) fn taken_out(answer: Value) -> Answered {
+    let Value::Object(mut m) = answer else { return (answer, Some(Said::NotKnown)) };
+    let checks = m.iter().position(|(k, _)| k == "checks").map(|at| m.remove(at).1);
+    let said = checks.and_then(|c| Checks::from_value(&c).ok()).map_or(Said::NotKnown, Said::One);
+    (Value::Object(m), Some(said))
+}
+
+/// `text` with the words of what is `said` of the checks under it.
+pub(crate) fn under(text: String, said: Option<&Said>) -> String {
+    let mut lines = vec![text];
+    lines.extend(said.into_iter().flat_map(Said::lines));
+    lines.join("\n")
 }
 
 /// What checks say, in words: one line, then a line for each of the first that do not agree. "Agreed" is never said of a
@@ -173,15 +219,6 @@ pub(crate) fn words(c: &Checks) -> Vec<String> {
     let mut lines = vec![line];
     lines.extend(c.first_not_agreed.iter().map(|call| format!("  not agreed: {call}")));
     lines
-}
-
-/// What `answer` says of its checks, in words; when they were `asked` for and it does not say, that they are not known.
-pub(crate) fn lines(answer: &Value, asked: bool) -> Vec<String> {
-    match answer.get("checks").map(Checks::from_value) {
-        Some(Ok(c)) => words(&c),
-        _ if asked => vec![NOT_KNOWN.to_string()],
-        _ => Vec::new(),
-    }
 }
 
 /// The checks a class names (16.1 `checked_by`), of its describe answer, in words: a line for each method that has any.

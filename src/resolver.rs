@@ -14,7 +14,7 @@ use datumesh_store::{SqliteStore, Store};
 
 use crate::acceptance::{accept_hint, Acceptance};
 use crate::alias::{request_asof, request_head, AliasMap};
-use crate::checks::Ask;
+use crate::checks::{Ask, Said};
 use crate::classes::{with_resolved, Parse};
 use crate::config::Config;
 use crate::fetch::{self, host_of, name_of, network_failure, Gated, Shared, END};
@@ -66,11 +66,13 @@ pub struct Reply {
     /// The `Link: rel="canonical"` target of an answer about now (the as-of form of the cell,
     /// on `https://<host>/cell/...`, name-based): as the mesh gives it. `None` otherwise.
     pub canonical: Option<String>,
+    /// What the checks beside its figure say, when they were asked for ([`Reply::checks`]).
+    pub(crate) said: Option<Said>,
 }
 
 impl Reply {
     pub(crate) fn new(status: u16, body: Vec<u8>, source: Source) -> Reply {
-        Reply { status, body, source, label: None, detail: None, canonical: None }
+        Reply { status, body, source, label: None, detail: None, canonical: None, said: None }
     }
 
     /// The `not_covered` answer of a listed name (spec-0.7.1 S3, 5.5): `E_LISTED_ELSEWHERE` with the mesh that holds
@@ -89,6 +91,7 @@ impl Reply {
             label: None,
             detail: Some(listed.detail.clone()),
             canonical: None,
+            said: None,
         }
     }
 
@@ -106,6 +109,7 @@ impl Reply {
             label: None,
             detail: Some(detail),
             canonical: None,
+            said: None,
         }
     }
 
@@ -119,6 +123,7 @@ impl Reply {
             label: None,
             detail: Some(detail),
             canonical: None,
+            said: None,
         }
     }
 
@@ -144,6 +149,7 @@ impl Reply {
             label: None,
             detail: Some(detail),
             canonical: None,
+            said: None,
         }
     }
 
@@ -155,6 +161,13 @@ impl Reply {
     /// The envelope's `outcome`.
     pub fn outcome(&self) -> Option<String> {
         self.envelope().and_then(|v| v.get("outcome").and_then(Value::as_str).map(str::to_string))
+    }
+
+    /// What the checks beside the figure say (SPEC 16.10), as an envelope's `checks`, when they were asked for
+    /// ([`Resolver::get_with_checks`]) and it has a value; for a list those of all its members together, each check once. The
+    /// envelope does not have them. Provisional.
+    pub fn checks(&self) -> Option<Value> {
+        self.said.as_ref().and_then(Said::value)
     }
 
     /// What a formula that stopped said, when that is the answer (SPEC 5.5, 15.12).
@@ -874,13 +887,12 @@ impl Resolver {
     /// The answer to `request`: a call (`name(arg: value, ...)`, `name@<hash>(...)`, with
     /// `?asof=`), a cell URI, or the rest of one; short names expanded by the alias map. See
     /// the crate documentation for where answers come from.
-    /// A request that ends in `dm_checks=1` (SPEC 16.10) asks for the checks too, as [`Resolver::get_with_checks`] does.
     pub fn get(&self, request: &str) -> Result<Reply, Error> {
         self.get_asking(request, Ask::plain(crate::calc::PAGE))
     }
 
-    /// As [`Resolver::get`], with what the checks on the way of the figure say beside it: the envelope's `checks` (SPEC
-    /// 16.10), and for a list those of all its members together. An answer without a value has none. Provisional.
+    /// As [`Resolver::get`], the same envelope, with what the checks on the way of the figure say beside it (SPEC 16.10):
+    /// [`Reply::checks`]. An answer without a value has none. Provisional.
     pub fn get_with_checks(&self, request: &str) -> Result<Reply, Error> {
         self.get_asking(request, Ask { members: crate::calc::PAGE, checks: true })
     }
@@ -902,8 +914,6 @@ impl Resolver {
     }
 
     fn get_or_refer(&self, request: &str, references: bool, ask: Ask) -> Result<Got, Error> {
-        let (request, asked) = datumesh_http::call::split_checks(request.trim_end());
-        let ask = Ask { checks: ask.checks || asked, ..ask };
         // A quoted canonical date and date(y, m, d) are the dates a call's date argument takes (datumesh-local 0.5.5,
         // items 20 and 24).
         let request: &str = &canonical_dates(request);
@@ -917,6 +927,12 @@ impl Resolver {
                 code: "E_PARSE_URI".into(),
                 detail: format!("{trimmed}: a query string is not a call; write the call as name(key: value, ...)"),
             });
+        }
+        // `dm_checks=1` is an endpoint's parameter (16.10), which `serve` takes off: in a request it is as reserved a name as
+        // any `dm_` one.
+        if datumesh_http::call::split_checks(trimmed).1 {
+            let refusal = datumesh_http::envelope::bad_request_reply(datumesh_http::call::reserved_code(trimmed));
+            return Ok(Got::Reply(self.mesh_reply(refusal, Source::Local)));
         }
         let aliases = self.aliases_at(request_asof(request).as_deref());
         let text = aliases.expand_prefix(request);
@@ -962,7 +978,7 @@ impl Resolver {
             }
             Parse::Plain => self.answer(&aliases.expand_request(request), &Cell::new(false), ask)?,
         };
-        Ok(Got::Reply(if ask.checks { self.beside(reply, request_asof(request).as_deref()) } else { reply }))
+        Ok(Got::Reply(if ask.checks { self.with_said(reply, request_asof(request).as_deref()) } else { reply }))
     }
 
     /// The source and the detail of an unbound name's answer. A host of plain files (9.10) gives `Source::Files`, and a

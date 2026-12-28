@@ -1,8 +1,7 @@
 //! A mesh for `checks_other_meshes.rs` (included with `#[path]`): signs as the test mesh, over a SQLite store of its own that holds
 //! the books of `support/checks_books.rs` under [`MESH_NS`], served on 127.0.0.1. Provisional (SPEC 16.10).
 //!
-//! * with a limit of the walk: the name of the setting is the source's to choose, so every variable that is asked for and has CHECKS in
-//!   its name is answered with it;
+//! * with a limit of the walk (`DATUMESH_CHECKS_MAX`);
 //! * as an older mesh: the question for the checks reaches it under a reserved name that it does not know, which it refuses as a
 //!   mesh of before does.
 #![allow(dead_code)]
@@ -39,17 +38,12 @@ pub struct Books {
 }
 
 fn configured(limited: bool) -> MeshConfig {
-    let asked = std::cell::Cell::new(false);
     let mut c = MeshConfig::from_vars(|k| match k {
         "DATUMESH_HOST" => Some(HOST.to_string()),
-        k if limited && k.contains("CHECKS") => {
-            asked.set(true);
-            Some("1".to_string())
-        }
+        "DATUMESH_CHECKS_MAX" if limited => Some("1".to_string()),
         _ => None,
     })
     .unwrap_or_else(|e| panic!("{e}"));
-    assert!(asked.get() || !limited, "no setting for the walk's limit: no variable with CHECKS in its name");
     c.rate.enabled = false;
     c.cross_mesh = false;
     c.budget = std::time::Duration::from_secs(60);
@@ -65,10 +59,8 @@ async fn refused(req: axum::extract::Request, next: axum::middleware::Next) -> a
     }
     let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    if text.contains("dm_checks") {
-        // The same length: the header stays right.
-        text = text.replace("dm_checks", "dm_others");
-    }
+    // The same length: the header stays right.
+    text = text.replace("dm_checks", "dm_others").replace("\"checks\"", "\"others\"");
     next.run(axum::extract::Request::from_parts(parts, axum::body::Body::from(text))).await
 }
 

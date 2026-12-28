@@ -52,6 +52,7 @@ use std::sync::Arc;
 use datumesh_core::json::{self, Value};
 
 use crate::calculus::{OverrideArg, WhatifArgs, WhatifMany};
+use crate::checks::{beside, Said};
 use crate::mcp::scenario_text;
 use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 
@@ -640,10 +641,9 @@ fn trusted_json(m: &crate::TrustedMachine) -> Value {
     ])
 }
 
-/// What the checks beside the figure of `answer` say, in words, under its line (16.10): that they are not known, when they
-/// were `asked` for and it does not say.
-fn say_checks(err: &mut dyn Write, answer: &Value, asked: bool) -> Result<(), Failure> {
-    for line in crate::checks::lines(answer, asked) {
+/// What the checks beside a figure say, in words, under its line (16.10): nothing when they were not asked for.
+fn say_checks(err: &mut dyn Write, said: Option<&Said>) -> Result<(), Failure> {
+    for line in said.into_iter().flat_map(Said::lines) {
         writeln!(err, "{line}").map_err(io)?;
     }
     Ok(())
@@ -825,10 +825,17 @@ fn run_inner(
             let mut code = 0;
             for q in &a.positional {
                 let reply = if a.has("--checks") { r.get_with_checks(q)? } else { r.get(q)? };
+                if a.has("--checks") {
+                    // The checks beside the envelope, which is byte for byte the line without them.
+                    out.write_all(b"{").map_err(io)?;
+                    if let Some(checks) = reply.checks() {
+                        write!(out, "\"checks\":{},", String::from_utf8_lossy(&checks.to_jcs())).map_err(io)?;
+                    }
+                    out.write_all(b"\"envelope\":").map_err(io)?;
+                }
                 out.write_all(&reply.body).map_err(io)?;
-                out.write_all(b"\n").map_err(io)?;
+                out.write_all(if a.has("--checks") { &b"}\n"[..] } else { &b"\n"[..] }).map_err(io)?;
                 let receipt = reply.receipt();
-                let has_value = receipt.is_some() || reply.outcome().as_deref() == Some(crate::calc::SLICE);
                 // A slice's answer is its members, not a receipt (C4): it succeeds.
                 if receipt.is_none() && reply.outcome().as_deref() != Some(crate::calc::SLICE) {
                     code = 3;
@@ -887,9 +894,7 @@ fn run_inner(
                     writeln!(err, "{waiting}").map_err(io)?;
                 }
                 writeln!(err, "{line}").map_err(io)?;
-                if let (true, Some(answer)) = (has_value, reply.envelope()) {
-                    say_checks(err, &answer, a.has("--checks"))?;
-                }
+                say_checks(err, reply.said.as_ref())?;
                 if let Some(said) = reply.stopped() {
                     writeln!(err, "{}", Error::Stopped(said)).map_err(io)?;
                 }
@@ -901,9 +906,9 @@ fn run_inner(
             let [formula] = a.positional.as_slice() else {
                 return Err(Failure::Usage("calc: one formula".into()));
             };
-            let answer = r.calc(formula, a.value("--asof"), a.has("--remote"), a.has("--checks"))?;
-            jline(out, answer.clone())?;
-            say_checks(err, &answer, a.has("--checks"))?;
+            let (answer, said) = r.calc(formula, a.value("--asof"), a.has("--remote"), a.has("--checks"))?;
+            jline(out, beside(answer, said.as_ref()))?;
+            say_checks(err, said.as_ref())?;
             Ok(0)
         }
         "define" => {
@@ -1097,10 +1102,6 @@ fn run_inner(
             } else if let Some(sentence) = r.describe_unbound(id, reply.status) {
                 writeln!(err, "{sentence}").map_err(io)?;
             }
-            // The checks a class names, in words (16.10): the answer has them in its descriptor.
-            for line in crate::checks::class_lines(&reply.envelope().unwrap_or(Value::Null)) {
-                writeln!(err, "{line}").map_err(io)?;
-            }
             // A Python function's code (its language, sandbox checksum and source), after the answer.
             if let Some(line) = r.python_code_of(id) {
                 writeln!(out, "{line}").map_err(io)?;
@@ -1258,8 +1259,11 @@ fn run_inner(
                         code = 3;
                     }
                     match answer {
-                        answer if a.has("--json") => jline(out, crate::mcp::answer_item(request, answer))?,
-                        Ok(v) => writeln!(out, "{}", scenario_text(&v, checks)).map_err(io)?,
+                        Ok((v, said)) if a.has("--json") => {
+                            jline(out, beside(crate::mcp::answer_item(request, Ok(v)), said.as_ref()))?
+                        }
+                        Err(e) if a.has("--json") => jline(out, crate::mcp::answer_item(request, Err(e)))?,
+                        Ok((v, said)) => writeln!(out, "{}", scenario_text(&v, said.as_ref())).map_err(io)?,
                         Err(e @ Error::Stopped(_)) => writeln!(err, "{request}: {e}").map_err(io)?,
                         Err(e) => {
                             let text = e.to_string();
@@ -1278,12 +1282,12 @@ fn run_inner(
                 checks,
             };
             match r.whatif(&req) {
-                Ok(v) if a.has("--json") => {
-                    jline(out, v)?;
+                Ok((v, said)) if a.has("--json") => {
+                    jline(out, beside(v, said.as_ref()))?;
                     Ok(0)
                 }
-                Ok(v) => {
-                    writeln!(out, "{}", scenario_text(&v, checks)).map_err(io)?;
+                Ok((v, said)) => {
+                    writeln!(out, "{}", scenario_text(&v, said.as_ref())).map_err(io)?;
                     Ok(0)
                 }
                 Err(e @ Error::Stopped(_)) => {

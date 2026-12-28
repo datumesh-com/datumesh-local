@@ -243,9 +243,7 @@ impl Walk {
         let receipt = structured.get("envelope").and_then(|e| e.get("receipt"));
         let receipt = receipt.unwrap_or_else(|| panic!("{what}: {}", jcs(structured)));
         assert_eq!(common::s(receipt, "value"), value.to_string(), "{what}");
-        let found = members(structured);
-        assert_eq!(found.len(), 1, "{what}: {}", jcs(structured));
-        said.is_member(found[0], &what);
+        said.is_member(beside(structured, &what), &what);
         said.in_text(&tools::items(&v).join("\n"), &what);
     }
 }
@@ -278,7 +276,8 @@ fn walk(label: &str, seed: u64) {
         ];
         figures[4] = Figure::Movement(dice.below(DAYS.len()));
         figures[5] = Figure::TaxMovement(dice.below(DAYS.len()));
-        figures.rotate_left(dice.below(figures.len()));
+        let first = dice.below(figures.len());
+        figures.rotate_left(first);
         let by_tool = || {
             for account in 0..ACCOUNTS.len() {
                 for f in figures {

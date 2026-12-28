@@ -28,6 +28,7 @@ use datumesh_core::json::{self, Value};
 use datumesh_http::Mesh;
 
 use crate::calculus::{OverrideArg, SolveArg, WhatifArgs, WhatifMany};
+use crate::checks::Answered;
 use crate::{Error, Resolver};
 
 /// Percent-encodes what a URI path cannot carry as itself (spaces, quotes, non-ASCII).
@@ -153,17 +154,11 @@ async fn whatif(State(r): State<Arc<Resolver>>, req: Request, next: Next) -> Res
 }
 
 /// A scenario, or its refusal, as `POST /whatif` answers it, with its status.
-fn scenario_envelope(answer: Result<Value, Error>) -> (StatusCode, Value) {
+fn scenario_envelope(answer: Result<Answered, Error>) -> (StatusCode, Value) {
     match answer {
-        Ok(mut sc) => {
-            // The checks stand beside the scenario, not in it (5.9).
-            let checks = match &mut sc {
-                Value::Object(m) => m.iter().position(|(k, _)| k == "checks").map(|at| m.remove(at)),
-                _ => None,
-            };
-            let mut body: Vec<(String, Value)> = checks.into_iter().collect();
-            body.extend([("outcome".into(), Value::String("scenario".into())), ("scenario".into(), sc)]);
-            (StatusCode::OK, Value::Object(body))
+        Ok((sc, said)) => {
+            let body = vec![("outcome".into(), Value::String("scenario".into())), ("scenario".into(), sc)];
+            (StatusCode::OK, crate::checks::beside(Value::Object(body), said.as_ref()))
         }
         Err(Error::Stopped(said)) => {
             let fault = datumesh_core::Fault::Stop.as_str();
@@ -318,7 +313,18 @@ async fn cell(State(r): State<Arc<Resolver>>, req: Request, next: Next) -> Respo
         rest.push('?');
         rest.push_str(&percent_decode(q));
     }
-    let answer = tokio::task::spawn_blocking(move || r.get(&rest)).await;
+    // With `dm_checks=1` (16.10) the envelope has them, as over http it does.
+    let answer = tokio::task::spawn_blocking(move || match datumesh_http::call::split_checks(&rest) {
+        (asked, true) => r.get_with_checks(asked).map(|mut reply| {
+            if let (Some(envelope), true) = (reply.envelope(), reply.said.is_some()) {
+                reply.body = crate::checks::beside(envelope, reply.said.as_ref()).to_jcs();
+                reply.canonical = reply.canonical.map(|url| datumesh_http::call::with_checks(&url));
+            }
+            reply
+        }),
+        _ => r.get(&rest),
+    })
+    .await;
     answer_response(answer)
 }
 

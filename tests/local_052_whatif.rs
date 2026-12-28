@@ -94,7 +94,7 @@ fn tool_code(v: &Value) -> String {
 fn whatif_with_bank_rate_at_4_5_gives_0_42_as_a_labelled_scenario() {
     let (prod, dir) = world();
     let set = format!("{BR_CELL}=4.5");
-    let (code, out, err) = cli(&dir, &["whatif", SPREAD, "--set", &set]);
+    let (code, out, err) = cli(&dir, &["whatif", SPREAD, "--set", &set, "--checks"]);
     assert_eq!(code, 0, "exit 0 for a scenario: {out}\n{err}\n{:?}", prod.unknown());
     let first = out.lines().next().unwrap_or_default();
     assert!(
@@ -119,7 +119,7 @@ fn whatif_with_bank_rate_at_4_5_gives_0_42_as_a_labelled_scenario() {
 fn whatif_json_prints_the_structured_answer_the_tool_gives() {
     let (_prod, dir) = world();
     let set = format!("{BR_CELL}=4.5");
-    let (code, out, err) = cli(&dir, &["whatif", SPREAD, "--set", &set, "--json"]);
+    let (code, out, err) = cli(&dir, &["whatif", SPREAD, "--set", &set, "--json", "--checks"]);
     assert_eq!(code, 0, "{err}");
     let v = parse(&out);
     assert_eq!(s(&v, "outcome"), "scenario", "{out}");
@@ -158,7 +158,7 @@ fn asof_is_passed_as_the_tool_takes_it() {
     let (_prod, dir) = world();
     let asof = "2026-11-24T12:00:00.000000Z";
     let set = format!("{BR_CELL}=4.5");
-    let (code, out, err) = cli(&dir, &["whatif", SPREAD, "--set", &set, "--asof", asof, "--json"]);
+    let (code, out, err) = cli(&dir, &["whatif", SPREAD, "--set", &set, "--asof", asof, "--json", "--checks"]);
     let t = mcp_whatif(&dir, SPREAD, BR_CELL, "4.5", Some(asof));
     if is_error(&t) {
         assert_eq!(code, 3, "{out}\n{err}");
@@ -175,7 +175,7 @@ fn asof_is_passed_as_the_tool_takes_it() {
 fn an_override_of_a_cell_that_is_not_an_input_is_answered_as_the_tool_answers_it() {
     let (_prod, dir) = world();
     let set = format!("{NOT_AN_INPUT}=4.5");
-    let (code, out, err) = cli(&dir, &["whatif", SPREAD, "--set", &set, "--json"]);
+    let (code, out, err) = cli(&dir, &["whatif", SPREAD, "--set", &set, "--json", "--checks"]);
     let t = mcp_whatif(&dir, SPREAD, NOT_AN_INPUT, "4.5", None);
     if is_error(&t) {
         assert_eq!(code, 3, "not a scenario: exit 3: {out}\n{err}");

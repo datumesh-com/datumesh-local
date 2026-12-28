@@ -11,7 +11,7 @@ use datumesh_core::{
 use datumesh_engine::{EngineError, Figure, ListMissed, Overrides, ScenarioAnswer, Solve};
 
 use crate::calc::{js, number_of, obj, split_page, PAGE};
-use crate::checks::with_checks;
+use crate::checks::{Answered, Said};
 use crate::computed_slice::{next_page, LeftOut};
 use crate::fetch::{host_of, END};
 use crate::gate::is_unrooted;
@@ -253,7 +253,7 @@ fn engine_overrides(ovs: &[Ov]) -> Overrides {
 }
 
 /// The engine's scenario answer, as [`scenario_result`] gives it, with its checks when they were asked.
-fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov], checks: Option<Checks>) -> Result<Value, Error> {
+fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov], checks: Option<Checks>) -> Result<Answered, Error> {
     let shape = |e: datumesh_core::Error| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() };
     let mut sc =
         Scenario::new(answer.cell.clone(), answer.value.clone(), &answer.asof, &core_overrides(ovs)?).map_err(shape)?;
@@ -270,7 +270,7 @@ fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov], checks: Option<Checks>) -> R
             ("lists_missed".into(), Value::Array(answer.lists_missed.iter().map(list_missed_result).collect())),
         );
     }
-    Ok(with_checks(result, checks.as_ref()))
+    Ok((result, checks.map(Said::One)))
 }
 
 /// A list the figure read that the overrides do not reach, though the cells named belong to it (provisional).
@@ -335,7 +335,7 @@ impl Resolver {
     }
 
     /// The scenario of a `whatif` request (E6), as [`scenario_result`] gives it.
-    pub(crate) fn whatif(&self, a: &WhatifArgs) -> Result<Value, Error> {
+    pub(crate) fn whatif(&self, a: &WhatifArgs) -> Result<Answered, Error> {
         if a.overrides.is_empty() && a.solve.is_none() {
             return Err(Error::Request("whatif: overrides, or solve, or both".into()));
         }
@@ -369,7 +369,7 @@ impl Resolver {
         solve: Option<&SolveReq>,
         page: usize,
         checks: bool,
-    ) -> Result<Value, Error> {
+    ) -> Result<Answered, Error> {
         if target.cell.is_slice() {
             if let Some(cells) = self.computed_cells(&target.cell, asof)? {
                 if solve.is_some() || !is_unrooted(host_of(&target.cell.ns)) {
@@ -388,7 +388,7 @@ impl Resolver {
 
     /// The scenario of a local computed method's slice: that of each of its `cells`, as its own question, all as of one
     /// instant, with no receipt; `left_out` counts the ids with no value over the whole list. A page of members, `summary`
-    /// (the count) and `next` when there are more than a page's. With `checks`, those of every member are counted together: a
+    /// (the count) and `next` when there are more than a page's. With `checks`, those of every member are added up: a
     /// check that two members share counts for each.
     fn whatif_slice(
         &self,
@@ -398,7 +398,7 @@ impl Resolver {
         ovs: &[Ov],
         page: usize,
         checks: bool,
-    ) -> Result<Value, Error> {
+    ) -> Result<Answered, Error> {
         let at = asof.map_or_else(|| self.shared.now(), str::to_string);
         let (mut members, mut left_out, mut lists_missed) = (Vec::new(), LeftOut::default(), Vec::new());
         let one = |cell: Cell| {
@@ -409,12 +409,9 @@ impl Resolver {
         let mut said = checks.then(Checks::default);
         for answer in self.whatif_here_each(&each, &at, ovs, checks)? {
             match answer {
-                Ok(sc) => {
-                    if let Some(said) = &mut said {
-                        match sc.get("checks").map(Checks::from_value) {
-                            Some(Ok(c)) => said.add(c),
-                            _ => said.unfinished = true,
-                        }
+                Ok((sc, of)) => {
+                    if let (Some(all), Some(Said::One(c))) = (&mut said, of) {
+                        all.add(c);
                     }
                     if let Some(lists) = sc.get("lists_missed") {
                         join_lists_missed(&mut lists_missed, lists);
@@ -450,8 +447,7 @@ impl Resolver {
         if !lists_missed.is_empty() {
             m.push(("lists_missed", Value::Array(lists_missed)));
         }
-        m.extend(said.map(|c| ("checks", c.to_value())));
-        Ok(obj(m))
+        Ok((obj(m), said.map(Said::One)))
     }
 
     /// The overrides of a request, resolved and in the canonical order.
@@ -490,7 +486,7 @@ impl Resolver {
     /// The scenarios of several requests under one set of overrides and as of one instant (provisional): one answer for
     /// each, in the order asked, with its own error. Local cells are evaluated together, so what they share is evaluated
     /// once; a slice and a cell of another mesh are asked on their own. An override that cannot be read refuses them all.
-    pub(crate) fn whatif_many(&self, a: &WhatifMany) -> Result<Vec<Result<Value, Error>>, Error> {
+    pub(crate) fn whatif_many(&self, a: &WhatifMany) -> Result<Vec<Result<Answered, Error>>, Error> {
         if a.overrides.is_empty() {
             return Err(Error::Request("whatif: several requests need overrides".into()));
         }
@@ -503,7 +499,7 @@ impl Resolver {
         }
         let ovs = self.overrides_of(&a.overrides, a.asof.as_deref())?;
         let at = a.asof.clone().unwrap_or_else(|| self.shared.now());
-        let mut answers: Vec<Option<Result<Value, Error>>> = Vec::new();
+        let mut answers: Vec<Option<Result<Answered, Error>>> = Vec::new();
         let (mut here, mut places) = (Vec::new(), Vec::new());
         for (i, request) in a.requests.iter().enumerate() {
             let read = || -> Result<(Resolved, usize), Error> {
@@ -534,7 +530,7 @@ impl Resolver {
         at: &str,
         ovs: &[Ov],
         checks: bool,
-    ) -> Result<Vec<Result<Value, Error>>, Error> {
+    ) -> Result<Vec<Result<Answered, Error>>, Error> {
         if targets.len() > 1 {
             let refs: Vec<CellRef> = targets.iter().map(|t| t.reference.clone()).collect();
             let overrides = engine_overrides(ovs);
@@ -578,7 +574,7 @@ impl Resolver {
         ovs: &[Ov],
         solve: Option<&SolveReq>,
         checks: bool,
-    ) -> Result<Value, Error> {
+    ) -> Result<Answered, Error> {
         let overrides = engine_overrides(ovs);
         let solve = solve.map(|s| {
             Solve::new(
@@ -620,7 +616,7 @@ impl Resolver {
         ovs: &[Ov],
         solve: Option<&SolveReq>,
         checks: bool,
-    ) -> Result<Value, Error> {
+    ) -> Result<Answered, Error> {
         let s = &self.shared;
         let host = host_of(&target.cell.ns).to_string();
         s.may_fetch(&host).map_err(Error::ForeignUnavailable)?;
@@ -656,8 +652,8 @@ impl Resolver {
             json::parse(&bytes).map_err(|e| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() })?;
         let outcome = envelope.get("outcome").and_then(Value::as_str).unwrap_or("").to_string();
         if outcome == "scenario" {
-            let said = envelope.get("checks").and_then(|c| Checks::from_value(c).ok());
-            return Ok(with_checks(scenario_result(envelope.get("scenario").unwrap_or(&Value::Null))?, said.as_ref()));
+            let result = scenario_result(envelope.get("scenario").unwrap_or(&Value::Null))?;
+            return Ok((result, if checks { crate::checks::taken_out(envelope).1 } else { None }));
         }
         if let Some(said) = stop_of(&envelope) {
             return Err(Error::Stopped(said));

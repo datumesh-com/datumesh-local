@@ -28,7 +28,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::bundle::base64;
 use crate::calculus::{OverrideArg, SolveArg, WhatifArgs, WhatifMany};
-use crate::checks::{self, Ask};
+use crate::checks::{beside, under, Answered, Ask, Said};
 use crate::cli::CommandInfo;
 use crate::computed_slice::left_out_text;
 use crate::resolver::{call_form, cell_uri, date_of_day, day_number, BlobContent, Got, Source, TEXT_LIMIT};
@@ -506,7 +506,9 @@ impl McpServer {
                 });
             }
             return Ok(match self.whatif(&args) {
-                Ok(v) => content_members(vec![scenario_text(&v, true)], v, false),
+                Ok((v, said)) => {
+                    content_members(vec![scenario_text(&v, said.as_ref())], beside(v, said.as_ref()), false)
+                }
                 Err(e) => tool_failure(e),
             });
         }
@@ -522,13 +524,15 @@ impl McpServer {
                 Err(e) => tool_failure(e),
             });
         }
+        // The tools that give a figure say what its checks say beside it (16.10).
+        let bare = |v: ToolResult| v.map(|v| (v, None));
         let outcome = match name {
-            "find" => self.find(&args),
+            "find" => bare(self.find(&args)),
             "explain" => self.explain(&args),
-            "verify" => self.verify(&args),
-            "define" => self.define(&args),
-            "publish" => self.publish(&args),
-            "publish_public" => self.publish_public(&args),
+            "verify" => bare(self.verify(&args)),
+            "define" => bare(self.define(&args)),
+            "publish" => bare(self.publish(&args)),
+            "publish_public" => bare(self.publish_public(&args)),
             "calc" => self.calc(&args),
             "interval" => self.interval(&args),
             _ => {
@@ -537,7 +541,9 @@ impl McpServer {
             }
         };
         Ok(match outcome {
-            Ok(v) => content_members(vec![tool_text(name, &v)], v, false),
+            Ok((v, said)) => {
+                content_members(vec![under(tool_text(name, &v), said.as_ref())], beside(v, said.as_ref()), false)
+            }
             Err(e) => tool_failure(e),
         })
     }
@@ -632,7 +638,10 @@ impl McpServer {
                     return Err(refusal);
                 }
                 match slice_answer_of(&reply) {
-                    Some(v) => Ok(content_members(vec![slice_text(&v)], v, false)),
+                    Some(v) => {
+                        let text = under(slice_text(&v), reply.said.as_ref());
+                        Ok(content_members(vec![text], beside(v, reply.said.as_ref()), false))
+                    }
                     None => {
                         let note = self.failure_note(&reply, request);
                         let mut members = self.answer(&reply, None, note)?;
@@ -666,6 +675,8 @@ impl McpServer {
             return Err(ToolError { code: Some("E_BLOB_MISMATCH".into()), detail, body: None });
         }
         let mut block = answer_block(num(u64::from(reply.status)), &reply.body, reply.label.as_deref());
+        // The checks stand beside the envelope, which is the one the cell's resource gives.
+        block = beside(block, reply.said.as_ref());
         // The text part is the short answer, never the block's JCS (A2); the block is the structured content.
         let short = self.short_answer(reply);
         let mut head = Vec::new();
@@ -739,10 +750,9 @@ impl McpServer {
             return format!("status {}: no receipt to answer with.", reply.status);
         };
         let unit = unit_of(&self.descriptor(&r.cell().fn_hash)).map(|u| format!(" {u}")).unwrap_or_default();
-        let checks = checks::lines(&reply.envelope().unwrap_or(Value::Null), true).join("\n");
+        let figure = under(format!("{}{unit}", r.value().lexical()), reply.said.as_ref());
         format!(
-            "{}{unit}\n{checks}\n{}, as of {}, signed by {}.\nreceipt {}",
-            r.value().lexical(),
+            "{figure}\n{}, as of {}, signed by {}.\nreceipt {}",
             call_form(r.cell()),
             r.asof(),
             r.computed_by(),
@@ -968,7 +978,7 @@ impl McpServer {
         dates.push(date);
     }
 
-    fn explain(&self, args: &Value) -> ToolResult {
+    fn explain(&self, args: &Value) -> Result<Answered, ToolError> {
         let request = str_arg(args, "request")?;
         let depth = match args.get("depth") {
             None => 1,
@@ -981,18 +991,16 @@ impl McpServer {
         let limit = page_arg(args, "limit", EXPLAIN_LIMIT, Some(EXPLAIN_MAX))?;
         let reply = self.resolver.explain(request, Some(depth))?;
         let node = json::parse(&reply.body).unwrap_or(Value::Null);
-        let mut block = self.explain_answer(num(u64::from(reply.status)), &node, reply.label.as_deref(), page, limit);
+        let block = self.explain_answer(num(u64::from(reply.status)), &node, reply.label.as_deref(), page, limit);
         let asof = crate::alias::request_asof(request);
-        if let Some(c) = node.get("envelope").and_then(|e| self.resolver.checks_beside(e, asof.as_deref())) {
-            block = with_members(block, vec![("checks", c.to_value())]);
-        }
+        let checks = node.get("envelope").and_then(|e| self.resolver.checks_beside(e, asof.as_deref()));
         if let Some(said) = reply.stopped() {
             return Err(ToolError { body: Some(block), ..stop_failure(&said, "not_covered") });
         }
         if reply.status >= 400 {
             return Err(failed(block, &reply.detail.iter().cloned().collect::<Vec<_>>()));
         }
-        Ok(block)
+        Ok((block, checks.map(Said::One)))
     }
 
     /// An explain node as the answer (A3): the node in full (its answer block), its inputs cut to the page
@@ -1097,7 +1105,7 @@ impl McpServer {
             members.push(("methods", Value::Array(methods)));
         }
         let mut text = vec![describe_text(id, &answer)];
-        text.extend(checks::class_lines(&answer));
+        text.extend(crate::checks::class_lines(&answer));
         let mut texts = vec![text.join("\n")];
         if let Some(sentence) = unbound {
             texts.insert(0, sentence);
@@ -1266,7 +1274,7 @@ impl McpServer {
     /// `calc` (Build 2 Part 3 addition, C1 to C3): a formula over cells, here or through the forward
     /// mesh (`remote`). Its arguments are `formula`, `asof` and `remote` only.
     /// `interval` (L7, D8): the forward mesh's members of a function over keys and a range.
-    fn interval(&self, args: &Value) -> ToolResult {
+    fn interval(&self, args: &Value) -> Result<Answered, ToolError> {
         if let Value::Object(members) = args {
             if let Some((k, _)) =
                 members.iter().find(|(k, _)| !matches!(k.as_str(), "function" | "keys" | "from" | "to"))
@@ -1289,7 +1297,7 @@ impl McpServer {
             Some(_) => return Err(ToolError::arg("keys: an object of key values")),
         };
         match self.resolver.interval(function, &keys, from, to, self.members_per_page()) {
-            Ok(v) => Ok(v),
+            Ok((v, said)) => Ok((v, Some(said))),
             Err(Error::Client { code, .. }) if code == "E_RANGE_TOO_LARGE" => {
                 let keys = args.get("keys").cloned().unwrap_or_else(|| Value::Object(Vec::new()));
                 Err(range_refusal(function, keys, from, to))
@@ -1298,7 +1306,7 @@ impl McpServer {
         }
     }
 
-    fn calc(&self, args: &Value) -> ToolResult {
+    fn calc(&self, args: &Value) -> Result<Answered, ToolError> {
         if let Value::Object(members) = args {
             if let Some((k, _)) = members.iter().find(|(k, _)| !matches!(k.as_str(), "formula" | "asof" | "remote")) {
                 return Err(ToolError::arg(format!("{k}: not an argument of calc")));
@@ -1316,7 +1324,7 @@ impl McpServer {
             Some(_) => return Err(ToolError::arg("remote: a boolean")),
         };
         match self.resolver.calc(formula, asof, remote, true) {
-            Ok(v) => Ok(self.calc_answer(v)),
+            Ok((v, said)) => Ok((self.calc_answer(v), said)),
             Err(e @ Error::Stopped(_)) => Err(e.into()),
             Err(e) => {
                 let mut failure = ToolError::from(e);
@@ -1330,7 +1338,7 @@ impl McpServer {
 
     /// `whatif` (E6): the scenario of the request, from the mesh that answers for the cell or from
     /// this machine's engine. A `not_covered` answer carries its fault, and what a formula that stopped said.
-    fn whatif(&self, args: &Value) -> ToolResult {
+    fn whatif(&self, args: &Value) -> Result<Answered, ToolError> {
         let request = str_arg(args, "request")?.to_string();
         let (overrides, asof) = change_args(args)?;
         let solve = match args.get("solve") {
@@ -1371,7 +1379,8 @@ impl McpServer {
     }
 
     /// `whatif` with a list of calls as `request` (provisional): the scenario of each under the same overrides, `{"answers": [{"request",
-    /// "scenario"} or {"request", "error", "detail"}, ...]}` in the order asked, and a text for each.
+    /// "scenario", "checks"} or {"request", "error", "detail"}, ...]}` in the order asked, and a text for each. `checks` is
+    /// what the checks of that answer say (16.10), left out where they are not known.
     fn whatif_many(&self, args: &Value) -> Result<(Vec<String>, Value), ToolError> {
         if args.get("solve").is_some() {
             return Err(ToolError::arg("solve: with one request, not a list"));
@@ -1391,10 +1400,13 @@ impl McpServer {
         let (mut texts, mut items) = (Vec::new(), Vec::new());
         for (request, answer) in requests.iter().zip(answers) {
             texts.push(match &answer {
-                Ok(v) => scenario_text(v, true),
+                Ok((v, said)) => scenario_text(v, said.as_ref()),
                 Err(e) => format!("{request}: {e}"),
             });
-            items.push(answer_item(request, answer));
+            items.push(match answer {
+                Ok((v, said)) => beside(answer_item(request, Ok(v)), said.as_ref()),
+                Err(e) => answer_item(request, Err(e)),
+            });
         }
         Ok((texts, obj(vec![("answers", Value::Array(items))])))
     }
@@ -1762,8 +1774,8 @@ fn with_members(block: Value, extra: Vec<(&str, Value)>) -> Value {
 }
 
 /// The answer block of an envelope (the shape of the `get` tool): the call and URI of a receipt's
-/// cell, its trust, signer, signer label, licence, value, receipt hash and resolved, what its checks
-/// say when they were asked for, and the whole envelope.
+/// cell, its trust, signer, signer label, licence, value, receipt hash and resolved, and the whole
+/// envelope.
 fn answer_block(status: Value, body: &[u8], label: Option<&str>) -> Value {
     let envelope = json::parse(body).unwrap_or(Value::Null);
     let receipt = envelope.get("receipt").and_then(|r| Receipt::from_value(r).ok());
@@ -1778,8 +1790,7 @@ fn answer_block(status: Value, body: &[u8], label: Option<&str>) -> Value {
         ),
         None => (Value::Null, Value::Null, Value::Null, Value::Null, Value::Null, Value::Null),
     };
-    let checks = envelope.get("checks").cloned();
-    let block = obj(vec![
+    obj(vec![
         ("status", status),
         ("outcome", envelope.get("outcome").cloned().unwrap_or(Value::Null)),
         ("call", call),
@@ -1792,8 +1803,7 @@ fn answer_block(status: Value, body: &[u8], label: Option<&str>) -> Value {
         ("receipt_hash", receipt_hash),
         ("resolved", envelope.get("resolved").cloned().unwrap_or(Value::Null)),
         ("envelope", envelope),
-    ]);
-    with_members(block, checks.map(|c| ("checks", c)).into_iter().collect())
+    ])
 }
 
 /// A function's call template: `<name>(<arg>: <type>, ...)` in its signature's order.
@@ -2020,7 +2030,7 @@ fn explain_text(v: &Value) -> String {
     if page < pages {
         text.push_str(&format!(" The next page is explain's page {}.", page + 1));
     }
-    under(text, v, false)
+    text
 }
 
 fn verify_text(v: &Value) -> String {
@@ -2069,7 +2079,7 @@ fn calc_text(v: &Value) -> String {
             text.push_str(&format!(" It reads {} inputs; the first {shown} are listed.", scalar(Some(total))));
         }
     }
-    under(text, v, true)
+    text
 }
 
 fn interval_text(v: &Value) -> String {
@@ -2083,7 +2093,7 @@ fn interval_text(v: &Value) -> String {
     if v.get("rest").is_some() {
         text.push_str(" The first are listed; rest gives the call for the others.");
     }
-    under(text, v, true)
+    text
 }
 
 /// A slice answer's text: its call, its total, the members this answer gives, the summary's figures and the next page.
@@ -2118,15 +2128,7 @@ fn slice_text(v: &Value) -> String {
     if let Some(next) = v.get("next") {
         text.push_str(&format!(" The next page: get {}.", scalar(next.get("request"))));
     }
-    under(text, v, true)
-}
-
-/// `text` with what the answer's checks say under it (16.10): those of a list's members together, all of them. When they
-/// were `asked` for and the answer does not say, that they are not known.
-fn under(text: String, answer: &Value, asked: bool) -> String {
-    let mut lines = vec![text];
-    lines.extend(checks::lines(answer, asked));
-    lines.join("\n")
+    text
 }
 
 /// A describe answer's text: its summary, else its kind and id.
@@ -2455,9 +2457,9 @@ fn override_arg(v: &Value) -> Result<OverrideArg, ToolError> {
     Ok(OverrideArg::Value { cell: cell.to_string(), value })
 }
 
-/// The text of a scenario's answer: its first line is the label (E6). Under the value stands what its checks say; when they
-/// were `asked` for and the answer does not say, that they are not known (16.10).
-pub(crate) fn scenario_text(v: &Value, asked: bool) -> String {
+/// The text of a scenario's answer: its first line is the label (E6). Under the value stands what is `said` of its
+/// checks (16.10), when they were asked for.
+pub(crate) fn scenario_text(v: &Value, said: Option<&Said>) -> String {
     let mut lines = match v.get("members") {
         // A computed slice's scenario: a value for each member.
         Some(Value::Array(members)) => {
@@ -2480,7 +2482,7 @@ pub(crate) fn scenario_text(v: &Value, asked: bool) -> String {
             member_of(v, "asof")
         )],
     };
-    lines.extend(checks::lines(v, asked));
+    lines.extend(said.into_iter().flat_map(Said::lines));
     if let Some(Value::Array(items)) = v.get("overrides") {
         for o in items {
             lines.push(match o.get("slice") {

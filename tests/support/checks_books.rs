@@ -15,8 +15,7 @@
 //! | 2000 | 15, 0, 0, 0 | 10, 0, 0, 0 | 5 on the first | explained, and three agreed |
 //! | 3000 | 8, 0, 0, 0 | none | | not checked, all four |
 //!
-//! **Where the contract gives no words** (nothing disagrees, but something is explained or not checked), [`Said::told`] fixes only what
-//! the line must say and must not: how many are not checked and explained, and never that all are agreed.
+//! What a person reads of each is [`Said::exact`], word for word as the last section of the brief has it.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -127,6 +126,24 @@ pub fn tax_ledger(ns: &str, parent: &str) -> String {
 
 pub fn year(ns: &str) -> String {
     format!("{ns}/ledger/balance(account: account) + {ns}/vat/box(company: account, quarter: 1)")
+}
+
+/// `upto(account, day)` = the movements up to the day: the days of its list lie on one another's ways.
+pub const UPTO: &str = "sum(local.invalid/ledger/movement(account: account, day: [2026-03-01..day]))";
+
+pub fn upto_sig() -> String {
+    day_sig(NUM)
+}
+
+/// Lists of the home, and what the checks of all their members say together, each check once.
+pub fn lists() -> [(String, Said); 4] {
+    let list = |f: &str, account: &str| format!(r#"{NS}/{f}(account: "{account}", day: *)"#);
+    [
+        (list("ledger/movement", "1200"), of_1200(NS)),
+        (list("ledger/movement", "1000"), agreed(4)),
+        (list("upto", "1200"), of_1200(NS)),
+        (list("ledger/bank", "1200"), none()),
+    ]
 }
 
 // ---- the cells --------------------------------------------------------------------------------------------------------------------
@@ -297,7 +314,10 @@ pub fn day_call(ns: &str, f: &str, account: &str, day: usize) -> String {
 // ---- what is told ------------------------------------------------------------------------------------------------------------------------
 
 /// How the line about the checks may begin: a line that does not is about something else.
-const HEADS: [&str; 5] = ["Not agreed: ", "Checked: ", "No check on its way", "Not checked: ", "Explained: "];
+const HEADS: [&str; 6] =
+    ["Not agreed: ", "Checked: ", "No check on its way", "Not checked: ", "Explained: ", "Its checks are not known"];
+/// The line where a mesh gave the figure and does not say its checks.
+pub const NOT_KNOWN: &str = "Its checks are not known: the mesh that answered does not say.";
 const CALL: &str = "  not agreed: ";
 
 /// The lines about checks in both streams, in the order they were written.
@@ -335,65 +355,42 @@ impl Said {
     }
 
     pub fn status(&self) -> &'static str {
-        match (self.not_agreed, self.not_checked, self.explained, self.agreed) {
-            (1.., _, _, _) => "not_agreed",
-            (_, 1.., _, _) => "not_checked",
-            (_, _, 1.., _) => "explained",
-            (_, _, _, 1..) => "agreed",
-            _ => "no_check",
+        if self.not_agreed > 0 {
+            "not_agreed"
+        } else if self.not_checked > 0 {
+            "not_checked"
+        } else if self.explained > 0 {
+            "explained"
+        } else if self.agreed > 0 {
+            "agreed"
+        } else {
+            "no_check"
         }
     }
 
-    /// The lines, where the contract gives them word for word.
-    pub fn exact(&self) -> Option<Vec<String>> {
-        if self.not_agreed > 0 {
-            let mut head = format!("Not agreed: {} of {}.", self.not_agreed, self.total());
-            let more: Vec<String> = [(self.not_checked, "not checked"), (self.explained, "explained")]
-                .iter()
-                .filter(|(n, _)| *n > 0)
-                .map(|(n, word)| format!("{n} {word}"))
-                .collect();
-            if !more.is_empty() {
-                head.push_str(&format!(" {}.", more.join(", ")));
-            }
-            let mut lines = vec![head];
-            lines.extend(self.calls.iter().take(10).map(|c| format!("{CALL}{c}")));
-            return Some(lines);
+    /// The lines, word for word: the worst word with its count and the total, then the parts between it and `agreed`.
+    pub fn exact(&self) -> Vec<String> {
+        let total = self.total();
+        let (not_checked, explained) = ((self.not_checked, "not checked"), (self.explained, "explained"));
+        let (mut head, parts) = match self.status() {
+            "not_agreed" => (format!("Not agreed: {} of {total}.", self.not_agreed), vec![not_checked, explained]),
+            "not_checked" => (format!("Not checked: {} of {total}.", self.not_checked), vec![explained]),
+            "explained" => (format!("Explained: {} of {total}.", self.explained), Vec::new()),
+            "agreed" => (format!("Checked: {total} agreed."), Vec::new()),
+            _ => ("No check on its way.".to_string(), Vec::new()),
+        };
+        let more: Vec<String> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, word)| format!("{n} {word}")).collect();
+        if !more.is_empty() {
+            head.push_str(&format!(" {}.", more.join(", ")));
         }
-        match (self.explained, self.not_checked, self.agreed) {
-            (0, 0, 0) => Some(vec!["No check on its way.".to_string()]),
-            (0, 0, n) => Some(vec![format!("Checked: {n} agreed.")]),
-            _ => None,
-        }
+        let mut lines = vec![head];
+        lines.extend(self.calls.iter().take(10).map(|c| format!("{CALL}{c}")));
+        lines
     }
 
     /// `got`, the lines about the checks, says this, and nothing else.
     pub fn told(&self, got: &[String], what: &str) {
-        if let Some(want) = self.exact() {
-            assert_eq!(got, want, "{what}");
-            return;
-        }
-        assert_eq!(got.len(), 1, "{what}: one line and no call: {got:?}");
-        self.not_all_agreed(&got[0], what);
-    }
-
-    /// A line for checks of which none disagrees, but some are explained or not checked.
-    pub fn not_all_agreed(&self, line: &str, what: &str) {
-        let low = line.to_lowercase();
-        assert!(!low.contains("not agreed"), "{what}: none disagrees: {line}");
-        assert!(!low.contains("no check on its way"), "{what}: there are {}: {line}", self.total());
-        assert_ne!(line, format!("Checked: {} agreed.", self.total()), "{what}: not all are agreed");
-        assert!(!line.contains("not all looked at"), "{what}: all was looked at: {line}");
-        for (n, word) in [(self.not_checked, "not checked"), (self.explained, "explained")] {
-            // `40 not checked`, or `Not checked: 40 of ...`.
-            let there = low.contains(&format!("{n} {word}")) || low.contains(&format!("{word}: {n}"));
-            assert_eq!(there, n > 0, "{what}: {n} {word}: {line}");
-        }
-        if self.agreed == 0 {
-            assert!(!low.contains("agreed"), "{what}: none is agreed: {line}");
-        } else if low.contains("agreed") {
-            assert!(low.contains(&format!("{} agreed", self.agreed)), "{what}: {} are agreed: {line}", self.agreed);
-        }
+        assert_eq!(got, self.exact(), "{what}");
     }
 
     /// The member `checks` of a tool's structured content, exactly.
@@ -411,22 +408,15 @@ impl Said {
         assert!(checks.get("unfinished").is_none(), "{what}: {}", jcs(checks));
     }
 
-    /// The text of a tool's answer says it: the contract's words where it has them, wherever they stand in the text.
+    /// The text of a tool's answer says it, in the same words, wherever they stand in the text, and nothing else of the kind.
     pub fn in_text(&self, text: &str, what: &str) {
-        if let Some(want) = self.exact() {
-            for line in &want {
-                assert!(text.contains(line.trim_start()), "{what}: {line:?} in {text}");
-            }
-            for (other, head) in HEADS.iter().enumerate() {
-                assert!(want[0].starts_with(head) || !text.contains(head), "{what}: head {other} besides: {text}");
-            }
-            return;
+        let want = self.exact();
+        for line in &want {
+            assert!(text.contains(line.trim_start()), "{what}: {line:?} in {text}");
         }
-        let line = text
-            .lines()
-            .find_map(|l| HEADS.iter().filter_map(|h| l.find(h)).min().map(|at| &l[at..]))
-            .unwrap_or_else(|| panic!("{what}: nothing about the checks in {text}"));
-        self.not_all_agreed(line, what);
+        for head in HEADS {
+            assert!(want[0].starts_with(head) || !text.contains(head), "{what}: {head:?} besides: {text}");
+        }
     }
 }
 
@@ -446,6 +436,20 @@ pub fn members(v: &Value) -> Vec<&Value> {
         _ => {}
     }
     out
+}
+
+/// The member `checks` of one figure's answer: beside what the answer has (the envelope, the scenario, a calculation's or a list's own
+/// members), and in none of them.
+pub fn beside<'a>(answer: &'a Value, what: &str) -> &'a Value {
+    let checks = answer.get("checks").unwrap_or_else(|| panic!("{what}: no checks beside: {}", jcs(answer)));
+    assert_eq!(members(answer).len(), 1, "{what}: once, and nowhere inside: {}", jcs(answer));
+    checks
+}
+
+/// The JSON object without its members of these names, as text.
+pub fn less(v: &Value, names: &[&str]) -> String {
+    let Value::Object(m) = v else { panic!("an object: {}", jcs(v)) };
+    jcs(&Value::Object(m.iter().filter(|(k, _)| !names.contains(&k.as_str())).cloned().collect()))
 }
 
 pub fn of_1200(ns: &str) -> Said {
