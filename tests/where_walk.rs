@@ -122,7 +122,8 @@ fn walk(label: &str, seed: u64) {
         };
         // Which figure is asked first, and by whom, differs from step to step: the first may mend what the next would get wrong.
         let mut figures = ["above", "total", "n", "total_all", "n_all"];
-        figures.rotate_left(dice.below(figures.len()));
+        let first = dice.below(figures.len());
+        figures.rotate_left(first);
         let ask_long = || {
             for f in figures {
                 for (d, day) in DAYS.iter().enumerate() {
