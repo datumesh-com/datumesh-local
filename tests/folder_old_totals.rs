@@ -368,7 +368,7 @@ fn a_function_with_two_open_arguments_whose_rows_share_one_follows_a_second_publ
     let mut w = W::new("old-totals-two-open");
     let mut rows: BTreeMap<(String, String, String), i64> = BTreeMap::new();
     for (k, step) in steps.iter().enumerate() {
-        let cells: Vec<String> = step.iter().map(|(g, h, id, v)| cell3(*g, *h, *id, *v, &tx(k))).collect();
+        let cells: Vec<String> = step.iter().map(|(g, h, id, v)| cell3(g, h, id, *v, &tx(k))).collect();
         for (g, h, id, v) in step.iter() {
             rows.insert((g.to_string(), h.to_string(), id.to_string()), *v);
         }
