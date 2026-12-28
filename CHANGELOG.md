@@ -2,7 +2,7 @@
 
 ## 0.7.3 (2026-12-28)
 
-Needs datumesh-engine 0.8.3; datumesh-http 0.7.2 and datumesh-store 0.8.3 as before. Homes need nothing but the new version, and
+On datumesh-engine 0.8.2, datumesh-http 0.7.2 and datumesh-store 0.8.3, as 0.7.2. Homes need nothing but the new version, and
 0.7.2 can open them afterwards.
 
 - **Fixed: `publish --to-folder` could leave an old total in the folder**, from 0.7.0 to 0.7.2, at the second publish and later:
@@ -19,9 +19,9 @@ Needs datumesh-engine 0.8.3; datumesh-http 0.7.2 and datumesh-store 0.8.3 as bef
   value that had been withdrawn. It takes them now, from bundles of earlier releases too.
 - **Fixed: `import-file` refused every new function** (`binding start ... is earlier than the mesh clock`), since it bound the name a moment
   before the publish looked at the clock.
-- **Fixed, by the engine: a `serve` or `mcp` that goes on running could keep a figure by an earlier definition**, when a formula was defined
-  anew at least twice while it ran and the first change left the figure equal.
-- **Not in this release:** `export` does not carry classes. In the home that imports, a method of a class answers `E_NAME_UNBOUND`.
+- **Not in this release:** `export` does not carry classes. In the home that imports, a method of a class answers `E_NAME_UNBOUND`. And the very
+  first `publish --to-folder` of a file with a formula is refused when the program makes the key in the same step (`E_KEY_NOT_VALID`); the
+  second try works.
 
 ## 0.7.2 (2026-12-25)
 
