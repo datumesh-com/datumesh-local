@@ -472,7 +472,7 @@ impl Resolver {
 
     /// The calls of the `count` cells that the mesh which worked a scenario out says are not recorded: it gives their number
     /// alone. All that the change gives a value, when there are no more; else each is asked for.
-    fn not_recorded_there(
+    fn those_not_recorded(
         &self,
         change: &Change,
         vary: Option<&Resolved>,
@@ -802,7 +802,7 @@ impl Resolver {
             let result = scenario_result(envelope.get("scenario").unwrap_or(&Value::Null))?;
             let count = not_recorded.and_then(|n| n.trim().parse().ok()).unwrap_or(0);
             let result =
-                with_not_recorded(result, &self.not_recorded_there(change, solve.map(|s| &s.vary), count, asof));
+                with_not_recorded(result, &self.those_not_recorded(change, solve.map(|s| &s.vary), count, asof));
             return Ok((result, if checks { crate::checks::taken_out(envelope).1 } else { None }));
         }
         if let Some(said) = stop_of(&envelope) {
