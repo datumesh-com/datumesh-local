@@ -187,7 +187,51 @@ fn rebuild_manifest(s: &Shared, engine: &mut Option<Engine>, entry: &str, asof: 
     }
 }
 
+/// The instant one microsecond before `s`; `None` for the first instant
+/// there is, and for a text that is not an instant.
+fn instant_before(s: &str) -> Option<String> {
+    if s.len() != 27 || !s.is_ascii() {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s[r].parse::<u64>().ok();
+    let (mut y, mut mo, mut d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let time = ((num(11..13)? * 60 + num(14..16)?) * 60 + num(17..19)?) * 1_000_000 + num(20..26)?;
+    if time > 0 {
+        let t = time - 1;
+        let (us, se) = (t % 1_000_000, t / 1_000_000);
+        return Some(format!("{}T{:02}:{:02}:{:02}.{us:06}Z", &s[..10], se / 3600, se / 60 % 60, se % 60));
+    }
+    if d > 1 {
+        d -= 1;
+    } else {
+        if mo > 1 {
+            mo -= 1;
+        } else {
+            (y, mo) = (y.checked_sub(1).filter(|y| *y > 0)?, 12);
+        }
+        d = match mo {
+            4 | 6 | 9 | 11 => 30,
+            2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+            2 => 28,
+            _ => 31,
+        };
+    }
+    Some(format!("{y:04}-{mo:02}-{d:02}T23:59:59.999999Z"))
+}
+
 impl Resolver {
+    /// Every function `name` has been bound to, back from now. It does not see past an instant at which the name was closed.
+    fn definitions_of(&self, name: &str) -> Result<BTreeSet<String>, Error> {
+        let mut found = BTreeSet::new();
+        let mut at = Some(END.to_string());
+        while let Some(t) = at {
+            let Some(b) = self.shared.store.resolve_binding(name, &t).map_err(st)? else { break };
+            found.insert(b.fn_hash);
+            at = instant_before(&b.tx);
+        }
+        Ok(found)
+    }
+
     /// The cells that this home's own recorded functions have in the store, under every definition their names have had. The
     /// index does not know all of them: until datumesh-local 0.7.2 a line published without a `tx` was recorded and not
     /// entered there, and the bundle left it out without a word. One that was withdrawn since is still not known here.
@@ -199,7 +243,7 @@ impl Resolver {
                 continue;
             }
             let Some((ns, fn_name)) = name.rsplit_once('/') else { continue };
-            for fn_hash in store.bound_functions(&name, END).map_err(st)? {
+            for fn_hash in self.definitions_of(&name)? {
                 let Some(d) = store.descriptor(&fn_hash).and_then(|b| json::parse(&b).ok()) else { continue };
                 if d.get("code").and_then(|c| c.get("lang")).and_then(Value::as_str) != Some("stored") {
                     continue;
