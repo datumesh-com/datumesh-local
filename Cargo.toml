@@ -95,4 +95,4 @@ features = ["resolver"]
 
 # CI ON THIS BRANCH ONLY, never in a release: the engine's repair, until its version is on crates.io.
 [patch.crates-io]
-datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "9167adad722d8f89a50862dbf361b6b416b12caf" }
+datumesh-engine = { git = "https://github.com/datumesh-com/datumesh-engine", rev = "7cabaf245412eec852444f6b04b9e659889fd026" }
