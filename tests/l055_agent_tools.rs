@@ -880,7 +880,10 @@ fn i27_a_small_calc_of_40_cells_is_within_the_budget_with_a_small_lineage_page()
     assert!(line.matches(&formula).count() <= 1, "the formula is not echoed twice");
     // Decided 28 Nov (2): no answer names a tool the profile lacks; the lineage gives receipt hashes, with no
     // pointer to explain.
-    assert!(!line.contains("explain"), "the small profile has no explain: {line}");
+    // The checks beside a figure (SPEC 16.10) have the settled word "explained", in the member and in the text: that word alone passes,
+    // and the tool's name is refused as before, in quotes, backticks or prose (approved 28 Dec, note 28-08).
+    let mut words = line.split(|c: char| !c.is_ascii_alphanumeric());
+    assert!(!words.any(|w| w.contains("explain") && w != "explained"), "the small profile has no explain: {line}");
     for e in lineage {
         let hex = |x: &Value| x.as_str().is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()));
         let hashed = match e {
