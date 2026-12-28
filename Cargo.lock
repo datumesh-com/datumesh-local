@@ -686,7 +686,7 @@ dependencies = [
 [[package]]
 name = "datumesh-engine"
 version = "0.8.2"
-source = "git+https://github.com/datumesh-com/datumesh-engine?rev=ce5f2e58d9d448936a382859e7b37c0c9fcba8eb#ce5f2e58d9d448936a382859e7b37c0c9fcba8eb"
+source = "git+https://github.com/datumesh-com/datumesh-engine?rev=1290a98fcad6894522df56591f5c7a14d88f2681#1290a98fcad6894522df56591f5c7a14d88f2681"
 dependencies = [
  "datumesh-core",
  "datumesh-store",
@@ -696,7 +696,7 @@ dependencies = [
 [[package]]
 name = "datumesh-formula"
 version = "0.8.0"
-source = "git+https://github.com/datumesh-com/datumesh-formula?rev=b3d5c69f2939ecbf435a1a9bb17358fd7b8d0284#b3d5c69f2939ecbf435a1a9bb17358fd7b8d0284"
+source = "git+https://github.com/datumesh-com/datumesh-formula?rev=fa1b5820f2c648f6a2a9c9a04ab890e8fc31e75f#fa1b5820f2c648f6a2a9c9a04ab890e8fc31e75f"
 dependencies = [
  "datumesh-core",
  "datumesh-engine",
@@ -707,7 +707,7 @@ dependencies = [
 [[package]]
 name = "datumesh-http"
 version = "0.7.2"
-source = "git+https://github.com/datumesh-com/datumesh-http?rev=72b34447eb3cf8b6de72a64a7472e48fc82cd026#72b34447eb3cf8b6de72a64a7472e48fc82cd026"
+source = "git+https://github.com/datumesh-com/datumesh-http?rev=cf596c42ebf286f38f50b836b51b47bdd4b00b8e#cf596c42ebf286f38f50b836b51b47bdd4b00b8e"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
