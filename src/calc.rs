@@ -328,6 +328,20 @@ fn unit_of(unit: Option<&String>) -> Option<String> {
     unit.filter(|u| !u.starts_with("a bare number")).cloned()
 }
 
+/// A list in a calculation's lineage: its entry, its slice, its member count and its members hash. One of the rows of a value
+/// (`where`, SPEC 15.13) says so in words too, as `rows`.
+fn list_entry(entry: &str, slice: Value, members: &str, members_hash: &str) -> Value {
+    let rows = datumesh_http::slice::rows_text(&slice);
+    let mut out = vec![
+        ("entry", js(entry)),
+        ("slice", slice),
+        ("members", number_of(members)),
+        ("members_hash", js(members_hash)),
+    ];
+    out.extend(rows.map(|text| ("rows", js(text))));
+    obj(out)
+}
+
 impl Resolver {
     /// The answer to `calc` (C1 to C3): here, or through the forward mesh's `x_calc` when `remote`.
     pub(crate) fn calc(&self, formula: &str, asof: Option<&str>, remote: bool) -> Result<Value, Error> {
@@ -548,12 +562,7 @@ impl Resolver {
             if input.starts_with("slice:") {
                 if let Some(set) = store.member_set(input).map_err(|e| Error::Store(e.to_string()))? {
                     let slice = Slice::from_json(&set.slice).map_err(|e| Error::Store(e.to_string()))?;
-                    out.push(obj(vec![
-                        ("entry", js(input)),
-                        ("slice", slice.to_value()),
-                        ("members", number_of(&set.members.to_string())),
-                        ("members_hash", js(&set.members_hash)),
-                    ]));
+                    out.push(list_entry(input, slice.to_value(), &set.members.to_string(), &set.members_hash));
                     continue;
                 }
                 let bytes = match (store.manifest(input), unstored.manifests.get(input)) {
@@ -562,12 +571,7 @@ impl Resolver {
                     (None, None) => return Err(Error::Store(format!("the slice {input} is not held"))),
                 };
                 let m = Manifest::from_json(&bytes).map_err(|e| Error::Store(e.to_string()))?;
-                out.push(obj(vec![
-                    ("entry", js(input)),
-                    ("slice", m.slice().to_value()),
-                    ("members", number_of(&m.members().len().to_string())),
-                    ("members_hash", js(m.members_hash())),
-                ]));
+                out.push(list_entry(input, m.slice().to_value(), &m.members().len().to_string(), m.members_hash()));
                 continue;
             }
             let bytes = match (store.receipt(input), unstored.receipts.get(input)) {

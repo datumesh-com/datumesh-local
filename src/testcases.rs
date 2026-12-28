@@ -226,6 +226,46 @@ impl World for Probe<'_> {
         World::members_at(&mut self.world, slice, cells)
     }
 
+    fn members_where(
+        &mut self,
+        slice: &SliceKey,
+        value: &Scalar,
+    ) -> Result<Vec<(FormulaArgs, Version)>, Stop<Infallible>> {
+        let mut m = World::members_where(&mut self.world, slice, value)?;
+        m.retain(|(args, _)| !self.withdrawn.contains(&cell_key(&slice.name, args)));
+        if m.is_empty() {
+            self.empty.insert(slice.name.clone());
+        }
+        Ok(m)
+    }
+
+    fn members_at_keys(
+        &mut self,
+        slice: &SliceKey,
+        names: &[String],
+        keys: &[Vec<Scalar>],
+    ) -> Result<Vec<(FormulaArgs, Version)>, Stop<Infallible>> {
+        let mut m = match World::members_at_keys(&mut self.world, slice, names, keys) {
+            Err(Stop::Code(Code::Absent)) => {
+                self.misses.insert(slice.name.clone());
+                return Err(Stop::Code(Code::Absent));
+            }
+            r => r?,
+        };
+        m.retain(|(args, _)| !self.withdrawn.contains(&cell_key(&slice.name, args)));
+        // A key whose every cell the test withdraws has no member.
+        let at =
+            |key: &Vec<Scalar>| m.iter().any(|(args, _)| names.iter().zip(key).all(|(n, v)| args.get(n) == Some(v)));
+        if !keys.iter().all(at) {
+            self.misses.insert(slice.name.clone());
+            return Err(Stop::Code(Code::Absent));
+        }
+        if m.is_empty() {
+            self.empty.insert(slice.name.clone());
+        }
+        Ok(m)
+    }
+
     fn versions(&mut self, cell: &CellKey, from: &str, to: &str) -> Result<Vec<Version>, Stop<Infallible>> {
         World::versions(&mut self.world, cell, from, to)
     }

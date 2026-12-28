@@ -42,6 +42,7 @@ const TABLE: &[(&str, &[(&str, &str)])] = &[
             ("`interpolate(slice, x, [method], [bound], [along])`", "`\"linear\"` (default) or `\"step\"`; no extrapolation."),
             ("`map(slice, fn)`", "`fn` is a lambda `x -> e`: same keys, values `e`."),
             ("`filter(slice, fn)`", "`fn` is a lambda `x -> p`: the members for which `p` is true."),
+            ("`where(read, value)`", "The rows of `read`, a read of a recorded function with an open argument, whose value is `value`: `count(where(local/row/date(row: *), day))`. No row is an empty list. With `for_each`, another column of the same rows (below; 15.13, provisional)."),
             ("`scan(slice, aggregate, [along])`", "The running aggregate along the dimension, per group."),
             ("`window(slice, n, aggregate, [along])`", "The aggregate of the trailing `n` members."),
         ],

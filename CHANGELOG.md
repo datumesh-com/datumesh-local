@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased: the rows whose value is this (SPEC 15.13; provisional)
+
+Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh-formula and datumesh-http with `where`.
+
+- **`where(read, value)`** is the rows of a recorded function whose value is this: `count(where(local/row/date(row: *), day))`, and with `for_each`
+  another column of the same rows. Its figure rests on those rows and on no other. It comes right when a row comes in, leaves or is
+  recorded late, in `get`, `calc`, `whatif`, `warm`, `serve` and the MCP tools. The guide says when to take it and when `filter`.
+- **`explain` and the lineage of `calc` say what such a list holds**: beside the entry, `rows`, for example `local.invalid/row/date(row: *): rows whose
+  value is 2026-03-01`.
+- **Of another host's recorded function** the whole list is fetched first, as for any list, and the rows are taken from it; only their licences
+  are judged.
+- **`publish --to-folder`** works a figure over such rows out again when a row comes in, leaves or gets another cell at a listed key.
+- **Back up the home first: 0.7.2 and earlier cannot open it afterwards.** The store gets one more migration (SQLite 20, PostgreSQL 24)
+  at its first use, and an older program then refuses it: `the database has migration 20, which this version does not know`. Stop a
+  running `serve` or `mcp` of an older version before.
+
 ## Unreleased: a formula that stops (SPEC 15.12; provisional)
 
 Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh-formula and datumesh-http with the word `stop`.

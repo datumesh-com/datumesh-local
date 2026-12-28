@@ -873,6 +873,37 @@ fn publish_in(
         }
     }
 
+    // A figure over the rows of a value (`where`, SPEC 15.13) counts for its time the version that took a row out of them (8.2),
+    // which the store can tell only when it holds what the cell said before. So the folder's versions of the cells this run
+    // writes go in before the run's own. A run without such a formula goes on as ever.
+    let names_where = |text: &str| text.to_ascii_lowercase().contains("where");
+    if lines.iter().filter_map(|l| l.get("source").and_then(Value::as_str)).any(names_where)
+        || state.descriptors.values().any(|d| names_where(&String::from_utf8_lossy(d)))
+    {
+        let mut first: BTreeMap<(String, Vec<u8>), &str> = BTreeMap::new();
+        for c in cells {
+            let Some(cell) = c.get("cell") else { continue };
+            let name = cell.get("fn").and_then(Value::as_str).unwrap_or_default().to_string();
+            let args = cell.get("args").map_or_else(|| b"{}".to_vec(), Value::to_jcs);
+            let tx = c.get("tx").and_then(Value::as_str).unwrap_or_default();
+            first.entry((name, args)).and_modify(|t| *t = (*t).min(tx)).or_insert(tx);
+        }
+        let mut before: Vec<&Version> = state
+            .receipts
+            .values()
+            .filter(|v| {
+                let args = v.cell_json.get("args").map(Value::to_jcs).unwrap_or_default();
+                first.get(&(v.name(), args)).is_some_and(|tx| v.tx.as_str() < *tx)
+            })
+            .collect();
+        before.sort_by(|a, b| (a.tx.as_str(), a.hash.as_str()).cmp(&(b.tx.as_str(), b.hash.as_str())));
+        for v in before {
+            let Some(bytes) = state.files.get(&format!("receipts/{}.json", v.hash)) else { continue };
+            let h = store.put_receipt(bytes).map_err(|e| se(&e))?;
+            store.put_version(&v.cell.id(), &v.tx, &h).map_err(|e| se(&e))?;
+        }
+    }
+
     // The lines, through publish-stored with this run's key and clock.
     // The publish clock (publish-stored's rule A: a start is not earlier than the clock). A function's first binding
     // in the folder is published with a clock at its own start, so a history can be carried (as the mesh's own seeds
@@ -1102,13 +1133,30 @@ fn publish_in(
                 _ => Vec::new(),
             }
         };
-        let slice_changed = |entry: &str| -> bool {
+        let manifest_of = |entry: &str| -> Option<datumesh_core::Manifest> {
+            let (slice_id, members_hash) = entry.strip_prefix("slice:")?.split_once(':')?;
+            let bytes = state.files.get(&format!("manifest/{slice_id}/{members_hash}"))?;
+            datumesh_core::Manifest::from_json(bytes).ok()
+        };
+        // Whether the cell of a changed version is a cell of the slice `cells`; one that cannot be read is taken for one.
+        let takes = |cells: &datumesh_core::Slice, c: &Version| -> bool {
+            let r = store.receipt(&c.hash).and_then(|b| datumesh_core::Receipt::from_json(&b).ok());
+            c.name() == cells.function_name()
+                && (c.cell.fn_hash != cells.fn_hash() || r.is_none_or(|r| cells.contains(&r)))
+        };
+        // `by_value`: the receipt reads the rows of a value too, so another list of it may have been read at their keys alone.
+        let slice_changed = |entry: &str, by_value: bool| -> bool {
             let Some(rest) = entry.strip_prefix("slice:") else { return false };
-            let Some((slice_id, members_hash)) = rest.split_once(':') else { return true };
-            let manifest = state
-                .files
-                .get(&format!("manifest/{slice_id}/{members_hash}"))
-                .and_then(|b| datumesh_core::Manifest::from_json(b).ok());
+            if !rest.contains(':') {
+                return true;
+            }
+            let manifest = manifest_of(entry);
+            // The rows of a value are found by value, not by member (SPEC 15.13): a row that comes in is named by nothing. The
+            // slices of all the values that the changed cell ever recorded may have changed.
+            if let Some((cells, value)) = manifest.as_ref().and_then(|m| m.slice().value_part()) {
+                let had = |c: &Version| store.cell_values(&c.cell.id()).ok().is_none_or(|all| all.contains(value));
+                return changed.iter().any(|c| takes(cells, c) && (c.cell.fn_hash != cells.fn_hash() || had(c)));
+            }
             let held: Vec<&Version> = manifest
                 .iter()
                 .flat_map(|m| m.members().iter())
@@ -1116,6 +1164,10 @@ fn publish_in(
                 .collect();
             if held.is_empty() {
                 return !changed.is_empty();
+            }
+            // A new cell at a key that is listed is no member yet, and what the members share does not tell of it.
+            if by_value && manifest.as_ref().is_some_and(|m| changed.iter().any(|c| takes(m.slice(), c))) {
+                return true;
             }
             // A changed cell is in the slice when it is of a function the slice reads and has the arguments that
             // every member of the slice shares.
@@ -1138,8 +1190,10 @@ fn publish_in(
                 if !seen.insert(h.clone()) {
                     continue;
                 }
-                for i in receipt_inputs(&h) {
-                    if slice_changed(&i) {
+                let inputs = receipt_inputs(&h);
+                let by_value = inputs.iter().any(|i| manifest_of(i).is_some_and(|m| m.slice().value_part().is_some()));
+                for i in inputs {
+                    if slice_changed(&i, by_value) {
                         return true;
                     }
                     if let Some(v) = state.receipts.get(&i) {

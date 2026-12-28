@@ -15,7 +15,7 @@ use datumesh_core::{
     Reference, Request, Scalar, Stopped, Type, Withdrawal,
 };
 use datumesh_engine::{
-    Budget, Clock, EvalError, FnBinding, Input, Inputs, Member, Pattern, Runtime, SlicePattern, Stopping,
+    Budget, Clock, EvalError, FnBinding, Input, Inputs, KeySet, Member, Pattern, Runtime, SlicePattern, Stopping,
 };
 use datumesh_http::client::{pct, Client, ClientError, Fetched};
 use datumesh_store::Store;
@@ -1205,8 +1205,8 @@ pub(crate) fn slice_key(fn_name: &str, pattern: &SlicePattern) -> (String, Strin
 impl Through<'_> {
     /// A read of a stored foreign slice: when the members it takes are not in memory, nor kept, nor the
     /// whole slice held, the run stops here (the slice is fetched, then the evaluation runs again). A read
-    /// of members in memory is served from them (the run's answer is then not kept).
-    fn reach_slice(&mut self, fn_name: &str, pattern: &SlicePattern) -> Result<(), EvalError> {
+    /// of members in memory is served from them (the run's answer is then not kept): then true.
+    fn reach_slice(&mut self, fn_name: &str, pattern: &SlicePattern) -> Result<bool, EvalError> {
         let (key, whole, interval) = slice_key(fn_name, pattern);
         let (in_memory, kept) = noted(|c| {
             let in_memory = c.pending.iter().any(|p| p.key == key || p.key == whole);
@@ -1217,13 +1217,13 @@ impl Through<'_> {
         if in_memory {
             self.served = true;
             note(|c| c.served = true);
-            return Ok(());
+            return Ok(true);
         }
         if kept {
-            return Ok(());
+            return Ok(false);
         }
         if self.shared.index.slice_held(&whole).map_err(|e| unavailable(format!("index: {e}")))? {
-            return Ok(());
+            return Ok(false);
         }
         note(|c| {
             if c.needed.is_none() {
@@ -1241,6 +1241,32 @@ impl Through<'_> {
             "$",
             format!("{key}: not held; fetched before it is read"),
         )))
+    }
+
+    /// Before a list of `fn_name` is read, whole, by value or at keys: the name, and of another mesh's recorded function the
+    /// whole list, held ([`Through::reach_slice`]). Which rows have a value, or which cells stand at a key, only the
+    /// whole list says. True when its members are in memory and not yet kept.
+    fn reach_list(&mut self, fn_name: &str, pattern: &SlicePattern) -> Result<bool, EvalError> {
+        self.name(fn_name)?;
+        // A stored foreign slice is read only once it is held (datumesh-local 0.5.2, item 12): fetched first.
+        if !is_unrooted(host_of(fn_name)) {
+            if let Some(b) = self.inner.binding_peek(fn_name, None)? {
+                if b.descriptor.lang == "stored" {
+                    return self.reach_slice(fn_name, pattern);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The members read, shown to the gate: their licences and no other row's count (SPEC 8.5, 15.13).
+    fn gated(&mut self, members: Vec<Member>) -> Result<Vec<Member>, EvalError> {
+        self.shared.gate_check_all(
+            &self.function,
+            &mut *self.inner,
+            members.iter().map(|m| m.input.receipt_hash.as_str()),
+        )?;
+        Ok(members)
     }
 }
 
@@ -1694,21 +1720,9 @@ impl Inputs for Through<'_> {
     }
 
     fn read_slice(&mut self, fn_name: &str, pattern: &SlicePattern) -> Result<Vec<Member>, EvalError> {
-        self.name(fn_name)?;
-        // A stored foreign slice is read only once it is held (datumesh-local 0.5.2, item 12): fetched first.
-        if !is_unrooted(host_of(fn_name)) {
-            if let Some(b) = self.inner.binding_peek(fn_name, None)? {
-                if b.descriptor.lang == "stored" {
-                    self.reach_slice(fn_name, pattern)?;
-                }
-            }
-        }
-        let mut members = self.inner.read_slice(fn_name, pattern)?;
-        self.shared.gate_check_all(
-            &self.function,
-            &mut *self.inner,
-            members.iter().map(|m| m.input.receipt_hash.as_str()),
-        )?;
+        self.reach_list(fn_name, pattern)?;
+        let members = self.inner.read_slice(fn_name, pattern)?;
+        let mut members = self.gated(members)?;
         // The fetched members the pattern takes (not held: the store's are read above).
         let fetched: Vec<Receipt> = noted(|c| {
             c.pending
@@ -1743,12 +1757,36 @@ impl Inputs for Through<'_> {
     ) -> Result<Vec<Member>, EvalError> {
         self.name(fn_name)?;
         let members = self.inner.read_slice_at(fn_name, pattern, cells)?;
-        self.shared.gate_check_all(
-            &self.function,
-            &mut *self.inner,
-            members.iter().map(|m| m.input.receipt_hash.as_str()),
-        )?;
-        Ok(members)
+        self.gated(members)
+    }
+
+    fn read_where(&mut self, fn_name: &str, pattern: &SlicePattern, value: &Scalar) -> Result<Vec<Member>, EvalError> {
+        if self.reach_list(fn_name, pattern)? {
+            // Fetched and not yet kept: the rows are taken from the whole list. This run's answer is not kept, and the next
+            // one reads them by value from the store.
+            let mut members = self.read_slice(fn_name, pattern)?;
+            members.retain(|m| m.input.value == *value);
+            return Ok(members);
+        }
+        let members = self.inner.read_where(fn_name, pattern, value)?;
+        self.gated(members)
+    }
+
+    fn read_slice_at_keys(
+        &mut self,
+        fn_name: &str,
+        pattern: &SlicePattern,
+        keys: &KeySet,
+    ) -> Result<Vec<Member>, EvalError> {
+        if self.reach_list(fn_name, pattern)? {
+            // As in `read_where`.
+            let mut members = self.read_slice(fn_name, pattern)?;
+            members.retain(|m| keys.contains(&m.args));
+            let with: HashSet<Vec<Scalar>> = members.iter().filter_map(|m| keys.key_of(&m.args)).collect();
+            return if with.len() < keys.len() { Err(EvalError::Fault(Fault::Absent)) } else { Ok(members) };
+        }
+        let members = self.inner.read_slice_at_keys(fn_name, pattern, keys)?;
+        self.gated(members)
     }
 
     fn read_versions(&mut self, fn_name: &str, args: &Args, from: &str, to: &str) -> Result<Vec<Input>, EvalError> {
