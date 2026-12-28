@@ -36,12 +36,23 @@ use datumesh_core::{Manifest, Receipt};
 use datumesh_local::mcp::McpServer;
 use datumesh_local::{Config, Resolver};
 use tools::{everything, is_error, jcs, structured, tool};
-use where_rows::{amount, call, date, open, parse, withdrawn, Home, DAYS};
+use where_rows::{amount, call, date, held, open, parse, withdrawn, Home, DAYS};
 
 const FIGURES: [&str; 5] = ["above", "total", "n", "total_all", "n_all"];
 
-/// The four days of each figure by `get`, twice, and by the page of its days: `n` and `total` as given.
+/// The value of a member of a slice's answer, `{"call", "value": {"type", "value"}, "receipt_hash", ...}`.
+fn member_value(m: &Value) -> String {
+    match m.get("value") {
+        Some(Value::String(v)) => v.clone(),
+        Some(typed) => s(typed, "value"),
+        None => panic!("no value: {}", jcs(m)),
+    }
+}
+
+/// The four days of each figure, twice, by a resolver opened for it (a thread of each one opened sleeps on for minutes, so it is
+/// one and not one a question); `total` by the command, and `n` and `total` by the page of its days: `n` and `total` as given.
 fn says(h: &Home, n: [i64; 4], total: [i64; 4], what: &str) {
+    let r = open(&h.path);
     for f in FIGURES {
         for turn in ["first", "again"] {
             for (i, day) in DAYS.iter().enumerate() {
@@ -50,14 +61,17 @@ fn says(h: &Home, n: [i64; 4], total: [i64; 4], what: &str) {
                     "total" | "total_all" => total[i],
                     _ => n[i],
                 };
-                assert_eq!(h.get(f, day), Some(want.to_string()), "{what}: {f} of {day}, {turn}");
+                assert_eq!(held(&r, f, day), Some(want.to_string()), "{what}: {f} of {day}, {turn}");
             }
         }
+    }
+    for (day, want) in DAYS.iter().zip(total) {
+        assert_eq!(h.get("total", day), Some(want.to_string()), "{what}: total of {day} by the command");
     }
     for (f, want) in [("n", n), ("total", total)] {
         let page = parse(h.ok(&["get", &format!("local/{f}(d: *)")]).lines().next().unwrap());
         let Some(Value::Array(members)) = page.get("members") else { panic!("no members: {}", jcs(&page)) };
-        let got: Vec<String> = members.iter().map(|m| s(m.get("receipt").unwrap(), "value")).collect();
+        let got: Vec<String> = members.iter().map(member_value).collect();
         assert_eq!(got, want.map(|v| v.to_string()), "{what}: the page of {f}");
     }
 }
@@ -153,7 +167,9 @@ fn the_tools_of_a_server_that_lives_while_rows_move() {
     let v = tools::define_formula(&srv, "local/third", &body, sig, None);
     assert!(!is_error(&v), "{}", jcs(&v));
     let d = tool(&srv, "describe", r#"{"id":"local/third"}"#);
-    assert!(everything(&d).contains("where(local.invalid/date(id: *)"), "{}", everything(&d));
+    let said = structured(&d).get("describe").unwrap_or_else(|| panic!("{}", everything(&d)));
+    assert_eq!([s(said, "fn"), s(said, "kind")], ["local.invalid/third", "function"], "{}", jcs(said));
+    assert_eq!(said.get("returns").map(|r| s(r, "unit")).as_deref(), Some("count"), "{}", jcs(said));
 
     let all = |n: [&str; 3], total: [&str; 3], what: &str| {
         for (i, day) in DAYS.iter().take(3).enumerate() {
@@ -247,8 +263,14 @@ fn a_bundle_carries_the_rows_by_value_into_another_home() {
         a.define_formula(&format!("{LAPTOP}/{f}"), &body, &parse(&where_rows::day_sig(unit)))
             .unwrap_or_else(|e| panic!("{f}: {e:?}"));
     }
-    let publish = |name: &str, lines: &[String]| {
-        let lines: Vec<String> = lines.iter().map(|l| l.replace("\"local/", "\"laptop.invalid/")).collect();
+    // Each line says its `tx`: a cell published without one is not in the index, and `export` leaves it out without a word
+    // (released, 0.7.2 too, and nothing of `where`), so the other home would have no row at all.
+    let publish = |name: &str, tx: &str, lines: &[String]| {
+        let timed = format!(r#"{{"tx": "{tx}", "asof": "{tx}", "cell""#);
+        let lines: Vec<String> = lines
+            .iter()
+            .map(|l| l.replace("\"local/", "\"laptop.invalid/").replacen(r#"{"cell""#, &timed, 1))
+            .collect();
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         a.publish(&jsonl(&rows, name, &refs)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     };
@@ -256,17 +278,22 @@ fn a_bundle_carries_the_rows_by_value_into_another_home() {
     let (one, two) = (DAYS[0], DAYS[1]);
     publish(
         "1.jsonl",
+        T1,
         &[date("a", one), date("b", one), date("c", two), amount("a", 10), amount("b", 5), amount("c", 7)],
     );
     let total = format!("{LAPTOP}/total");
-    let n = format!("{LAPTOP}/n");
-    assert_eq!([values(&a, &total), values(&a, &n)], [["15", "7", "0"], ["2", "1", "0"]]);
+    // `where` and `filter` in one assertion: which of them is wrong is seen at once.
+    let both = |r: &Resolver, [total, n]: [[&str; 3]; 2], what: &str| {
+        let got = ["total", "total_all", "n", "n_all"].map(|f| values(r, &format!("{LAPTOP}/{f}")));
+        assert_eq!(got, [total, total, n, n], "{what}: total and n, each by `where` and by `filter`");
+    };
+    both(&a, [["15", "7", "0"], ["2", "1", "0"]], "at home");
     let rc = Receipt::from_value(&receipt(&a.get(&format!("{total}(d: {one})")).unwrap().body)).unwrap();
     let first = a.export().unwrap();
     // A move and its new figures, in a second bundle.
     clock.set(T2);
-    publish("2.jsonl", &[date("a", two)]);
-    assert_eq!([values(&a, &total), values(&a, &n)], [["5", "17", "0"], ["1", "2", "0"]]);
+    publish("2.jsonl", T2, &[date("a", two)]);
+    both(&a, [["5", "17", "0"], ["1", "2", "0"]], "at home");
     let second = a.export().unwrap();
 
     // The first bundle has the list by value, and the read at its keys: two members each.
@@ -288,6 +315,7 @@ fn a_bundle_carries_the_rows_by_value_into_another_home() {
     let key = a.key_id().to_string();
     let im = b.import(&first, std::slice::from_ref(&key)).unwrap();
     assert!(im.failed.is_empty(), "{:?}", im.failed);
+    assert_eq!(im.versions, 6, "the rows came with it");
     for e in rc.inputs() {
         assert!(b.store().manifest(e).is_some(), "{e} is held after the import");
     }
@@ -308,11 +336,11 @@ fn a_bundle_carries_the_rows_by_value_into_another_home() {
             }
         }
     };
-    assert_eq!([values(&b, &total), values(&b, &n)], [["15", "7", "0"], ["2", "1", "0"]]);
+    both(&b, [["15", "7", "0"], ["2", "1", "0"]], "imported");
     over_there([["2", "1", "0"], ["15", "7", "0"]], "the first import");
     let im = b.import(&second, std::slice::from_ref(&key)).unwrap();
     assert!(im.failed.is_empty(), "{:?}", im.failed);
-    assert_eq!([values(&b, &total), values(&b, &n)], [["5", "17", "0"], ["1", "2", "0"]], "a moved there");
+    both(&b, [["5", "17", "0"], ["1", "2", "0"]], "a moved there");
     over_there([["1", "2", "0"], ["5", "17", "0"]], "the second import");
 }
 

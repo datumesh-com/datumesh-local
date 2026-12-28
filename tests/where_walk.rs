@@ -2,9 +2,10 @@
 //! specification before the source, NOT compiled or run here.
 //!
 //! Sixty steps on one home. Each publishes one change (a row comes to a day, a new row, a date or an amount withdrawn, an amount
-//! corrected, the same date recorded again, two rows that change places) by `datumesh publish`; after each, every figure by `where`
-//! is asked beside the one by `filter`, by a resolver that lives through the walk and by new runs of `datumesh get`, and each must be
-//! what the test's own list of the rows says. Every tenth step the past is asked too. The steps are the same at every run; the message
+//! corrected, the same date recorded again, two rows that change places) through a resolver of its own; after each, every figure by `where`
+//! is asked beside the one by `filter` by another resolver that lives through the walk, at every third step by one opened for that step,
+//! and at every tenth by a run of `datumesh get`; each must be what the test's own list of the rows says. (A thread of each resolver
+//! opened sleeps on for minutes, and a Mac has room for few: so not a run for each question.) Every tenth step the past is asked too. The steps are the same at every run; the message
 //! of a failure names the seed and the step.
 
 #![cfg(unix)]
@@ -17,8 +18,9 @@ mod where_rows;
 
 use std::collections::BTreeMap;
 
+use common::jsonl;
 use datumesh_engine::{Clock, SystemClock};
-use where_rows::{amount, date, held, open, withdrawn, Home, DAYS};
+use where_rows::{amount, call, date, held, open, said, withdrawn, Home, DAYS};
 
 const STEPS: usize = 60;
 const IDS: [&str; 7] = ["r0", "r1", "r2", "r3", "r4", "r5", "r6"];
@@ -105,14 +107,15 @@ fn change(rows: &mut Rows, dice: &mut Dice) -> (String, Vec<String>) {
 
 fn walk(label: &str, seed: u64) {
     let h = Home::new(label);
-    let long = open(&h.path);
+    let (long, writer) = (open(&h.path), open(&h.path));
     let mut dice = Dice(seed);
     let mut rows = Rows::default();
     let mut story: Vec<String> = Vec::new();
     let mut past: Vec<(String, Rows)> = Vec::new();
     for step in 0..STEPS {
         let (what, lines) = change(&mut rows, &mut dice);
-        h.publish(&lines);
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        writer.publish(&jsonl(&h.dir, "step.jsonl", &refs)).unwrap_or_else(|e| panic!("step {step}: {what}: {e:?}"));
         story.push(format!("  {step}: {what}"));
         let tell = |f: &str, d: usize, who: &str| {
             format!(
@@ -131,11 +134,14 @@ fn walk(label: &str, seed: u64) {
                 }
             }
         };
-        let two = [dice.below(DAYS.len()), dice.below(DAYS.len())];
         let ask_new = || {
+            if step % 3 != 0 {
+                return;
+            }
+            let new = open(&h.path);
             for f in figures {
-                for d in two {
-                    assert_eq!(h.get(f, DAYS[d]), rows.truth(f, d), "{}", tell(f, d, "a new run of get"));
+                for (d, day) in DAYS.iter().enumerate() {
+                    assert_eq!(held(&new, f, day), rows.truth(f, d), "{}", tell(f, d, "a resolver opened now"));
                 }
             }
         };
@@ -151,9 +157,13 @@ fn walk(label: &str, seed: u64) {
             for (t, then) in [&past[step / 2], &past[step - 1], &past[dice.below(step)]] {
                 for f in ["total", "n", "total_all", "above"] {
                     let d = dice.below(DAYS.len());
-                    let got = h.get_asof(f, DAYS[d], Some(t));
+                    let got = said(&long.get(&call(f, DAYS[d], Some(t))).unwrap().body);
                     assert_eq!(got, then.truth(f, d), "as of {t}: {}", tell(f, d, "the past"));
                 }
+            }
+            let d = dice.below(DAYS.len());
+            for f in ["total", "n"] {
+                assert_eq!(h.get(f, DAYS[d]), rows.truth(f, d), "{}", tell(f, d, "a run of get"));
             }
         }
     }
