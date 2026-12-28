@@ -1172,6 +1172,19 @@ fn publish_in(
             }
             false
         };
+        // The folder's figures that still stand go into this run's store as held ones: a figure above them that is worked out
+        // again then reads them as they are, and does not make them anew beside themselves. One that cannot be put in is made.
+        for (id, v) in latest_of.iter().filter(|(id, v)| !is_stored(&v.cell.fn_hash) && !is_dirty(id)) {
+            let Some(bytes) = state.files.get(&format!("receipts/{}.json", v.hash)) else { continue };
+            let entries = receipt_inputs(&v.hash).into_iter().filter(|i| i.starts_with("slice:"));
+            let manifests: Option<Vec<datumesh_core::Manifest>> = entries.map(|i| manifest_of(&i)).collect();
+            let Some(manifests) = manifests else { continue };
+            let _ = manifests
+                .iter()
+                .try_for_each(|m| store.put_manifest(&m.canonical()).map(drop))
+                .and_then(|()| store.put_receipt(bytes))
+                .and_then(|h| store.put_computed(id, &v.tx, &h));
+        }
         let members_of = |name: &str| -> Vec<Value> {
             let list = bindings.get(name).map(Vec::as_slice).unwrap_or(&[]);
             let Some(b) = binding_at(list, now) else { return Vec::new() };
