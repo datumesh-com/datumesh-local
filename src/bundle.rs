@@ -427,12 +427,10 @@ impl Resolver {
                 ])
             })
             .collect();
-        Ok(obj(vec![
+        let mut bundle = vec![
             ("bindings", Value::Array(bindings)),
             ("blobs", Value::Object(blobs.into_iter().map(|(k, v)| (k, Value::String(v))).collect())),
             ("bundle", Value::String(FORMAT.into())),
-            ("class_bindings", Value::Array(class_bindings)),
-            ("classes", Value::Array(classes.into_values().map(Value::String).collect())),
             ("computed", Value::Array(computed)),
             ("descriptors", Value::Array(descriptor_values)),
             ("exported_at", Value::String(s.now())),
@@ -442,8 +440,13 @@ impl Resolver {
             ("manifests", Value::Array(manifest_values)),
             ("receipts", Value::Array(receipt_values)),
             ("versions", Value::Array(versions)),
-        ])
-        .to_jcs())
+        ];
+        // A home without classes makes the bundle it always made.
+        if !class_bindings.is_empty() {
+            bundle.push(("class_bindings", Value::Array(class_bindings)));
+            bundle.push(("classes", Value::Array(classes.into_values().map(Value::String).collect())));
+        }
+        Ok(obj(bundle).to_jcs())
     }
 
     /// Imports a bundle (see the module documentation). `trust` names key ids of other machines
@@ -508,7 +511,7 @@ impl Resolver {
             }
         }
         // Before the functions: a class binds its methods from each of its own instants on.
-        self.import_classes(&strs("classes"), &arr("class_bindings"), &trusted, &now, &mut out)?;
+        self.import_classes(&strs("classes"), &arr("class_bindings"), &now, &mut out)?;
         let mut bindings = arr("bindings");
         bindings.sort_by(|a, b| a.get("since").and_then(Value::as_str).cmp(&b.get("since").and_then(Value::as_str)));
         for b in bindings {
@@ -648,13 +651,11 @@ impl Resolver {
     }
 
     /// The classes of a bundle, and their bindings in the order of their time, each with its methods. As with a function's
-    /// name, what is bound here to another class stays, but for a trusted machine's own class that the bundle's history
-    /// goes on from.
+    /// name, what is bound here to another class stays, whoever made the bundle, and is said.
     fn import_classes(
         &self,
         classes: &[String],
         bindings: &[Value],
-        trusted: &BTreeSet<String>,
         now: &str,
         out: &mut Imported,
     ) -> Result<(), Error> {
@@ -673,20 +674,12 @@ impl Resolver {
         for (name, mut theirs) in history {
             theirs.sort();
             if let Some(held) = s.store.resolve_class_binding(&name, END).map_err(st)? {
-                let is_last = theirs.last().is_some_and(|(_, hash)| *hash == held.class_hash);
-                let known = theirs.iter().position(|(since, hash)| *since == held.tx && *hash == held.class_hash);
-                match known.filter(|_| trusted.contains(host_of(&name))) {
-                    _ if is_last => {
-                        s.index.hold_name(&name, host_of(&name), now)?;
-                        continue;
-                    }
-                    Some(at) => drop(theirs.drain(..=at)),
-                    None => {
-                        out.failed
-                            .push(format!("{name}: bound here to another class; the bundle's binding is not taken"));
-                        continue;
-                    }
+                if theirs.last().is_some_and(|(_, hash)| *hash == held.class_hash) {
+                    s.index.hold_name(&name, host_of(&name), now)?;
+                } else {
+                    out.failed.push(format!("{name}: bound here to another class; the bundle's binding is not taken"));
                 }
+                continue;
             }
             // The last is what the name means now. An earlier one may be older than what is held of a method.
             let mut last = Ok(());

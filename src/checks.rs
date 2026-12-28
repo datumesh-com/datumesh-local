@@ -210,7 +210,8 @@ pub(crate) fn words(c: &Checks) -> Vec<String> {
     let mut line = match c.status() {
         CheckStatus::NotAgreed => format!("Not agreed: {} of {all}.", c.not_agreed),
         CheckStatus::NotChecked if c.not_checked > 0 => format!("Not checked: {} of {all}.", c.not_checked),
-        CheckStatus::NotChecked => "Not checked to the end.".to_string(),
+        // How many there are below what was looked at is not known.
+        CheckStatus::NotChecked => "Not checked: an unknown number.".to_string(),
         CheckStatus::Explained => format!("Explained: {} of {all}.", c.explained),
         CheckStatus::Agreed => format!("Checked: {all} agreed."),
         CheckStatus::NoCheck => "No check on its way.".to_string(),
@@ -287,7 +288,7 @@ mod tests {
         for mut c in [Checks::default(), counts(7, 0, 0, 0), counts(7, 1, 0, 0)] {
             c.unfinished = true;
             let said = words(&c).join("\n");
-            assert!(said.starts_with("Not checked") && said.ends_with("(not all looked at)"), "{said}");
+            assert!(said.starts_with("Not checked: ") && said.ends_with("(not all looked at)"), "{said}");
             assert!(!said.contains("agreed"), "{said}");
         }
     }

@@ -21,8 +21,8 @@ Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh
 
 - **Fixed: `export` carried neither classes nor their methods' names**, in every version with classes (0.7.2 too): after an `import` every method of a class
   was `E_NAME_UNBOUND`, though its cells were there. A bundle now has `classes` and `class_bindings`, and `import` binds them and says how many
-  (`classes`). A program of before reads the rest of such a bundle. A class bound here to another one stays, but for one of a trusted machine
-  that the bundle's own history goes on from.
+  (`classes`). A program of before reads the rest of such a bundle. A name bound here to another class stays, as with a function,
+  and `import` says so. The bundle of a home without classes is byte for byte what it was.
 - **Fixed: a recorded cell published without a `tx` was left out of `export`**, and of what `refresh` and `publish_cells` name.
 
 ## Unreleased: the rows whose value is this (SPEC 15.13; provisional)

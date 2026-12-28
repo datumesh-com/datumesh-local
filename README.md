@@ -348,7 +348,7 @@ Not agreed: 3 of 2200. 40 not checked, 5 explained.
 | `Explained: 5 of 2200.` | the others agree, and of these somebody has said why not |
 | `Not checked: 40 of 2200.` | none disagrees, and 40 gave no answer |
 | `No check on its way.` | the figure passes no check: it may read the rows directly |
-| `... (not all looked at)` | there was more than one question looks at (250,000 cells); it is never said to agree |
+| `... (not all looked at)` | there was more than one question looks at (250,000 cells); it is never said to agree. With none that disagrees or gave no answer: `Not checked: an unknown number. (not all looked at)` |
 | `Its checks are not known: ...` | another mesh of an earlier version answered |
 
 - **In JSON** they stand beside the answer, which is the one given without them: `get --checks` writes `{"checks": ..., "envelope": ...}`, and
