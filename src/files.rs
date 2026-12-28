@@ -1138,49 +1138,39 @@ fn publish_in(
             let bytes = state.files.get(&format!("manifest/{slice_id}/{members_hash}"))?;
             datumesh_core::Manifest::from_json(bytes).ok()
         };
-        // Whether the cell of a changed version is a cell of the slice `cells`; one that cannot be read is taken for one.
-        let takes = |cells: &datumesh_core::Slice, c: &Version| -> bool {
-            let r = store.receipt(&c.hash).and_then(|b| datumesh_core::Receipt::from_json(&b).ok());
-            c.name() == cells.function_name()
-                && (c.cell.fn_hash != cells.fn_hash() || r.is_none_or(|r| cells.contains(&r)))
+        // Whether the cell of a version is one of the slice's; one that cannot be read is taken for one.
+        let takes = |slice: &datumesh_core::Slice, v: &Version| -> bool {
+            let r = match state.files.get(&format!("receipts/{}.json", v.hash)) {
+                Some(b) => datumesh_core::Receipt::from_json(b).ok(),
+                None => store.receipt(&v.hash).and_then(|b| datumesh_core::Receipt::from_json(&b).ok()),
+            };
+            v.name() == slice.function_name()
+                && (v.cell.fn_hash != slice.fn_hash() || r.is_none_or(|r| slice.contains(&r)))
         };
-        // `by_value`: the receipt reads the rows of a value too, so another list of it may have been read at their keys alone.
-        let slice_changed = |entry: &str, by_value: bool| -> bool {
-            let Some(rest) = entry.strip_prefix("slice:") else { return false };
-            if !rest.contains(':') {
-                return true;
+        // Whether the changed cell may change the list. The rows of a value are found by value, not by member (SPEC 15.13): a row
+        // that comes in is named by nothing, so every value the cell ever recorded counts.
+        let touches = |m: &datumesh_core::Manifest, c: &Version| -> bool {
+            let Some((cells, value)) = m.slice().value_part() else { return takes(m.slice(), c) };
+            let had = || store.cell_values(&c.cell.id()).ok().is_none_or(|all| all.contains(value));
+            takes(cells, c) && (c.cell.fn_hash != cells.fn_hash() || had())
+        };
+        // The latest version of each cell, this run's included.
+        let mut newest: BTreeMap<String, &Version> = BTreeMap::new();
+        for v in receipts.values() {
+            let id = v.cell.id();
+            if newest.get(&id).is_none_or(|o| (o.tx.as_str(), o.hash.as_str()) < (v.tx.as_str(), v.hash.as_str())) {
+                newest.insert(id, v);
             }
-            let manifest = manifest_of(entry);
-            // The rows of a value are found by value, not by member (SPEC 15.13): a row that comes in is named by nothing. The
-            // slices of all the values that the changed cell ever recorded may have changed.
-            if let Some((cells, value)) = manifest.as_ref().and_then(|m| m.slice().value_part()) {
-                let had = |c: &Version| store.cell_values(&c.cell.id()).ok().is_none_or(|all| all.contains(value));
-                return changed.iter().any(|c| takes(cells, c) && (c.cell.fn_hash != cells.fn_hash() || had(c)));
-            }
-            let held: Vec<&Version> = manifest
-                .iter()
-                .flat_map(|m| m.members().iter())
-                .filter_map(|h| state.receipts.get(h.as_str()))
-                .collect();
-            if held.is_empty() {
-                return !changed.is_empty();
-            }
-            // A new cell at a key that is listed is no member yet, and what the members share does not tell of it.
-            if by_value && manifest.as_ref().is_some_and(|m| changed.iter().any(|c| takes(m.slice(), c))) {
-                return true;
-            }
-            // A changed cell is in the slice when it is of a function the slice reads and has the arguments that
-            // every member of the slice shares.
-            changed.iter().any(|c| {
-                held.iter().any(|m| m.name() == c.name())
-                    && match held[0].cell_json.get("args") {
-                        Some(Value::Object(first)) => first.iter().all(|(k, v)| {
-                            let shared = held.iter().all(|m| m.cell_json.get("args").and_then(|a| a.get(k)) == Some(v));
-                            !shared || c.cell_json.get("args").and_then(|a| a.get(k)) == Some(v)
-                        }),
-                        _ => true,
-                    }
-            })
+        }
+        // 0.7.0 to 0.7.2 did not see a new cell beside the only one of a list, nor a change below a list of computed figures,
+        // and published on with the old figure. A folder they wrote comes right at the next publish: such a list is held
+        // against the cells there are, and a computed figure that was read against its newest version.
+        let passed_over = |m: &datumesh_core::Manifest| -> bool {
+            let [only] = m.members() else { return false };
+            is_stored(m.slice().fn_hash())
+                && newest
+                    .values()
+                    .any(|v| v.hash != *only && v.cell.fn_hash == m.slice().fn_hash() && takes(m.slice(), v))
         };
         let is_dirty = |id: &str| -> bool {
             let Some(top) = latest_of.get(id) else { return false };
@@ -1191,16 +1181,34 @@ fn publish_in(
                     continue;
                 }
                 let inputs = receipt_inputs(&h);
+                // The receipt reads the rows of a value: another list of it may have been read at their keys alone, and then
+                // has not all the cells there are.
                 let by_value = inputs.iter().any(|i| manifest_of(i).is_some_and(|m| m.slice().value_part().is_some()));
                 for i in inputs {
-                    if slice_changed(&i, by_value) {
-                        return true;
-                    }
-                    if let Some(v) = state.receipts.get(&i) {
-                        if changed_ids.contains(&v.cell.id()) {
+                    // What a list is read of, computed figures too, is followed as a cell read by itself is.
+                    let read: Vec<String> = if i.starts_with("slice:") {
+                        // Not in the folder (another host's list): any change may be in it.
+                        let Some(m) = manifest_of(&i) else {
+                            if changed.is_empty() {
+                                continue;
+                            }
+                            return true;
+                        };
+                        if changed.iter().any(|c| touches(&m, c)) || (!by_value && passed_over(&m)) {
                             return true;
                         }
-                        todo.push(i);
+                        m.members().to_vec()
+                    } else {
+                        vec![i]
+                    };
+                    for r in read {
+                        let Some(v) = state.receipts.get(&r) else { continue };
+                        let id = v.cell.id();
+                        let superseded = || newest.get(&id).is_some_and(|n| n.hash != r) && !is_stored(&v.cell.fn_hash);
+                        if changed_ids.contains(&id) || superseded() {
+                            return true;
+                        }
+                        todo.push(r);
                     }
                 }
             }
