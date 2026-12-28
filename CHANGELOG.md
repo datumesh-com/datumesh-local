@@ -6,6 +6,8 @@
   recorded them counted them; a home that imported the bundle did not, and its totals were too small.
 - **A home made by an earlier release exports all its rows now.** Export it again, and import that bundle where the first one went.
 - Such a row is also in the list of what `publish` wrote.
+- **Fixed: `import-file` refused every new function** (`binding start ... is earlier than the mesh clock`), since it bound the name a moment
+  before the publish looked at the clock.
 - **Fixed: `import` refused every withdrawal** (it stood under `failed`, and the command ended as if all were well), so the other home kept a
   value that had been withdrawn. It takes them now, from bundles of earlier releases too.
 
