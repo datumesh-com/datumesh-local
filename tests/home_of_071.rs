@@ -135,10 +135,14 @@ fn moved_home() -> TempDir {
 #[test]
 fn a_home_of_0_7_1_is_proved_again_and_answers_99() {
     let dir = moved_home();
-    // What 0.7.1 leaves: no column `mark`, migration 19 not recorded.
+    // What 0.7.1 leaves: no column `mark`, no table of migration 20 (each takes its own triggers with it) nor its three
+    // triggers on `versions`, and neither migration recorded.
     sql(
         &dir,
-        "ALTER TABLE computed_checks DROP COLUMN mark; DELETE FROM datumesh_schema_migrations WHERE version = 19;",
+        "ALTER TABLE computed_checks DROP COLUMN mark; \
+         DROP TRIGGER versions_cell_values; DROP TRIGGER versions_function_marks; \
+         DROP TRIGGER versions_function_marks_raw; DROP TABLE cell_values; DROP TABLE keyed_reads; \
+         DELETE FROM datumesh_schema_migrations WHERE version IN (19, 20);",
     );
     assert_eq!(one::<i64>(&dir, "SELECT count(*) FROM datumesh_schema_migrations"), 18, "the 18 migrations of 0.7.1");
     assert_eq!(one::<i64>(&dir, "SELECT count(*) FROM pragma_table_info('computed_checks') WHERE name = 'mark'"), 0);
