@@ -1296,8 +1296,9 @@ impl McpServer {
                 .collect::<Result<Vec<_>, _>>()?,
             Some(_) => return Err(ToolError::arg("keys: an object of key values")),
         };
-        match self.resolver.interval(function, &keys, from, to, self.members_per_page()) {
-            Ok((v, said)) => Ok((v, Some(said))),
+        let ask = Ask { members: self.members_per_page(), checks: true };
+        match self.resolver.interval_asking(function, &keys, from, to, ask) {
+            Ok(answered) => Ok(answered),
             Err(Error::Client { code, .. }) if code == "E_RANGE_TOO_LARGE" => {
                 let keys = args.get("keys").cloned().unwrap_or_else(|| Value::Object(Vec::new()));
                 Err(range_refusal(function, keys, from, to))

@@ -8,7 +8,7 @@ use datumesh_core::json::{self, Value};
 use datumesh_core::Receipt;
 use datumesh_http::client::pct;
 
-use crate::checks::Said;
+use crate::checks::{Answered, Ask, Said};
 use crate::resolver::{call_form, client_error};
 use crate::{Error, Resolver};
 
@@ -59,7 +59,20 @@ impl Resolver {
         from: &str,
         to: &str,
         size: usize,
-    ) -> Result<(Value, Said), Error> {
+    ) -> Result<Value, Error> {
+        self.interval_asking(function, keys, from, to, Ask::plain(size)).map(|(answer, _)| answer)
+    }
+
+    /// [`Resolver::interval`], with the checks of all its members together when they are asked for (16.10).
+    pub(crate) fn interval_asking(
+        &self,
+        function: &str,
+        keys: &[(String, String)],
+        from: &str,
+        to: &str,
+        ask: Ask,
+    ) -> Result<Answered, Error> {
+        let size = ask.members;
         let s = &self.shared;
         let full = self.aliases_at(None).expand(function);
         if !datumesh_formula::names::is_function_name(&full) {
@@ -116,8 +129,7 @@ impl Resolver {
             }
             cells.extend(Receipt::from_value(receipt).ok().map(|r| r.cell().clone()));
         }
-        // The checks of all the members together, each check once (16.10).
-        let said = Said::One(self.checks_at(cells.into_iter(), None));
+        let said = ask.checks.then(|| Said::One(self.checks_at(cells.into_iter(), None)));
         let mut out = vec![
             ("function".to_string(), Value::String(full.clone())),
             (
