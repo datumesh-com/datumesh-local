@@ -1214,6 +1214,12 @@ fn publish_in(
             }
             false
         };
+        // The open and ranged arguments of a slice of cells.
+        let open_of = |cells: &datumesh_core::Slice| -> BTreeSet<String> {
+            let v = cells.to_value();
+            let Some(Value::Object(args)) = v.get("args") else { return BTreeSet::new() };
+            args.iter().filter(|(_, a)| a.get("value").is_none()).map(|(k, _)| k.clone()).collect()
+        };
         // The folder's figures that still stand go into this run's store as held ones: a figure above them that is worked out
         // again then reads them as they are, and does not make them anew beside themselves. One that cannot be put in is made.
         for (id, v) in latest_of.iter().filter(|(id, v)| !is_stored(&v.cell.fn_hash) && !is_dirty(id)) {
@@ -1225,7 +1231,24 @@ fn publish_in(
                 .iter()
                 .try_for_each(|m| store.put_manifest(&m.canonical()).map(drop))
                 .and_then(|()| store.put_receipt(bytes))
-                .and_then(|h| store.put_computed(id, &v.tx, &h));
+                .and_then(|h| store.put_computed(id, &v.tx, &h).map(|()| h))
+                .and_then(|h| {
+                    // Beside the rows of a value another list may have been read at their keys alone, which the folder does not
+                    // say. The figure stands, so its members are those at their own keys either way.
+                    let Some(names) = manifests.iter().find_map(|m| m.slice().value_part().map(|(c, _)| open_of(c)))
+                    else {
+                        return Ok(());
+                    };
+                    let keyed = manifests.iter().filter(|m| {
+                        m.slice().value_part().is_none()
+                            && is_stored(m.slice().fn_hash())
+                            && names.is_subset(&open_of(m.slice()))
+                    });
+                    let names: Vec<String> = names.iter().cloned().collect();
+                    let reads: Vec<datumesh_store::KeyedRead> =
+                        keyed.map(|m| datumesh_store::KeyedRead::new(&h, &m.entry(), &names)).collect();
+                    store.put_keyed_reads(&reads)
+                });
         }
         let members_of = |name: &str| -> Vec<Value> {
             let list = bindings.get(name).map(Vec::as_slice).unwrap_or(&[]);
