@@ -579,7 +579,6 @@ impl Resolver {
             refreshed: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             bindings_read: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             classes: datumesh_http::checks::ClassesThere::new(std::time::Duration::from_secs(60)),
-            older_rule: std::sync::Mutex::new(std::collections::HashSet::new()),
             notes: std::sync::Mutex::new(Vec::new()),
         });
         publish_key_document(&shared)?;

@@ -522,7 +522,7 @@ impl Resolver {
             self.hold_removed(change, asof)?;
         }
         if target.cell.is_slice() {
-            if let Some(cells) = self.computed_cells(&target.cell, asof, Some(change).filter(|_| here))? {
+            if let Some(cells) = self.computed_cells(&target.cell, asof, here.then_some(change))? {
                 if solve.is_some() || !here {
                     let why = if solve.is_some() { "with solve" } else { "of another mesh's method" };
                     return Err(Error::Request(format!("whatif {why} takes one cell, not a slice: name one member")));

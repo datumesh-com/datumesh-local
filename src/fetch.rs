@@ -4,7 +4,7 @@
 //! and every input receipt shown to the licence gate before its value is used.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -58,8 +58,6 @@ pub(crate) struct Shared {
     /// The other hosts' classes whose checks were asked for (16.10): a class is asked for again after a minute, and after
     /// `refresh`.
     pub(crate) classes: datumesh_http::checks::ClassesThere,
-    /// The meshes of which this process said that their what-ifs follow an older rule.
-    pub(crate) older_rule: std::sync::Mutex<HashSet<String>>,
     /// What there is to say beside the next answer that a person reads ([`Resolver::take_notes`](crate::Resolver)).
     pub(crate) notes: std::sync::Mutex<Vec<String>>,
 }
@@ -417,6 +415,9 @@ pub(crate) struct PendingSlice {
     pub(crate) members: Vec<Receipt>,
 }
 
+/// The meshes of which this process said that their what-ifs follow an older rule: one for all its resolvers.
+static OLDER_RULE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
 thread_local! {
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
     /// The instant the evaluation in progress reads at (the request's as-of), if it has one.
@@ -493,7 +494,7 @@ impl Shared {
 
     /// Says once in this process that the what-ifs of `host` follow the rule of before `whatif: every_list` (9.6).
     pub(crate) fn tell_older_rule(&self, host: &str) {
-        if self.older_rule.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string()) {
+        if OLDER_RULE.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string()) {
             self.notes.lock().unwrap_or_else(|p| p.into_inner()).push(format!(
                 "{host} follows an older rule for what-ifs: a changed row may be missing from some of its totals."
             ));
