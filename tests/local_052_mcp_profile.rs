@@ -295,7 +295,7 @@ fn the_full_profile_is_today_s_surface_and_the_default() {
 
 /// The sentences of 0.7.1 on what an override reaches, and what stands in their place (28 December 2026, a what-if reaches every list).
 const REACHES_071: &str = "A cell override (a bare canonical number, e.g. 0.07) reaches every read of that cell. A slice override reaches only a read of exactly that slice, not a range of it; add and remove may be in any order.";
-const REACHES: &str = "The answer is what the books would give if the change were recorded: a cell given a value (a bare canonical number, e.g. 0.07) is in every list it belongs to, a removed one in none. new_cells names those not recorded, so a mistyped key shows. add and remove may be in any order.";
+const REACHES: &str = "The answer is what the books would give if the change were recorded: a cell given a value (a bare canonical number, e.g. 0.07) is in every list it belongs to, a removed one in none. not_recorded names those not recorded, so a mistyped key shows. add and remove may be in any order.";
 
 /// The unreleased picture differs from 0.7.1's in `whatif` and nowhere else: the clause at the end of its description, the sentences on what an
 /// override reaches, and `request` in its schema (a string or a list of strings).

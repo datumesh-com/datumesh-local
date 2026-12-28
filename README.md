@@ -383,7 +383,7 @@ with a plain `get`.
 - **A slice override** (`{"slice": ..., "add": [...], "remove": [...]}`; MCP and `POST /whatif` only) adds and removes
   recorded rows of the slice it names. A removed row has no value, nor has a figure that needs it.
 - **A cell that is not recorded may be given a value**: it joins the lists it belongs to. The answer names such cells
-  (`New here, not recorded: ...`; `new_cells` in the JSON), so a mistyped key is seen.
+  (`Not recorded: ...`; `not_recorded` in the JSON), so a mistyped key is seen.
 - **A change that contradicts itself is refused**: two value overrides of one cell, or two different values for it (`E_CANON_ARG_DUPLICATE`), or a cell given a
   value and also removed (`E_SLICE_MEMBER`).
 - **Not as recorded in four things:** a changed cell is read so at every earlier instant too, while `versions` stays as recorded; a

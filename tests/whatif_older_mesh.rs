@@ -2,7 +2,7 @@
 //! BRIEF-row-15-what-if.md, 4 and "Forms settled"; provisional; SPEC 5.9, 9.6). Written from the brief before the source, not
 //! compiled or run here.
 //!
-//! A mesh whose document has the top-level member `"whatif": "every_list"` follows the rule; without it, or with another value, the
+//! A mesh whose document has the top-level member `"whatif_rule": "as_if_recorded"` follows the rule; without it, or with another value, the
 //! older one, by which a changed row may be missing from some lists. The program then says so, once for each mesh and process: the
 //! tool in its text, the command on standard error, never in the JSON. It says nothing of a scenario that it works out itself.
 //!
@@ -67,7 +67,7 @@ fn canned(up: &Upstream) -> String {
     body
 }
 
-/// The test mesh behind a document whose member `whatif` is `rule`, and whose `/whatif` gives the canned answer.
+/// The test mesh behind a document whose member `whatif_rule` is `rule`, and whose `/whatif` gives the canned answer.
 struct Mesh {
     origin: String,
     _up: Upstream,
@@ -78,8 +78,8 @@ impl Mesh {
     fn start(rule: Option<&str>) -> Mesh {
         let up = upstream();
         let Value::Object(mut doc) = json::parse(&up.mesh.mesh_document()).unwrap() else { panic!("a mesh document") };
-        doc.retain(|(k, _)| k != "whatif");
-        doc.extend(rule.map(|r| ("whatif".to_string(), Value::String(r.to_string()))));
+        doc.retain(|(k, _)| k != "whatif_rule");
+        doc.extend(rule.map(|r| ("whatif_rule".to_string(), Value::String(r.to_string()))));
         let (doc, answer) = (Value::Object(doc).to_jcs(), canned(&up));
         let json_of = |body: Vec<u8>| {
             axum::http::Response::builder()
@@ -194,7 +194,7 @@ fn the_command_says_it_on_standard_error() {
 #[test]
 fn nothing_is_said_of_a_mesh_that_follows_the_rule() {
     alone("nothing_is_said_of_a_mesh_that_follows_the_rule", || {
-        let mesh = Mesh::start(Some("every_list"));
+        let mesh = Mesh::start(Some("as_if_recorded"));
         let dir = mesh.home();
         let text = asked(&server(&dir), &target(), "1.2", "1.1337");
         assert!(!text.contains("older rule"), "{text}");

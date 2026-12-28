@@ -5,7 +5,7 @@
 //! stored, signed or memoised in either case, and the answer carries no receipt.
 //!
 //! A scenario is the answer the books would give if the change were recorded. The cells given a value that are not recorded
-//! are named in the answer (`new_cells`, provisional). A mesh whose document does not say that its what-ifs follow this
+//! are named in the answer (`not_recorded`, provisional). A mesh whose document does not say that its what-ifs follow this
 //! rule is told of once.
 
 use std::cell::OnceCell;
@@ -127,7 +127,7 @@ impl Ov {
     }
 }
 
-/// The most cells `new_cells` names.
+/// The most cells `not_recorded` names.
 const MOST_NAMED: usize = 10;
 
 /// The change a `whatif` asks for: its overrides, resolved.
@@ -137,7 +137,7 @@ pub(crate) struct Change {
     /// In the canonical order (5.9): as the answer lists them.
     canonical: Vec<Ov>,
     /// The calls of the cells given a value that are not recorded, once an answer said which.
-    new_cells: OnceCell<Vec<String>>,
+    not_recorded: OnceCell<Vec<String>>,
 }
 
 impl Change {
@@ -150,7 +150,7 @@ impl Change {
             }
         }
         canonical.sort_by_cached_key(Ov::id);
-        Change { ovs, canonical, new_cells: OnceCell::new() }
+        Change { ovs, canonical, not_recorded: OnceCell::new() }
     }
 
     /// The cells it gives a value, as they were written.
@@ -317,23 +317,23 @@ fn engine_solve(s: &SolveReq) -> Solve {
 }
 
 /// The members that name the cells given a value and not recorded: at most ten, and how many there are when more.
-fn new_cells_members(calls: &[String]) -> Vec<(&'static str, Value)> {
+fn not_recorded_members(calls: &[String]) -> Vec<(&'static str, Value)> {
     if calls.is_empty() {
         return Vec::new();
     }
-    let mut m = vec![("new_cells", Value::Array(calls.iter().take(MOST_NAMED).map(js).collect()))];
+    let mut m = vec![("not_recorded", Value::Array(calls.iter().take(MOST_NAMED).map(js).collect()))];
     if calls.len() > MOST_NAMED {
-        m.push(("new_cells_total", number_of(&calls.len().to_string())));
+        m.push(("not_recorded_total", number_of(&calls.len().to_string())));
     }
     m
 }
 
 /// `result`, a scenario as [`scenario_result`] gives it, with the cells of `calls` named.
-fn with_new_cells(mut result: Value, calls: &[String]) -> Value {
+fn with_not_recorded(mut result: Value, calls: &[String]) -> Value {
     if let Value::Object(m) = &mut result {
         // Kept in the order of the names, as every member.
-        let at = m.iter().position(|(k, _)| k.as_str() > "new_cells").unwrap_or(m.len());
-        for (i, (k, v)) in new_cells_members(calls).into_iter().enumerate() {
+        let at = m.iter().position(|(k, _)| k.as_str() > "not_recorded").unwrap_or(m.len());
+        for (i, (k, v)) in not_recorded_members(calls).into_iter().enumerate() {
             m.insert(at + i, (k.to_string(), v));
         }
     }
@@ -344,7 +344,7 @@ fn with_new_cells(mut result: Value, calls: &[String]) -> Value {
 fn scenario_of(
     answer: &ScenarioAnswer,
     change: &Change,
-    new_cells: &[String],
+    not_recorded: &[String],
     checks: Option<Checks>,
 ) -> Result<Answered, Error> {
     let shape = |e: datumesh_core::Error| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() };
@@ -355,7 +355,7 @@ fn scenario_of(
     }
     let envelope = Answer::scenario(sc).to_value();
     let result = scenario_result(&envelope.get("scenario").cloned().unwrap_or(Value::Null))?;
-    Ok((with_new_cells(result, new_cells), checks.map(Said::One)))
+    Ok((with_not_recorded(result, not_recorded), checks.map(Said::One)))
 }
 
 impl Resolver {
@@ -454,8 +454,8 @@ impl Resolver {
     /// The calls of the cells the change gives a value that are not recorded, of those the engine does not find here
     /// (`given`): one of another mesh may be recorded there and not held here, so that mesh is asked. The same for every
     /// answer under one change.
-    fn new_cells<'c>(&self, change: &'c Change, given: &[Cell], asof: Option<&str>) -> &'c [String] {
-        change.new_cells.get_or_init(|| {
+    fn not_recorded<'c>(&self, change: &'c Change, given: &[Cell], asof: Option<&str>) -> &'c [String] {
+        change.not_recorded.get_or_init(|| {
             let new = |c: &&Cell| is_unrooted(host_of(&c.ns)) || self.not_recorded_there(c, asof);
             given.iter().filter(new).map(call_form).collect()
         })
@@ -472,7 +472,7 @@ impl Resolver {
 
     /// The calls of the `count` cells that the mesh which worked a scenario out says are not recorded: it gives their number
     /// alone. All that the change gives a value, when there are no more; else each is asked for.
-    fn new_cells_there(
+    fn not_recorded_there(
         &self,
         change: &Change,
         vary: Option<&Resolved>,
@@ -582,7 +582,7 @@ impl Resolver {
         let overrides = overrides_result(&core_overrides(&change.canonical)?);
         let mut m = vec![("asof", js(&at)), ("members", Value::Array(shown))];
         // None when no member has a value: nothing was answered.
-        m.extend(new_cells_members(change.new_cells.get().map_or(&[][..], Vec::as_slice)));
+        m.extend(not_recorded_members(change.not_recorded.get().map_or(&[][..], Vec::as_slice)));
         m.push(("outcome", js("scenario")));
         m.push(("overrides", Value::Array(overrides)));
         m.push(("slice", js(&call)));
@@ -689,7 +689,7 @@ impl Resolver {
                     let answers = answers.map_err(engine_error)?;
                     let one = |a: Result<ScenarioAnswer, EngineError>| {
                         let a = a.map_err(engine_error)?;
-                        let new = self.new_cells(change, &a.new_cells, Some(at));
+                        let new = self.not_recorded(change, &a.not_recorded, Some(at));
                         scenario_of(&a, change, new, checks.then(|| self.scenario_checks(&a)))
                     };
                     return Ok(answers.into_iter().map(one).collect());
@@ -747,7 +747,7 @@ impl Resolver {
         })?;
         self.whatif_wrote(&ctx.added);
         let checks = checks.then(|| self.scenario_checks(&answer));
-        scenario_of(&answer, change, self.new_cells(change, &answer.new_cells, asof), checks)
+        scenario_of(&answer, change, self.not_recorded(change, &answer.not_recorded, asof), checks)
     }
 
     /// A scenario of a foreign cell: the answering mesh's `whatif` endpoint is asked (its URL from
@@ -771,14 +771,14 @@ impl Resolver {
         let url = self.peer_url(&url, &host);
         let send = |checks: bool| {
             let body = request_body(target, asof, &change.canonical, solve, checks);
-            crate::net::post_for(&url, &body.to_jcs(), s.config.timeout, "datumesh-new-cells")
+            crate::net::post_for(&url, &body.to_jcs(), s.config.timeout, "datumesh-not-recorded")
                 .map_err(Error::ForeignUnavailable)
         };
-        let (mut status, mut bytes, mut new_cells) = send(checks)?;
+        let (mut status, mut bytes, mut not_recorded) = send(checks)?;
         // A mesh of an earlier revision does not know the word (16.10): asked again without it, and the checks are not known.
         let asked = checks && !crate::checks::not_known(status, &bytes);
         if checks && !asked {
-            (status, bytes, new_cells) = send(false)?;
+            (status, bytes, not_recorded) = send(false)?;
         }
         // Every answer, errors included, is checked against the request (spec-0.6.0 5.9, as core
         // checks it): a solver code is valid only for a request with solve.
@@ -792,7 +792,7 @@ impl Resolver {
             code: "E_ENVELOPE".into(),
             detail: format!("the mesh's answer is not the answer asked for: {e}"),
         })?;
-        if !doc.whatif_every_list {
+        if !doc.whatif_as_if_recorded {
             s.tell_older_rule(&host);
         }
         let envelope =
@@ -800,8 +800,9 @@ impl Resolver {
         let outcome = envelope.get("outcome").and_then(Value::as_str).unwrap_or("").to_string();
         if outcome == "scenario" {
             let result = scenario_result(envelope.get("scenario").unwrap_or(&Value::Null))?;
-            let count = new_cells.and_then(|n| n.trim().parse().ok()).unwrap_or(0);
-            let result = with_new_cells(result, &self.new_cells_there(change, solve.map(|s| &s.vary), count, asof));
+            let count = not_recorded.and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+            let result =
+                with_not_recorded(result, &self.not_recorded_there(change, solve.map(|s| &s.vary), count, asof));
             return Ok((result, if checks { crate::checks::taken_out(envelope).1 } else { None }));
         }
         if let Some(said) = stop_of(&envelope) {

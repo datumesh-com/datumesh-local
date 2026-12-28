@@ -121,8 +121,8 @@ Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh
   refused.
 - **The MCP tool `whatif` refuses a member of an override that it does not know**, `members` among them, and names those it does. It passed
   them over, so such a change changed nothing and nothing said so.
-- **A what-if names the cells it adds to the books** (provisional): `New here, not recorded: <call>` in the text, `new_cells` in the JSON (ten at
-  most, then `new_cells_total`), so a mistyped key is seen. Another mesh's cell that is not held here is asked for first; one that its
+- **A what-if names the cells it adds to the books** (provisional): `Not recorded: <call>` in the text, `not_recorded` in the JSON (ten at
+  most, then `not_recorded_total`), so a mistyped key is seen. Another mesh's cell that is not held here is asked for first; one that its
   mesh does not tell is not named.
 - **A changed cell of another mesh is not fetched** for a what-if: the change says what it holds. A list of another mesh from which a row is
   removed is fetched first when it is not held; it was refused.

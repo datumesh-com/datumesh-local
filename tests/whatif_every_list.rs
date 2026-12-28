@@ -3,8 +3,8 @@
 //! engine's own cases and the random test are in datumesh-engine `tests/whatif_every_list*.rs`.
 //!
 //! 1. The command and the agents' tool over `takings(day, id)`: `all()` and `between(from, to)` see a row given by `--set`, one
-//!    added under a list and one removed. The answer names the cells that are new: in its JSON `new_cells`, and `new_cells_total`
-//!    beside exactly ten when there are more; in words one line, `New here, not recorded: <call>`, up to three calls, then
+//!    added under a list and one removed. The answer names the cells that are new: in its JSON `not_recorded`, and `not_recorded_total`
+//!    beside exactly ten when there are more; in words one line, `Not recorded: <call>`, up to three calls, then
 //!    `and N more`. Neither when there is none.
 //! 2. What contradicts itself is refused, with a sentence that names the cell.
 //! 3. A question that is itself a list over a class's objects, and a total over them: an object that comes, one that goes.
@@ -44,7 +44,7 @@ const ALL: &str = "local/all()";
 const YEAR: &str = "local/between(from: 2026-01-01, to: 2026-12-31)";
 const LATE: &str = "local/between(from: 2026-03-01, to: 2026-12-31)";
 const OPEN_LIST: &str = "local/takings(day: *, id: *)";
-const SAID: &str = "New here, not recorded:";
+const SAID: &str = "Not recorded:";
 
 fn sig(t: &str) -> Value {
     json::parse(t.as_bytes()).unwrap()
@@ -147,9 +147,9 @@ fn told(v: &Value) -> String {
     s(structured(v), "value")
 }
 
-/// The member `new_cells` of a scenario, empty when it is absent.
-fn new_cells(sc: &Value) -> Vec<String> {
-    match sc.get("new_cells") {
+/// The member `not_recorded` of a scenario, empty when it is absent.
+fn not_recorded(sc: &Value) -> Vec<String> {
+    match sc.get("not_recorded") {
         None => Vec::new(),
         Some(Value::Array(a)) => {
             assert!(!a.is_empty(), "absent when there is none: {}", jcs(sc));
@@ -181,8 +181,8 @@ fn the_command_gives_a_row_that_is_not_recorded_to_every_list_and_names_it() {
         assert!(!format!("{out}{err}").contains("does not change"), "the sentence of the old rule: {out}{err}");
         let v = h.whatif_json(request, &set);
         assert_eq!(s(&v, "value"), want, "{request}: {}", jcs(&v));
-        assert_eq!(new_cells(&v), [r2()], "{request}");
-        assert!(v.get("new_cells_total").is_none() && v.get("lists_missed").is_none(), "{}", jcs(&v));
+        assert_eq!(not_recorded(&v), [r2()], "{request}");
+        assert!(v.get("not_recorded_total").is_none() && v.get("lists_missed").is_none(), "{}", jcs(&v));
     }
     // Nothing is new: no line and no member.
     let set = [format!("{}=7", r1())];
@@ -190,7 +190,7 @@ fn the_command_gives_a_row_that_is_not_recorded_to_every_list_and_names_it() {
     assert_eq!(code, 0, "{err}");
     assert!(!out.contains(SAID), "{out}");
     let v = h.whatif_json(YEAR, &set);
-    assert_eq!((s(&v, "value"), new_cells(&v)), ("7".into(), vec![]));
+    assert_eq!((s(&v, "value"), not_recorded(&v)), ("7".into(), vec![]));
     // Two questions: each is answered, each says it.
     let (code, out, _) = h.whatif(&[ALL, YEAR], &[format!("{}=40", r2())], &[]);
     assert_eq!(code, 0, "{out}");
@@ -210,7 +210,7 @@ fn the_tool_takes_a_row_in_and_out_of_every_list() {
         for (request, want) in [(ALL, "140"), (YEAR, "140"), (LATE, "0")] {
             let v = ask(&srv, request, std::slice::from_ref(&change));
             assert_eq!(told(&v), want, "{request}: {change}");
-            assert_eq!(new_cells(structured(&v)), [r2()], "{request}: {change}");
+            assert_eq!(not_recorded(structured(&v)), [r2()], "{request}: {change}");
             assert_eq!(line(&items(&v)[0]), format!("{SAID} {}", r2()), "{request}: {change}");
         }
     }
@@ -218,7 +218,7 @@ fn the_tool_takes_a_row_in_and_out_of_every_list() {
     for request in [ALL, YEAR] {
         let v = ask(&srv, request, &gone);
         assert_eq!(told(&v), "0", "{request}");
-        assert!(!everything(&v).contains(SAID) && new_cells(structured(&v)).is_empty(), "{}", everything(&v));
+        assert!(!everything(&v).contains(SAID) && not_recorded(structured(&v)).is_empty(), "{}", everything(&v));
     }
     let v = ask(&srv, &r1(), &gone);
     assert!(is_error(&v), "a removed cell has no value: {}", everything(&v));
@@ -230,7 +230,7 @@ fn the_tool_takes_a_row_in_and_out_of_every_list() {
         let sc = a.get("scenario").unwrap_or_else(|| panic!("a scenario: {}", jcs(a)));
         assert_eq!(s(sc, "value"), want, "{}", jcs(a));
         // Beside the scenario or in it.
-        let named = [a, sc].map(new_cells).concat();
+        let named = [a, sc].map(not_recorded).concat();
         assert_eq!(named, [r2()], "{}", jcs(a));
     }
 }
@@ -245,8 +245,8 @@ fn many_new_cells_are_named_as_far_as_it_helps() {
         let cells: Vec<String> = (1..=n).rev().map(|k| takings("2026-05-01", &format!("n{k:02}"))).collect();
         let v = ask(&srv, YEAR, &cells.iter().map(|c| given(c, "1")).collect::<Vec<_>>());
         assert_eq!(told(&v), (100 + n).to_string());
-        assert_eq!(new_cells(structured(&v)), cells[..cells.len().min(10)], "{n}");
-        let total = structured(&v).get("new_cells_total").and_then(Value::as_number_text).map(str::to_string);
+        assert_eq!(not_recorded(structured(&v)), cells[..cells.len().min(10)], "{n}");
+        let total = structured(&v).get("not_recorded_total").and_then(Value::as_number_text).map(str::to_string);
         assert_eq!(total, (n > 10).then(|| n.to_string()), "{n}: {}", jcs(structured(&v)));
         let text = items(&v)[0].clone();
         let said = line(&text);
@@ -299,7 +299,7 @@ fn a_what_if_that_contradicts_itself_is_refused_and_names_the_cell() {
     assert!(is_error(&v) && everything(&v).contains("E_SLICE_MEMBER"), "{}", everything(&v));
     // The same value as a value and under a list counts once.
     let v = ask(&srv, ALL, &[given(&r2(), "40"), listed(OPEN_LIST, &[(r2(), "40")], &[])]);
-    assert_eq!((told(&v), new_cells(structured(&v))), ("140".into(), vec![r2()]), "{}", everything(&v));
+    assert_eq!((told(&v), not_recorded(structured(&v))), ("140".into(), vec![r2()]), "{}", everything(&v));
 }
 
 /// A member of an override that the tool does not know is refused by its name, and never passed over: `members`, which the
@@ -380,7 +380,7 @@ fn a_question_that_is_a_list_over_a_class_counts_the_objects_that_come_and_go() 
         let sc = structured(&v).get("scenario").unwrap_or(structured(&v));
         assert_eq!(listing(sc), *want, "{what}: {}", jcs(sc));
         assert!(sc.get("left_out").is_none(), "{what}: no object is left out: {}", jcs(sc));
-        assert_eq!(new_cells(sc), *new, "{what}: {}", jcs(sc));
+        assert_eq!(not_recorded(sc), *new, "{what}: {}", jcs(sc));
         assert_eq!(told(&ask(&srv, OVER, std::slice::from_ref(change))), *total, "{what}: the total over the class");
         // Both in one call.
         let v = ask(&srv, &format!("[{},{}]", q(OVER), q(LIST)), std::slice::from_ref(change));
@@ -448,5 +448,5 @@ fn a_cell_of_another_mesh_given_a_value_is_not_asked_for() {
     let v = json::parse(out.trim_end().as_bytes()).unwrap();
     assert_eq!(s(&v, "value"), "18", "{out}");
     // It is not held here, and nobody can say here that it is not recorded there.
-    assert_eq!(new_cells(&v), Vec::<String>::new(), "{out}");
+    assert_eq!(not_recorded(&v), Vec::<String>::new(), "{out}");
 }
