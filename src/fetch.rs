@@ -55,6 +55,9 @@ pub(crate) struct Shared {
     /// The bindings files of files-host names read in this process, by name (`None`: no such file): a bindings file is
     /// requested once per process, until `refresh` clears this.
     pub(crate) bindings_read: std::sync::Mutex<BTreeMap<String, Option<Vec<crate::files::Binding>>>>,
+    /// The other hosts' classes whose checks were asked for (16.10): a class is asked for again after a minute, and after
+    /// `refresh`.
+    pub(crate) classes: datumesh_http::checks::ClassesThere,
 }
 
 /// The host of a function name or a URI rest.
@@ -1074,6 +1077,10 @@ impl Runtime for Gated {
 
     fn stopping(&self, descriptor: &FunctionDescriptor) -> Stopping {
         self.inner.stopping(descriptor)
+    }
+
+    fn catches(&self, descriptor: &FunctionDescriptor) -> bool {
+        self.inner.catches(descriptor)
     }
 }
 

@@ -694,6 +694,7 @@ pub fn datumesh_local::Resolver::explain(&self, &str, core::option::Option<usize
 pub fn datumesh_local::Resolver::find(&self, &str, bool) -> core::result::Result<alloc::vec::Vec<datumesh_local::Found>, datumesh_local::Error>
 pub fn datumesh_local::Resolver::find_in(&self, &str, bool) -> core::result::Result<datumesh_local::FindAnswer, datumesh_local::Error>
 pub fn datumesh_local::Resolver::get(&self, &str) -> core::result::Result<datumesh_local::Reply, datumesh_local::Error>
+pub fn datumesh_local::Resolver::get_with_checks(&self, &str) -> core::result::Result<datumesh_local::Reply, datumesh_local::Error>
 pub fn datumesh_local::Resolver::key_document(&self) -> alloc::vec::Vec<u8>
 pub fn datumesh_local::Resolver::key_id(&self) -> alloc::string::String
 pub fn datumesh_local::Resolver::mesh(&self) -> datumesh_http::mesh::Mesh

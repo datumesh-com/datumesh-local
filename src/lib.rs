@@ -102,6 +102,8 @@ mod calc;
 #[cfg(feature = "resolver")]
 mod calculus;
 #[cfg(feature = "resolver")]
+mod checks;
+#[cfg(feature = "resolver")]
 mod classes;
 #[cfg(feature = "resolver")]
 pub mod cli;

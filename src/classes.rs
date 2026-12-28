@@ -25,6 +25,7 @@ use datumesh_formula::call::{parse_call, CallEnv, CallError};
 use datumesh_http::client::{pct, ClientError};
 
 use crate::alias::{request_asof, request_head, AliasMap};
+use crate::checks::Ask;
 use crate::fetch::{host_of, name_of, network_failure, Shared, END};
 use crate::gate::is_unrooted;
 use crate::resolver::{call_form_of, client_error, listed_error, Callees, Reply, Resolver, Source};
@@ -247,7 +248,8 @@ impl CallEnv for Env<'_> {
         at.asof = Some(asof.to_string());
         let uri = datumesh_core::format_uri(&at);
         let rest = uri.strip_prefix("cell://").unwrap_or(&uri);
-        let reply = self.resolver.answer(rest, &self.fetched, crate::calc::PAGE).map_err(|e| e.to_string())?;
+        let reply =
+            self.resolver.answer(rest, &self.fetched, Ask::plain(crate::calc::PAGE)).map_err(|e| e.to_string())?;
         if let Some(r) = reply.receipt() {
             return Ok(match r.value() {
                 Scalar::String(k) => Some(k.clone()),
@@ -285,7 +287,8 @@ impl CallEnv for Env<'_> {
         let Some(d) = self.bound_class(class, Some(asof))? else { return Ok(None) };
         let Some(method) = d.lookup.clone() else { return Ok(None) };
         let rest = format!("{class}/{method}?label={}&asof={asof}", pct(label));
-        let reply = self.resolver.answer(&rest, &self.fetched, crate::calc::PAGE).map_err(|e| e.to_string())?;
+        let reply =
+            self.resolver.answer(&rest, &self.fetched, Ask::plain(crate::calc::PAGE)).map_err(|e| e.to_string())?;
         if reply.status == FOREIGN_UNAVAILABLE_STATUS || refused_value(&reply) || reply.stopped().is_some() {
             return Err(self.unavailable(reply));
         }

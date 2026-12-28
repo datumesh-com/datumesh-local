@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! datumesh [--home <dir>] [--offline] <command> ...
-//!   get <request>...                   the envelope of each (stdout, one per line)
+//!   get <request>... [--checks]        the envelope of each (stdout, one per line); with --checks, what the checks on its way say
 //!   define <name> --formula <source> --signature <json>
 //!   define <name> --stored --signature <json>
 //!   define <name> --descriptor <file>
@@ -12,7 +12,7 @@
 //!   explain <request> [--depth <n>]    the lineage, as nested envelopes
 //!   find <text> [--remote]             names held (and, with --remote, the forward mesh's)
 //!   prefetch <slice or function>... [--page <n>] [--blobs]
-//!   whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [<request> ...]
+//!   whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [--checks] [<request> ...]
 //!                                      a scenario (never a fact): exit 0 for one, 3 otherwise
 //!   refresh                            re-pull the latest versions of what is held
 //!   warm <file> --day <date>           ask the pack's regular figures, in parts under the limit, and keep them (provisional)
@@ -59,8 +59,8 @@ use crate::{Config, Error, PublicPlan, Resolver, RootPlan, Source};
 const TEST_MESH: &str = "mesh-test.datumesh.com";
 
 const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define|run|publish|check-folder|recheck|describe|explain|find|prefetch|whatif|refresh|warm|export|import|import-table|import-file|verify|serve|mcp|key|licence|trust|root|allow|peers|units> ...
-  get <request>...
-  calc <formula> [--asof <instant>] [--remote]
+  get <request>... [--checks]   --checks: what the checks on each figure's way say, under it (here, in calc and in whatif)
+  calc <formula> [--asof <instant>] [--remote] [--checks]
   units [query] [--json] [--path]   the units of spec-0.7.3 with their meanings
   define <name> (--formula <source> | --stored | --descriptor <file> | --class <file>) [--signature <json>] [--tests <json array>]
   define <name> --python <script.py> --signature <json> --input <name>...   a Python function (a build with the cargo feature `python`)
@@ -76,7 +76,7 @@ const USAGE: &str = "usage: datumesh [--home <dir>] [--offline] <get|calc|define
   explain <request> [--depth <n>]
   find <text> [--remote]
   prefetch <slice or function>... [--page <n>] [--blobs]
-  whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [<request> ...]
+  whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [--checks] [<request> ...]
   refresh
   warm <file> --day <date> [--dry-run] [--only <entry>] [--first-part-days <days>]   ask the pack's regular figures (warm-up/1) so that they are kept
   export [--out <file>]
@@ -640,6 +640,15 @@ fn trusted_json(m: &crate::TrustedMachine) -> Value {
     ])
 }
 
+/// What the checks beside the figure of `answer` say, in words, under its line (16.10): that they are not known, when they
+/// were `asked` for and it does not say.
+fn say_checks(err: &mut dyn Write, answer: &Value, asked: bool) -> Result<(), Failure> {
+    for line in crate::checks::lines(answer, asked) {
+        writeln!(err, "{line}").map_err(io)?;
+    }
+    Ok(())
+}
+
 fn jline(out: &mut dyn Write, v: Value) -> Result<(), Failure> {
     out.write_all(&v.to_jcs()).map_err(io)?;
     out.write_all(b"\n").map_err(io)
@@ -809,16 +818,17 @@ fn run_inner(
     };
     match cmd.as_str() {
         "get" => {
-            let a = Args::parse(rest, &[], &[])?;
+            let a = Args::parse(rest, &[], &["--checks"])?;
             if a.positional.is_empty() {
                 return Err(Failure::Usage("get: no request".into()));
             }
             let mut code = 0;
             for q in &a.positional {
-                let reply = r.get(q)?;
+                let reply = if a.has("--checks") { r.get_with_checks(q)? } else { r.get(q)? };
                 out.write_all(&reply.body).map_err(io)?;
                 out.write_all(b"\n").map_err(io)?;
                 let receipt = reply.receipt();
+                let has_value = receipt.is_some() || reply.outcome().as_deref() == Some(crate::calc::SLICE);
                 // A slice's answer is its members, not a receipt (C4): it succeeds.
                 if receipt.is_none() && reply.outcome().as_deref() != Some(crate::calc::SLICE) {
                     code = 3;
@@ -877,6 +887,9 @@ fn run_inner(
                     writeln!(err, "{waiting}").map_err(io)?;
                 }
                 writeln!(err, "{line}").map_err(io)?;
+                if let (true, Some(answer)) = (has_value, reply.envelope()) {
+                    say_checks(err, &answer, a.has("--checks"))?;
+                }
                 if let Some(said) = reply.stopped() {
                     writeln!(err, "{}", Error::Stopped(said)).map_err(io)?;
                 }
@@ -884,12 +897,13 @@ fn run_inner(
             Ok(code)
         }
         "calc" => {
-            let a = Args::parse(rest, &["--asof"], &["--remote"])?;
+            let a = Args::parse(rest, &["--asof"], &["--remote", "--checks"])?;
             let [formula] = a.positional.as_slice() else {
                 return Err(Failure::Usage("calc: one formula".into()));
             };
-            let answer = r.calc(formula, a.value("--asof"), a.has("--remote"))?;
-            jline(out, answer)?;
+            let answer = r.calc(formula, a.value("--asof"), a.has("--remote"), a.has("--checks"))?;
+            jline(out, answer.clone())?;
+            say_checks(err, &answer, a.has("--checks"))?;
             Ok(0)
         }
         "define" => {
@@ -1083,6 +1097,10 @@ fn run_inner(
             } else if let Some(sentence) = r.describe_unbound(id, reply.status) {
                 writeln!(err, "{sentence}").map_err(io)?;
             }
+            // The checks a class names, in words (16.10): the answer has them in its descriptor.
+            for line in crate::checks::class_lines(&reply.envelope().unwrap_or(Value::Null)) {
+                writeln!(err, "{line}").map_err(io)?;
+            }
             // A Python function's code (its language, sandbox checksum and source), after the answer.
             if let Some(line) = r.python_code_of(id) {
                 writeln!(out, "{line}").map_err(io)?;
@@ -1204,10 +1222,11 @@ fn run_inner(
             Ok(0)
         }
         "whatif" => {
-            let a = Args::parse(rest, &["--set", "--asof"], &["--json"])?;
+            let a = Args::parse(rest, &["--set", "--asof"], &["--json", "--checks"])?;
             if a.positional.is_empty() {
                 return Err(Failure::Usage("whatif: one request, or several".into()));
             }
+            let checks = a.has("--checks");
             let sets = a.values("--set");
             if sets.is_empty() {
                 return Err(Failure::Usage("whatif: at least one --set '<cell>=<value>'".into()));
@@ -1224,7 +1243,8 @@ fn run_inner(
                 // Several under the same change (provisional): an answer for each, by its request.
                 let requests = a.positional.clone();
                 let asof = a.value("--asof").map(str::to_string);
-                let answers = match r.whatif_many(&WhatifMany { requests: requests.clone(), overrides, asof }) {
+                let many = WhatifMany { requests: requests.clone(), overrides, asof, checks };
+                let answers = match r.whatif_many(&many) {
                     Ok(answers) => answers,
                     Err(e) => {
                         let text = e.to_string();
@@ -1239,7 +1259,7 @@ fn run_inner(
                     }
                     match answer {
                         answer if a.has("--json") => jline(out, crate::mcp::answer_item(request, answer))?,
-                        Ok(v) => writeln!(out, "{}", scenario_text(&v)).map_err(io)?,
+                        Ok(v) => writeln!(out, "{}", scenario_text(&v, checks)).map_err(io)?,
                         Err(e @ Error::Stopped(_)) => writeln!(err, "{request}: {e}").map_err(io)?,
                         Err(e) => {
                             let text = e.to_string();
@@ -1255,6 +1275,7 @@ fn run_inner(
                 overrides,
                 asof: a.value("--asof").map(str::to_string),
                 solve: None,
+                checks,
             };
             match r.whatif(&req) {
                 Ok(v) if a.has("--json") => {
@@ -1262,7 +1283,7 @@ fn run_inner(
                     Ok(0)
                 }
                 Ok(v) => {
-                    writeln!(out, "{}", scenario_text(&v)).map_err(io)?;
+                    writeln!(out, "{}", scenario_text(&v, checks)).map_err(io)?;
                     Ok(0)
                 }
                 Err(e @ Error::Stopped(_)) => {

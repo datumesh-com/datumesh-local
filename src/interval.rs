@@ -92,6 +92,7 @@ impl Resolver {
         // Every member is verified like any other answer: the publisher's key document is held, then each
         // member's receipt is checked against it. A member that does not verify fails the whole answer.
         s.ensure_namespace(&mesh).map_err(|e| client_error(&e))?;
+        let mut cells = Vec::with_capacity(members.len());
         for m in members {
             let Some(receipt) = m.get("receipt") else {
                 return Err(Error::Client {
@@ -112,7 +113,10 @@ impl Resolver {
                     ),
                 });
             }
+            cells.extend(Receipt::from_value(receipt).ok().map(|r| r.cell().clone()));
         }
+        // What the checks of all the members say together, each check once (16.10).
+        let checks = self.checks_at(cells.into_iter(), None);
         let mut out = vec![
             ("function".to_string(), Value::String(full.clone())),
             (
@@ -122,6 +126,7 @@ impl Resolver {
             ("from".to_string(), Value::String(from.to_string())),
             ("to".to_string(), Value::String(to.to_string())),
             ("count".to_string(), num(members.len())),
+            ("checks".to_string(), checks.to_value()),
             ("members".to_string(), Value::Array(members.iter().take(size).map(listed).collect())),
         ];
         if members.len() > size {

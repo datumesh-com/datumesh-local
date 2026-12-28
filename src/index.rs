@@ -165,6 +165,11 @@ impl Index {
         })
     }
 
+    /// Whether a name of another host than `own` is held.
+    pub(crate) fn holds_other_hosts(&self, own: &str) -> Result<bool, Error> {
+        self.with(|c| c.query_row("SELECT EXISTS (SELECT 1 FROM names WHERE host <> ?1)", params![own], |r| r.get(0)))
+    }
+
     /// The held names and their hosts.
     pub fn names(&self) -> Result<Vec<(String, String)>, Error> {
         self.with(|c| {

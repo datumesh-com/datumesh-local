@@ -14,6 +14,7 @@ use datumesh_store::{SqliteStore, Store};
 
 use crate::acceptance::{accept_hint, Acceptance};
 use crate::alias::{request_asof, request_head, AliasMap};
+use crate::checks::Ask;
 use crate::classes::{with_resolved, Parse};
 use crate::config::Config;
 use crate::fetch::{self, host_of, name_of, network_failure, Gated, Shared, END};
@@ -564,6 +565,7 @@ impl Resolver {
             files: std::sync::RwLock::new(std::collections::BTreeMap::new()),
             refreshed: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             bindings_read: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            classes: datumesh_http::checks::ClassesThere::new(std::time::Duration::from_secs(60)),
         });
         publish_key_document(&shared)?;
         let r = Resolver {
@@ -872,8 +874,19 @@ impl Resolver {
     /// The answer to `request`: a call (`name(arg: value, ...)`, `name@<hash>(...)`, with
     /// `?asof=`), a cell URI, or the rest of one; short names expanded by the alias map. See
     /// the crate documentation for where answers come from.
+    /// A request that ends in `dm_checks=1` (SPEC 16.10) asks for the checks too, as [`Resolver::get_with_checks`] does.
     pub fn get(&self, request: &str) -> Result<Reply, Error> {
-        match self.get_or_refer(request, false, crate::calc::PAGE)? {
+        self.get_asking(request, Ask::plain(crate::calc::PAGE))
+    }
+
+    /// As [`Resolver::get`], with what the checks on the way of the figure say beside it: the envelope's `checks` (SPEC
+    /// 16.10), and for a list those of all its members together. An answer without a value has none. Provisional.
+    pub fn get_with_checks(&self, request: &str) -> Result<Reply, Error> {
+        self.get_asking(request, Ask { members: crate::calc::PAGE, checks: true })
+    }
+
+    fn get_asking(&self, request: &str, ask: Ask) -> Result<Reply, Error> {
+        match self.get_or_refer(request, false, ask)? {
             Got::Reply(reply) | Got::Read { reply, .. } => Ok(reply),
             // Only a reference is answered otherwise, and `references` is off here.
             _ => Err(Error::Request(format!("{request}: not a call or a cell URI"))),
@@ -884,11 +897,13 @@ impl Resolver {
     /// reference (no call, no cell URI, such as "John 3:16 in Greek") is resolved through the first
     /// find mesh's `/find` ([`Got`]). A query-string form (`name?key=value`) is refused as a call
     /// (`E_PARSE_URI`) before anything is parsed further, and never sent to `/find`.
-    pub(crate) fn get_request(&self, request: &str, members: usize) -> Result<Got, Error> {
-        self.get_or_refer(request, true, members)
+    pub(crate) fn get_request(&self, request: &str, ask: Ask) -> Result<Got, Error> {
+        self.get_or_refer(request, true, ask)
     }
 
-    fn get_or_refer(&self, request: &str, references: bool, members: usize) -> Result<Got, Error> {
+    fn get_or_refer(&self, request: &str, references: bool, ask: Ask) -> Result<Got, Error> {
+        let (request, asked) = datumesh_http::call::split_checks(request.trim_end());
+        let ask = Ask { checks: ask.checks || asked, ..ask };
         // A quoted canonical date and date(y, m, d) are the dates a call's date argument takes (datumesh-local 0.5.5,
         // items 20 and 24).
         let request: &str = &canonical_dates(request);
@@ -918,12 +933,12 @@ impl Resolver {
         // A page past the first of a slice (`<slice>?page=<n>`, datumesh-local 0.5.3, A3): the slice's own answer,
         // which cuts the page. The call's parse does not take the query, so the request is not parsed as a call.
         if is_slice_page(&text) {
-            return Ok(Got::Reply(self.answer(&aliases.expand_request(request), &Cell::new(false), members)?));
+            return Ok(Got::Reply(self.answer(&aliases.expand_request(request), &Cell::new(false), ask)?));
         }
         let parsed = crate::classes::note_prefix(self.parse_request(&text, &aliases), request, &text, &aliases);
         let reply = match parsed {
             Parse::Call { rest, resolved, fetched, .. } => {
-                let reply = self.answer(&rest, &Cell::new(fetched), members)?;
+                let reply = self.answer(&rest, &Cell::new(fetched), ask)?;
                 match resolved {
                     Some(r) => with_resolved(reply, &r),
                     None => reply,
@@ -943,11 +958,11 @@ impl Resolver {
                 }
             },
             Parse::Plain if references && !text.trim_start().starts_with("cell://") && !text.contains('(') => {
-                return self.reference(trimmed);
+                return self.reference(trimmed, ask);
             }
-            Parse::Plain => self.answer(&aliases.expand_request(request), &Cell::new(false), members)?,
+            Parse::Plain => self.answer(&aliases.expand_request(request), &Cell::new(false), ask)?,
         };
-        Ok(Got::Reply(reply))
+        Ok(Got::Reply(if ask.checks { self.beside(reply, request_asof(request).as_deref()) } else { reply }))
     }
 
     /// The source and the detail of an unbound name's answer. A host of plain files (9.10) gives `Source::Files`, and a
@@ -975,7 +990,7 @@ impl Resolver {
     /// A plain reference read through the first find mesh (R4): its resolution, `exact` read in
     /// this call, `ambiguous` and `range` and `none` (with the find results as suggestions) given
     /// as they are.
-    fn reference(&self, text: &str) -> Result<Got, Error> {
+    fn reference(&self, text: &str, ask: Ask) -> Result<Got, Error> {
         let answer = self.find_json(&format!("q={}", datumesh_http::client::pct(text)))?;
         let resolution = answer.get("resolution");
         let member =
@@ -997,7 +1012,7 @@ impl Resolver {
                     l if l.is_empty() => call.clone(),
                     l => l,
                 };
-                let reply = self.get(&call)?;
+                let reply = self.get_asking(&call, ask)?;
                 Got::Read { reply, label, call }
             }
             "ambiguous" => Got::Ambiguous(list(resolution, "candidates")),
@@ -1126,7 +1141,7 @@ impl Resolver {
 
     /// The answer to a cell URI's rest (or a URI, `cell://`), fetching what it needs from its host
     /// when it is not held (`fetched` notes that a fetch happened).
-    pub(crate) fn answer(&self, text: &str, fetched: &Cell<bool>, members: usize) -> Result<Reply, Error> {
+    pub(crate) fn answer(&self, text: &str, fetched: &Cell<bool>, ask: Ask) -> Result<Reply, Error> {
         let s = &self.shared;
         let rest = text.strip_prefix("cell://").unwrap_or(text).to_string();
         let name = name_of(&rest).to_string();
@@ -1172,7 +1187,7 @@ impl Resolver {
         let files_source = files.as_ref().map(|f| Source::Files { origin: f.origin() });
         // A slice: its members (C4), a computed method's over the ids its definition lists.
         if rest.contains('*') {
-            if let Some(reply) = self.slice_answer(&rest, members)? {
+            if let Some(reply) = self.slice_answer(&rest, ask)? {
                 return Ok(reply);
             }
         }
@@ -2433,6 +2448,7 @@ impl Resolver {
         }
         s.refreshed.lock().unwrap_or_else(|p| p.into_inner()).clear();
         s.bindings_read.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        s.classes.clear();
         for (name, host) in s.index.names()? {
             if is_unrooted(&host) || s.may_fetch(&host).is_err() {
                 continue;
@@ -2478,7 +2494,7 @@ impl Resolver {
             }
             let Ok(t) = mesh.resolve(&rest, false) else { continue };
             s.drop_computed(&host, t.cell_id());
-            match self.answer(&rest, &Cell::new(false), 0) {
+            match self.answer(&rest, &Cell::new(false), Ask::plain(0)) {
                 Ok(r) if r.status == 200 => {}
                 Ok(r) => out.failed.push((rest.clone(), String::from_utf8_lossy(&r.body).into_owned())),
                 Err(e) => out.failed.push((rest.clone(), e.to_string())),
@@ -2957,6 +2973,7 @@ pub(crate) fn build_mesh(shared: &Arc<Shared>, aliases: &AliasMap, base_url: Opt
     c.pool_size = 8;
     c.aliases = aliases.bare();
     c.base_url = base_url;
+    c.checks_max = crate::checks::MAX_CELLS;
     let formula: Arc<dyn datumesh_engine::Runtime> =
         Arc::new(datumesh_formula::runtime::FormulaRuntime::new(shared.store.clone()));
     let rt = Arc::new(Gated::new(formula, shared.clone()));
@@ -2965,6 +2982,7 @@ pub(crate) fn build_mesh(shared: &Arc<Shared>, aliases: &AliasMap, base_url: Opt
         .cache_megabytes(shared.config.cache_mb)
         .keep_at_limit(true)
         .clock(shared.clock.clone())
+        .other_meshes(Arc::new(crate::checks::There(shared.clone())))
         .runtime(rt);
     // A test switch (cargo feature `test-switches`, no release has it): the steps one question may take.
     #[cfg(feature = "test-switches")]

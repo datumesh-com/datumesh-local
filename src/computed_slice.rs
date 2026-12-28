@@ -18,6 +18,7 @@ use datumesh_formula::eval::{cmp_scalar, extent_cells, PatternArg, SliceKey};
 use datumesh_formula::{Code, Function};
 
 use crate::calc::{js, number_of, obj, Held};
+use crate::checks::Ask;
 use crate::fetch::{host_of, END};
 use crate::gate::is_unrooted;
 use crate::resolver::{client_error, Callees};
@@ -212,7 +213,7 @@ impl Resolver {
             let mut reference = t.pinned_reference();
             reference.args = cell.args.clone();
             let ask = |r: &datumesh_core::Reference| {
-                self.answer(&datumesh_core::format_reference(r), &std::cell::Cell::new(false), 1)
+                self.answer(&datumesh_core::format_reference(r), &std::cell::Cell::new(false), Ask::plain(1))
             };
             let mut reply = ask(&reference)?;
             // The list is of one instant: a member over a version another process wrote since is asked as of it.

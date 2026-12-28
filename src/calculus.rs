@@ -6,11 +6,12 @@
 
 use datumesh_core::json::{self, Value};
 use datumesh_core::{
-    check_answer, lexical, Answer, Arg, Args, Cell, CellRef, Keys, Request, Scalar, Scenario, Slice, Type,
+    check_answer, lexical, Answer, Arg, Args, Cell, CellRef, Checks, Keys, Request, Scalar, Scenario, Slice, Type,
 };
-use datumesh_engine::{EngineError, ListMissed, Overrides, ScenarioAnswer, Solve};
+use datumesh_engine::{EngineError, Figure, ListMissed, Overrides, ScenarioAnswer, Solve};
 
 use crate::calc::{js, number_of, obj, split_page, PAGE};
+use crate::checks::with_checks;
 use crate::computed_slice::{next_page, LeftOut};
 use crate::fetch::{host_of, END};
 use crate::gate::is_unrooted;
@@ -66,6 +67,8 @@ pub(crate) struct WhatifArgs {
     pub(crate) asof: Option<String>,
     /// The solve, when given.
     pub(crate) solve: Option<SolveArg>,
+    /// Whether what the checks on the figure's way say is asked too (16.10).
+    pub(crate) checks: bool,
 }
 
 /// The most requests one `whatif` may ask under one set of overrides (provisional).
@@ -80,6 +83,8 @@ pub(crate) struct WhatifMany {
     pub(crate) overrides: Vec<OverrideArg>,
     /// The instant, when given: one for all.
     pub(crate) asof: Option<String>,
+    /// Whether what the checks on each figure's way say is asked too (16.10).
+    pub(crate) checks: bool,
 }
 
 /// A cell with its reference, its cell and its function's return type.
@@ -247,8 +252,8 @@ fn engine_overrides(ovs: &[Ov]) -> Overrides {
     overrides
 }
 
-/// The engine's scenario answer, as [`scenario_result`] gives it.
-fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov]) -> Result<Value, Error> {
+/// The engine's scenario answer, as [`scenario_result`] gives it, with its checks when they were asked.
+fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov], checks: Option<Checks>) -> Result<Value, Error> {
     let shape = |e: datumesh_core::Error| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() };
     let mut sc =
         Scenario::new(answer.cell.clone(), answer.value.clone(), &answer.asof, &core_overrides(ovs)?).map_err(shape)?;
@@ -265,7 +270,7 @@ fn scenario_of(answer: &ScenarioAnswer, ovs: &[Ov]) -> Result<Value, Error> {
             ("lists_missed".into(), Value::Array(answer.lists_missed.iter().map(list_missed_result).collect())),
         );
     }
-    Ok(result)
+    Ok(with_checks(result, checks.as_ref()))
 }
 
 /// A list the figure read that the overrides do not reach, though the cells named belong to it (provisional).
@@ -352,7 +357,7 @@ impl Resolver {
                 hi: typed_literal(Type::Number, &s.hi)?,
             }),
         };
-        self.whatif_of(&target, asof, &ovs, solve.as_ref(), page)
+        self.whatif_of(&target, asof, &ovs, solve.as_ref(), page, a.checks)
     }
 
     /// The scenario of `target` (of page `page` of it, when it is a slice of a computed method).
@@ -363,6 +368,7 @@ impl Resolver {
         ovs: &[Ov],
         solve: Option<&SolveReq>,
         page: usize,
+        checks: bool,
     ) -> Result<Value, Error> {
         if target.cell.is_slice() {
             if let Some(cells) = self.computed_cells(&target.cell, asof)? {
@@ -370,19 +376,20 @@ impl Resolver {
                     let why = if solve.is_some() { "with solve" } else { "of another mesh's method" };
                     return Err(Error::Request(format!("whatif {why} takes one cell, not a slice: name one member")));
                 }
-                return self.whatif_slice(target, cells, asof, ovs, page);
+                return self.whatif_slice(target, cells, asof, ovs, page, checks);
             }
         }
         if is_unrooted(host_of(&target.cell.ns)) {
-            self.whatif_here(target, asof, ovs, solve)
+            self.whatif_here(target, asof, ovs, solve, checks)
         } else {
-            self.whatif_remote(target, asof, ovs, solve)
+            self.whatif_remote(target, asof, ovs, solve, checks)
         }
     }
 
     /// The scenario of a local computed method's slice: that of each of its `cells`, as its own question, all as of one
     /// instant, with no receipt; `left_out` counts the ids with no value over the whole list. A page of members, `summary`
-    /// (the count) and `next` when there are more than a page's.
+    /// (the count) and `next` when there are more than a page's. With `checks`, those of every member are counted together: a
+    /// check that two members share counts for each.
     fn whatif_slice(
         &self,
         target: &Resolved,
@@ -390,6 +397,7 @@ impl Resolver {
         asof: Option<&str>,
         ovs: &[Ov],
         page: usize,
+        checks: bool,
     ) -> Result<Value, Error> {
         let at = asof.map_or_else(|| self.shared.now(), str::to_string);
         let (mut members, mut left_out, mut lists_missed) = (Vec::new(), LeftOut::default(), Vec::new());
@@ -398,9 +406,16 @@ impl Resolver {
             Resolved { reference, cell, ty: target.ty }
         };
         let each: Vec<Resolved> = cells.into_iter().map(one).collect();
-        for answer in self.whatif_here_each(&each, &at, ovs)? {
+        let mut said = checks.then(Checks::default);
+        for answer in self.whatif_here_each(&each, &at, ovs, checks)? {
             match answer {
                 Ok(sc) => {
+                    if let Some(said) = &mut said {
+                        match sc.get("checks").map(Checks::from_value) {
+                            Some(Ok(c)) => said.add(c),
+                            _ => said.unfinished = true,
+                        }
+                    }
                     if let Some(lists) = sc.get("lists_missed") {
                         join_lists_missed(&mut lists_missed, lists);
                     }
@@ -435,6 +450,7 @@ impl Resolver {
         if !lists_missed.is_empty() {
             m.push(("lists_missed", Value::Array(lists_missed)));
         }
+        m.extend(said.map(|c| ("checks", c.to_value())));
         Ok(obj(m))
     }
 
@@ -501,10 +517,10 @@ impl Resolver {
                     places.push(i);
                     None
                 }
-                Ok((target, page)) => Some(self.whatif_of(&target, Some(&at), &ovs, None, page)),
+                Ok((target, page)) => Some(self.whatif_of(&target, Some(&at), &ovs, None, page, a.checks)),
             });
         }
-        for (i, answer) in places.into_iter().zip(self.whatif_here_each(&here, &at, &ovs)?) {
+        for (i, answer) in places.into_iter().zip(self.whatif_here_each(&here, &at, &ovs, a.checks)?) {
             answers[i] = Some(answer);
         }
         Ok(answers.into_iter().flatten().collect())
@@ -512,7 +528,13 @@ impl Resolver {
 
     /// The scenario of each of `targets`, local cells, as of `at`: evaluated in one request of the engine. When a foreign
     /// input could not be had for one of them, each is asked on its own instead, so that the failure is that one's.
-    fn whatif_here_each(&self, targets: &[Resolved], at: &str, ovs: &[Ov]) -> Result<Vec<Result<Value, Error>>, Error> {
+    fn whatif_here_each(
+        &self,
+        targets: &[Resolved],
+        at: &str,
+        ovs: &[Ov],
+        checks: bool,
+    ) -> Result<Vec<Result<Value, Error>>, Error> {
         if targets.len() > 1 {
             let refs: Vec<CellRef> = targets.iter().map(|t| t.reference.clone()).collect();
             let overrides = engine_overrides(ovs);
@@ -521,12 +543,16 @@ impl Resolver {
                 if ctx.unavailable.is_none() {
                     self.whatif_wrote(&ctx.added);
                     let answers = answers.map_err(engine_error)?;
-                    return Ok(answers.into_iter().map(|a| scenario_of(&a.map_err(engine_error)?, ovs)).collect());
+                    let one = |a: Result<ScenarioAnswer, EngineError>| {
+                        let a = a.map_err(engine_error)?;
+                        scenario_of(&a, ovs, checks.then(|| self.scenario_checks(&a)))
+                    };
+                    return Ok(answers.into_iter().map(one).collect());
                 }
                 self.whatif_wrote(&ctx.added);
             }
         }
-        Ok(targets.iter().map(|t| self.whatif_here(t, Some(at), ovs, None)).collect())
+        Ok(targets.iter().map(|t| self.whatif_here(t, Some(at), ovs, None, checks)).collect())
     }
 
     /// The versions a scenario's fetches kept, this process's own writes: told, then accounted for (not caught up, which
@@ -539,6 +565,11 @@ impl Resolver {
         self.own_writes_told(&mesh, added);
     }
 
+    /// What the checks on the way of a scenario's figure say, with its overrides in place (16.10).
+    fn scenario_checks(&self, answer: &ScenarioAnswer) -> Checks {
+        self.checks_of(Figure::Scenario(answer), &answer.asof, false)
+    }
+
     /// A scenario of a local cell, evaluated by the shared engine: nothing is written.
     fn whatif_here(
         &self,
@@ -546,6 +577,7 @@ impl Resolver {
         asof: Option<&str>,
         ovs: &[Ov],
         solve: Option<&SolveReq>,
+        checks: bool,
     ) -> Result<Value, Error> {
         let overrides = engine_overrides(ovs);
         let solve = solve.map(|s| {
@@ -575,7 +607,8 @@ impl Resolver {
             (e, _) => engine_error(e),
         })?;
         self.whatif_wrote(&ctx.added);
-        scenario_of(&answer, ovs)
+        let checks = checks.then(|| self.scenario_checks(&answer));
+        scenario_of(&answer, ovs, checks)
     }
 
     /// A scenario of a foreign cell: the answering mesh's `whatif` endpoint is asked (its URL from
@@ -586,6 +619,7 @@ impl Resolver {
         asof: Option<&str>,
         ovs: &[Ov],
         solve: Option<&SolveReq>,
+        checks: bool,
     ) -> Result<Value, Error> {
         let s = &self.shared;
         let host = host_of(&target.cell.ns).to_string();
@@ -595,9 +629,17 @@ impl Resolver {
             code: "E_MESH_DOC".into(),
             detail: format!("{host} has no whatif endpoint in its mesh document"),
         })?;
-        let body = request_body(target, asof, ovs, solve);
-        let (status, bytes) = crate::net::post(&self.peer_url(&url, &host), &body.to_jcs(), s.config.timeout)
-            .map_err(Error::ForeignUnavailable)?;
+        let url = self.peer_url(&url, &host);
+        let send = |checks: bool| {
+            let body = request_body(target, asof, ovs, solve, checks);
+            crate::net::post(&url, &body.to_jcs(), s.config.timeout).map_err(Error::ForeignUnavailable)
+        };
+        let (mut status, mut bytes) = send(checks)?;
+        // A mesh of an earlier revision does not know the word (16.10): asked again without it, and the checks are not known.
+        let asked = checks && !crate::checks::not_known(status, &bytes);
+        if checks && !asked {
+            (status, bytes) = send(false)?;
+        }
         // Every answer, errors included, is checked against the request (spec-0.6.0 5.9, as core
         // checks it): a solver code is valid only for a request with solve.
         let vary_id = solve.map(|s| s.vary.cell.id());
@@ -605,6 +647,7 @@ impl Resolver {
             .map_err(|e| Error::Request(e.to_string()))?
             .with_whatif(&core_overrides(ovs)?, vary_id.as_deref())
             .map_err(|e| Error::Request(e.to_string()))?;
+        let request = if asked { request.with_checks() } else { request };
         check_answer(status, &bytes, &Keys::new(), &request).map_err(|e| Error::Client {
             code: "E_ENVELOPE".into(),
             detail: format!("the mesh's answer is not the answer asked for: {e}"),
@@ -613,7 +656,8 @@ impl Resolver {
             json::parse(&bytes).map_err(|e| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() })?;
         let outcome = envelope.get("outcome").and_then(Value::as_str).unwrap_or("").to_string();
         if outcome == "scenario" {
-            return scenario_result(envelope.get("scenario").unwrap_or(&Value::Null));
+            let said = envelope.get("checks").and_then(|c| Checks::from_value(c).ok());
+            return Ok(with_checks(scenario_result(envelope.get("scenario").unwrap_or(&Value::Null))?, said.as_ref()));
         }
         if let Some(said) = stop_of(&envelope) {
             return Err(Error::Stopped(said));
@@ -639,8 +683,11 @@ impl Resolver {
 
 /// The request body of 5.9 for a foreign cell: calls in full, values typed, the solve's numbers
 /// as lexical forms.
-fn request_body(target: &Resolved, asof: Option<&str>, ovs: &[Ov], solve: Option<&SolveReq>) -> Value {
+fn request_body(target: &Resolved, asof: Option<&str>, ovs: &[Ov], solve: Option<&SolveReq>, checks: bool) -> Value {
     let mut m = vec![("cell".to_string(), Value::String(call_form(&target.cell)))];
+    if checks {
+        m.push(("checks".into(), Value::Bool(true)));
+    }
     if let Some(a) = asof {
         m.push(("asof".into(), Value::String(a.to_string())));
     }

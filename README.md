@@ -41,8 +41,8 @@ $ datumesh serve        # http://127.0.0.1:7733, the mesh's endpoints over the l
 
 | Command | |
 |---|---|
-| `get <request>...` | the envelope (SPEC 5.5) of each, on stdout; a line per answer on stderr (outcome, source, signer, label). A slice of more than 100 members gives a summary, its first 100 members and the `calc` call that aggregates it. A slice of a computed method is a list too, over the ids its definition lists (`extent`): an id with no value is left out, and `omitted` says how many of the whole list and why (provisional); a figure whose formula stopped (`stop(text)`, provisional) says `No figure. <text>` and `Stopped at: <cell>` on stderr |
-| `calc <formula> [--asof <instant>] [--remote]` | a formula over cells, answered in one call with its lineage, on stdout. Its result type is the body's: a text, date, instant or boolean result is answered with its type and value (since 0.5.2), a number with its unit. Here, the result is kept as the local function `local.invalid/calc_<h>` (`<h>` the first 16 hex digits of the SHA-256 of the canonical formula), so the same calculation is not run twice; with `--remote`, the forward mesh's `x_calc` evaluates it in a scope and nothing is kept |
+| `get <request>... [--checks]` | the envelope (SPEC 5.5) of each, on stdout; a line per answer on stderr (outcome, source, signer, label). A slice of more than 100 members gives a summary, its first 100 members and the `calc` call that aggregates it. A slice of a computed method is a list too, over the ids its definition lists (`extent`): an id with no value is left out, and `omitted` says how many of the whole list and why (provisional); a figure whose formula stopped (`stop(text)`, provisional) says `No figure. <text>` and `Stopped at: <cell>` on stderr |
+| `calc <formula> [--asof <instant>] [--remote] [--checks]` | a formula over cells, answered in one call with its lineage, on stdout. Its result type is the body's: a text, date, instant or boolean result is answered with its type and value (since 0.5.2), a number with its unit. Here, the result is kept as the local function `local.invalid/calc_<h>` (`<h>` the first 16 hex digits of the SHA-256 of the canonical formula), so the same calculation is not run twice; with `--remote`, the forward mesh's `x_calc` evaluates it in a scope and nothing is kept |
 | `define <name> --formula <source> --signature <json> [--tests <json array>]` | a formula function (also `--stored`, `--descriptor <file>`). A test's `inputs` may give a slice as `{"<slice call>": {"members": {}}}` (empty) or with a members map of cell calls to plain literals (since 0.5.2), and a cell as `{"withdrawn": "<reason>"}`: it has no value in the test, as when a function that reads itself finds no earlier step |
 | `help <command>`, `<command> --help`, `help formula` | the usage of a command; `help formula` prints the formula language's reference page (`docs/formula.md`) |
 | `define <name> --class <file>` | a class (16.1: keys, methods, order, steward), under `local/` only (owner `local.invalid`) |
@@ -53,7 +53,7 @@ $ datumesh serve        # http://127.0.0.1:7733, the mesh's endpoints over the l
 | `explain <request> [--depth n]` | the lineage, as nested envelopes |
 | `find <text> [--remote]` | names held here (and the forward mesh's). Nothing matching, with every place answering, is said plainly ("nothing on this mesh matches; look elsewhere"); a place that is unavailable carries `retry` (true for a network failure, a timeout or a 5xx; false for not allowed, offline or a 4xx) |
 | `prefetch <slice or function>... [--page n] [--blobs]` | pull a slice's pages (or a function's binding and descriptor), keys included; a short name works (`prefetch 'boe/bank_rate(*)'`) |
-| `whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [<request> ...]` | a scenario (never a fact): the value a cell would have if some cells held other values, as the MCP tool `whatif` prints it (`Scenario (not a fact): ...`); `--json` prints the structured answer. Exit 0 for a scenario, 3 otherwise (the code on stderr). Several requests (provisional) are answered under the same change, one line of JSON for each with `--json` |
+| `whatif <request> --set '<cell>=<value>' [--set ...] [--asof <instant>] [--json] [--checks] [<request> ...]` | a scenario (never a fact): the value a cell would have if some cells held other values, as the MCP tool `whatif` prints it (`Scenario (not a fact): ...`); `--json` prints the structured answer. Exit 0 for a scenario, 3 otherwise (the code on stderr). Several requests (provisional) are answered under the same change, one line of JSON for each with `--json` |
 | `allow add <domain>`, `allow list`, `allow remove <domain>` | the CLI's allowlist (`config.json`'s `allowlist`, comments kept). Add is idempotent; removing a domain that is not there says so and changes nothing. A domain is lowercase letters, digits, hyphens and dots, no scheme, path, port or trailing dot. No MCP tool manages it |
 | `refresh` | re-pull the latest versions of what is held (`/versions` where a host lists it) |
 | `export [--out file]`, `import <file> [--trust-key <key id>]` | move a working set between resolvers |
@@ -244,7 +244,7 @@ declared is the fault `E_PY_INPUT_UNDECLARED`).
   the path `:memory:` specially.
 - **An MCP tool's answer** has two parts: `content` (text items: the short answer first, for `get` the value and its
   unit, the call, the as-of, the signer and the receipt's hash) and `structuredContent`, the answer block. For `get` it
-  is `{status, outcome, call, uri, trust, signer, signer_label, licence, value, receipt_hash, resolved, envelope}`; the
+  is `{status, outcome, call, uri, trust, signer, signer_label, licence, value, receipt_hash, resolved, checks, envelope}`; the
   `envelope` is the answer `get` prints on the command line, with the receipt. A failed call has `isError: true`, the text
   `<code>: <detail>` and `structuredContent` `{error, detail}` (for a failed `get`, the answer block). A text value
   adds `blob_checked` (and `text` in the full profile).
@@ -329,6 +329,33 @@ fetches. The default covers Bank Rate's whole history (13,118 members) and one c
 references (about 7,000). Past the bound the evaluation answers `E_SLICE_FETCH_LIMIT`, naming the slice,
 its size so far and the bound, and nothing is computed or stored; `prefetch` the slice to hold it first.
 A second evaluation over a whole slice held this way fetches nothing.
+
+## Checks beside a figure
+
+Provisional (SPEC 16.10). A class may say which of its methods check another: `"checked_by": {"movement": ["bank_agrees"]}` in its file. A check
+is an ordinary method that answers `agreed`, `explained` or `not_agreed`; anything else counts as not checked. It never takes a figure away.
+`--checks` with `get`, `calc` and `whatif` says what every check on the figure's way answers; the MCP tools always do:
+
+```text
+482310.55 GBP
+Not agreed: 3 of 2200. 40 not checked, 5 explained.
+  not agreed: books.example/ledger/bank_agrees(account: "1200", day: 2026-03-03)
+```
+
+| The line | means |
+|---|---|
+| `Checked: 2200 agreed.` | every check on its way agrees |
+| `Explained: 5 of 2200.` | the others agree, and of these somebody has said why not |
+| `Not checked: 40 of 2200.` | none disagrees, and 40 gave no answer |
+| `No check on its way.` | the figure passes no check: it may read the rows directly |
+| `... (not all looked at)` | there was more than one question looks at (250,000 cells); it is never said to agree |
+| `Its checks are not known: ...` | another mesh of an earlier version answered |
+
+- **Of a list** the line is for all its members together, not only those of the page.
+- **Another host's cells** are asked for at that host. When it cannot be reached or may not be, or is a host of plain files, each of its
+  functions counts as one not checked, unless its class is held here or it can be no method of a class. In a what-if no other host is asked.
+- It costs a look at everything below the figure that has a check, each time, and the checks themselves the first time.
+- `export` carries no classes, so none of their checks: ask in the home where the class is defined.
 
 ## What-if: several figures under one change
 

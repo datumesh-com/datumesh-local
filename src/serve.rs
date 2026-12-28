@@ -155,8 +155,14 @@ async fn whatif(State(r): State<Arc<Resolver>>, req: Request, next: Next) -> Res
 /// A scenario, or its refusal, as `POST /whatif` answers it, with its status.
 fn scenario_envelope(answer: Result<Value, Error>) -> (StatusCode, Value) {
     match answer {
-        Ok(sc) => {
-            let body = vec![("outcome".into(), Value::String("scenario".into())), ("scenario".into(), sc)];
+        Ok(mut sc) => {
+            // The checks stand beside the scenario, not in it (5.9).
+            let checks = match &mut sc {
+                Value::Object(m) => m.iter().position(|(k, _)| k == "checks").map(|at| m.remove(at)),
+                _ => None,
+            };
+            let mut body: Vec<(String, Value)> = checks.into_iter().collect();
+            body.extend([("outcome".into(), Value::String("scenario".into())), ("scenario".into(), sc)]);
             (StatusCode::OK, Value::Object(body))
         }
         Err(Error::Stopped(said)) => {
@@ -191,7 +197,8 @@ fn whatif_cells(bytes: &[u8]) -> Result<WhatifMany, Error> {
         _ => None,
     };
     let (asof, overrides) = whatif_change(&v)?;
-    Ok(WhatifMany { requests: requests.ok_or_else(|| bad("cells: an array of calls"))?, overrides, asof })
+    let checks = crate::checks::asked(&v)?;
+    Ok(WhatifMany { requests: requests.ok_or_else(|| bad("cells: an array of calls"))?, overrides, asof, checks })
 }
 
 fn json_response(status: StatusCode, body: Vec<u8>) -> Response {
@@ -203,7 +210,7 @@ fn json_response(status: StatusCode, body: Vec<u8>) -> Response {
 }
 
 /// The request of a `POST /whatif` body (SPEC 5.9): `cell` (a call), `asof`, `overrides` (each `{cell,
-/// value}`, the value a typed `{"type", "value"}` or a plain literal) and `solve`.
+/// value}`, the value a typed `{"type", "value"}` or a plain literal), `solve` and `checks`.
 fn whatif_request(bytes: &[u8]) -> Result<WhatifArgs, Error> {
     let bad = |m: &str| Error::Request(format!("whatif body: {m}"));
     let v = json::parse(bytes).map_err(|e| bad(&e.to_string()))?;
@@ -223,7 +230,7 @@ fn whatif_request(bytes: &[u8]) -> Result<WhatifArgs, Error> {
             })
         }
     };
-    Ok(WhatifArgs { request, overrides, asof, solve })
+    Ok(WhatifArgs { request, overrides, asof, solve, checks: crate::checks::asked(&v)? })
 }
 
 /// A typed scalar's lexical form, or a plain literal as it is.

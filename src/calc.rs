@@ -26,6 +26,7 @@ use datumesh_core::{lexical, Answer, AnswerOutcome, Arg, Cell, CellRef, ErrorCod
 use datumesh_formula::definition::{add_object_lists, define_function, Callees as FormulaCallees, Definition};
 use datumesh_formula::{Ast, Code, DefineError, Env, Node, ReadArg, Signature};
 
+use crate::checks::Ask;
 use crate::computed_slice::{left_out_text, next_page};
 use crate::fetch::{self, host_of};
 use crate::gate::is_unrooted;
@@ -344,18 +345,20 @@ fn list_entry(entry: &str, slice: Value, members: &str, members_hash: &str) -> V
 
 impl Resolver {
     /// The answer to `calc` (C1 to C3): here, or through the forward mesh's `x_calc` when `remote`.
-    pub(crate) fn calc(&self, formula: &str, asof: Option<&str>, remote: bool) -> Result<Value, Error> {
+    /// With `checks`, what the checks on the way of what it reads say is beside its value (16.10); a forward mesh of an
+    /// earlier revision does not say.
+    pub(crate) fn calc(&self, formula: &str, asof: Option<&str>, remote: bool, checks: bool) -> Result<Value, Error> {
         if let Some(a) = asof {
             lexical::check_instant(a, "$.asof").map_err(|e| Error::Request(e.to_string()))?;
         }
         if remote {
-            return self.calc_remote(formula, asof);
+            return self.calc_remote(formula, asof, checks);
         }
-        self.calc_here(formula, asof)
+        self.calc_here(formula, asof, checks)
     }
 
     /// The local calculation (C2, D28, D30).
-    fn calc_here(&self, formula: &str, asof: Option<&str>) -> Result<Value, Error> {
+    fn calc_here(&self, formula: &str, asof: Option<&str>, checks: bool) -> Result<Value, Error> {
         let s = &self.shared;
         // The prefix aliases (`@boe/bank_rate`) are expanded first, as a definition's source is (L6).
         let (expanded, notes) = self.aliases_at(None).expand_source_noting(&expand_local(formula));
@@ -443,6 +446,10 @@ impl Resolver {
         // The answer's own call and receipt: the short answer names the receipt, and `explain` takes the call (A2, A3).
         members.push(("call", js(call_form(receipt.cell()))));
         members.push(("receipt_hash", js(receipt.hash())));
+        if checks {
+            let said = self.checks_at(std::iter::once(receipt.cell().clone()), asof);
+            members.push(("checks", said.to_value()));
+        }
         Ok(obj(members))
     }
 
@@ -591,7 +598,7 @@ impl Resolver {
     }
 
     /// The forward mesh's `x_calc` (C3, D27): the answer as the mesh gives it, memoised nowhere.
-    fn calc_remote(&self, formula: &str, asof: Option<&str>) -> Result<Value, Error> {
+    fn calc_remote(&self, formula: &str, asof: Option<&str>, checks: bool) -> Result<Value, Error> {
         let s = &self.shared;
         let mesh = s.config.forward_mesh.clone().ok_or_else(|| Error::Client {
             code: "E_NO_FORWARD_MESH".into(),
@@ -615,9 +622,17 @@ impl Resolver {
         if let Some(a) = asof {
             body.push(("asof".to_string(), Value::String(a.to_string())));
         }
-        let (status, bytes) =
-            crate::net::post(&self.peer_url(&url, &mesh), &Value::Object(body).to_jcs(), s.config.timeout)
-                .map_err(Error::ForeignUnavailable)?;
+        let (url, plain) = (self.peer_url(&url, &mesh), Value::Object(body.clone()).to_jcs());
+        let send = |body: &[u8]| crate::net::post(&url, body, s.config.timeout).map_err(Error::ForeignUnavailable);
+        let (status, bytes) = if checks {
+            body.push(("checks".to_string(), Value::Bool(true)));
+            match send(&Value::Object(body).to_jcs())? {
+                (status, bytes) if crate::checks::not_known(status, &bytes) => send(&plain)?,
+                answered => answered,
+            }
+        } else {
+            send(&plain)?
+        };
         let v = json::parse(&bytes).map_err(|e| Error::Client { code: "E_ENVELOPE".into(), detail: e.to_string() })?;
         if status == 200 && v.get("kind").and_then(Value::as_str) == Some("calculation") {
             return Ok(v);
@@ -650,8 +665,12 @@ impl Resolver {
     /// first 100 and the `calc` call), with the members of a foreign stored slice fetched first, and those of a
     /// computed method each evaluated. `None` when the request does not resolve to a slice (the caller gives the
     /// mesh's own answer then).
-    pub(crate) fn slice_answer(&self, rest: &str, per_page: usize) -> Result<Option<Reply>, Error> {
+    ///
+    /// With its checks (16.10), `checks` says those of the whole list's members together, each check once: the members a page
+    /// gives are part of what its summary counts.
+    pub(crate) fn slice_answer(&self, rest: &str, ask: Ask) -> Result<Option<Reply>, Error> {
         let s = &self.shared;
+        let per_page = ask.members;
         let mesh = self.mesh();
         // A page past the first (`?page=<n>`, datumesh-local 0.5.3) is the same slice's, cut here.
         let (base, page) = split_page(rest)?;
@@ -665,8 +684,10 @@ impl Resolver {
             let asof = t.asof().unwrap_or(&now);
             let left_out = ids_left_out.value();
             let hint = left_out.is_none() && self.calc_reads(&t, asof)?;
+            let checks = ask.checks.then(|| self.checks_at(members.iter().map(|m| m.cell.clone()), t.asof()));
             let mut out = slice_body(&t, members, asof, page, per_page, hint);
             out.extend(left_out.map(|o| ("left_out", o)));
+            out.extend(checks.map(|c| ("checks", c.to_value())));
             let body = obj(out);
             let mut reply = Reply::new(200, body.to_jcs(), source);
             reply.detail = left_out_text(&body);
@@ -686,7 +707,9 @@ impl Resolver {
                 ),
             });
         }
-        let out = slice_body(&t, values, &asof, page, per_page, self.calc_reads(&t, &asof)?);
+        let checks = ask.checks.then(|| self.checks_at(values.iter().map(|m| m.cell.clone()), t.asof()));
+        let mut out = slice_body(&t, values, &asof, page, per_page, self.calc_reads(&t, &asof)?);
+        out.extend(checks.map(|c| ("checks", c.to_value())));
         let source = match s.files_host(&host).ok().flatten() {
             Some(files) => Source::Files { origin: files.origin() },
             None if fetched => Source::Fetched,

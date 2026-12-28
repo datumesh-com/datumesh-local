@@ -286,6 +286,12 @@ impl Shared {
         Ok(Some(f))
     }
 
+    /// Whether `host` is known to be a host of plain files, by what this process or the home read of it: nothing is
+    /// fetched.
+    pub(crate) fn is_files_host(&self, host: &str) -> bool {
+        self.files.read().unwrap_or_else(|p| p.into_inner()).contains_key(host) || self.kept_discovery(host).is_some()
+    }
+
     /// The files host of `host` with its discovery documents fetched now (`refresh`): what this process and the home
     /// kept of them is dropped first.
     pub(crate) fn files_host_fetched_now(&self, host: &str) -> Result<Option<Arc<FilesHost>>, FilesErr> {
