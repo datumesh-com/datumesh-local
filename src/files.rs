@@ -199,7 +199,8 @@ pub(crate) fn publish_to_folder(
         )));
     }
     let fresh = key_arg.is_none() && !key_path.exists();
-    let key = MachineKey::load_or_create(&key_path)?;
+    // A new key begins at this run's clock: what the run signs carries it, and is not of before its key.
+    let key = MachineKey::load_or_create_at(&key_path, &FixedClock(now.clone()))?;
     if fresh {
         notes.push(format!("made a key for {host}: {}; keep it secret, it is never printed", key_path.display()));
     }

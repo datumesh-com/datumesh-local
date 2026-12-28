@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased: the first publish into a folder
+
+- **Fixed: `publish --to-folder` refused the first file with a formula when it made the key in the same step** (`E_KEY_NOT_VALID`, "issued is outside
+  the key's validity window"); a second try worked. The new key began a moment after the clock its figures are signed with.
+
 ## Unreleased: checks beside a figure (SPEC 16.10; provisional)
 
 Requires the unreleased datumesh-core, datumesh-store, datumesh-engine, datumesh-formula and datumesh-http with `checked_by`.
