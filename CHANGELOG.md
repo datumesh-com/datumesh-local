@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.3 (2026-12-28)
+
+Needs datumesh-engine 0.8.3; datumesh-http 0.7.2 and datumesh-store 0.8.3 as before. Homes need nothing but the new version, and
+0.7.2 can open them afterwards.
+
+- **Fixed: `publish --to-folder` could leave an old total in the folder**, from 0.7.0 to 0.7.2, at the second publish and later:
+  - a total over a list that held exactly one row did not see a second one;
+  - a total over a list of worked-out figures did not see a change in the rows below them.
+- **A folder that is wrong comes right at its next publish.** `check-folder` could not show it: every receipt was true for its own time.
+- **Fixed: `export` left out every row that was published without a `tx`**, in every release until 0.7.2, without a word. The home that
+  recorded them counted them; a home that imported the bundle did not, and its totals were too small.
+- **A home made by an earlier release exports these rows now.** Export it again, and import that bundle where the first one went.
+  Two kinds are still not in the bundle: a row without a `tx` under a name that was closed (`{"close": ...}`) since, and one that an
+  earlier release recorded without a `tx` and that has been withdrawn since.
+- Such a row is also in the list of what `publish` wrote.
+- **Fixed: `import` refused every withdrawal** (it stood under `failed`, and the command ended as if all were well), so the other home kept a
+  value that had been withdrawn. It takes them now, from bundles of earlier releases too.
+- **Fixed: `import-file` refused every new function** (`binding start ... is earlier than the mesh clock`), since it bound the name a moment
+  before the publish looked at the clock.
+- **Fixed, by the engine: a `serve` or `mcp` that goes on running could keep a figure by an earlier definition**, when a formula was defined
+  anew at least twice while it ran and the first change left the figure equal.
+- **Not in this release:** `export` does not carry classes. In the home that imports, a method of a class answers `E_NAME_UNBOUND`.
+
 ## 0.7.2 (2026-12-25)
 
 Needs datumesh-engine 0.8.2, datumesh-http 0.7.2 and datumesh-store 0.8.3.
