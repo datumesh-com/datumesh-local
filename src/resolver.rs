@@ -1951,14 +1951,13 @@ impl Resolver {
         // The index rows of the cells (`hold_cell`) go in one transaction per `INDEX_GROUP` cells, and the lookups
         // the publish already answers are made once: the name's binding at the cell's tx (as the last cell's), and
         // whether the name is bound at all (once a name).
-        let recorded = s.now();
         let mut held_group: Vec<crate::index::HeldCell> = Vec::with_capacity(INDEX_GROUP.min(cells.len()));
         let mut bound_names: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
         let mut last_binding: Option<(String, String, Option<String>)> = None;
         for c in cells {
             let Some(name) = c.get("cell").and_then(|x| x.get("fn")).and_then(Value::as_str) else { continue };
-            // A line that gives no time is recorded as of now.
-            let tx = c.get("tx").and_then(Value::as_str).unwrap_or(&recorded);
+            // A line without a tx was recorded at the clock of the publish: its version is the cell's latest.
+            let tx = c.get("tx").and_then(Value::as_str).unwrap_or(END);
             let fn_hash = match &last_binding {
                 Some((n, t, h)) if n == name && t == tx => h.clone(),
                 _ => {
