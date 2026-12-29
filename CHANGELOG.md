@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.3 (2026-12-28)
+## 0.7.3 (2026-12-29)
 
 On datumesh-engine 0.8.2, datumesh-http 0.7.2 and datumesh-store 0.8.3, as 0.7.2. Homes need nothing but the new version, and
 0.7.2 can open them afterwards.
