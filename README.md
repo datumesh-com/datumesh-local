@@ -239,8 +239,8 @@ declared is the fault `E_PY_INPUT_UNDECLARED`).
 ## The store, and the MCP answer
 
 - **The store** is `<data dir>/store.sqlite`, or the `store` member of `config.json` (a SQLite path, or a
-  `postgres://` URL), or `DATUMESH_STORE`. A SQLite store is opened with datumesh-store's defaults: WAL mode and
-  durable commits (`synchronous = FULL`). datumesh-local 0.7.2 has no member that changes that, and it does not treat
+  `postgres://` URL), or `DATUMESH_STORE`. A SQLite store is opened with datumesh-store's defaults, WAL mode and
+  durable commits (`synchronous = FULL`), but for the 32 MB of its pages each connection may keep in memory. datumesh-local 0.7.2 has no member that changes that, and it does not treat
   the path `:memory:` specially.
 - **An MCP tool's answer** has two parts: `content` (text items: the short answer first, for `get` the value and its
   unit, the call, the as-of, the signer and the receipt's hash) and `structuredContent`, the answer block. For `get` it
@@ -516,7 +516,8 @@ a home made before 0.5.1 keeps its `mesh-test.datumesh.com`, and is told on ever
 slices it reads and does not hold, default 50000; see [Slices a read fetches](#slices-a-read-fetches)),
 `cache_mb` (provisional; not written into a new home's file, missing means 256, add the line to change it; also `DATUMESH_CACHE_MB`: the megabytes of answers and lists kept in memory between
 requests, a whole number, default 256, 0 keeps nothing; what else a long `serve` or `mcp` process keeps follows it, about
-520 MB in all at the default, and what a question needs while it is answered comes on top; a larger value makes repeated
+520 MB in all at the default, and what a question needs while it is answered comes on top, as do the pages of the store
+kept once read, whatever `cache_mb` says: up to 32 MB for each of its connections, of which at most 2 stay open when idle, 64 MB, and each question answered beside others has its own meanwhile; a larger value makes repeated
 reads faster and uses more memory, a smaller one the opposite, and no figure changes, but with a small value or 0 fewer
 `stale` answers can be given when another mesh cannot be reached; anything else is refused at start).
 `open_licences`, the open list of 0.1.0 and 0.1.1, is

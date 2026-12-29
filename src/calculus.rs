@@ -136,12 +136,14 @@ pub(crate) struct Change {
     ovs: Vec<Ov>,
     /// In the canonical order (5.9): as the answer lists them.
     canonical: Vec<Ov>,
+    /// Whether the request named no instant: every one it is then asked as of is its arrival, pinned here.
+    current: bool,
     /// The calls of the cells given a value that are not recorded, once an answer said which.
     not_recorded: OnceCell<Vec<String>>,
 }
 
 impl Change {
-    fn new(ovs: Vec<Ov>) -> Change {
+    fn new(ovs: Vec<Ov>, current: bool) -> Change {
         let mut canonical = ovs.clone();
         for o in &mut canonical {
             if let Ov::Slice { add, remove, .. } = o {
@@ -150,7 +152,7 @@ impl Change {
             }
         }
         canonical.sort_by_cached_key(Ov::id);
-        Change { ovs, canonical, not_recorded: OnceCell::new() }
+        Change { ovs, canonical, current, not_recorded: OnceCell::new() }
     }
 
     /// The cells it gives a value, as they were written.
@@ -594,7 +596,7 @@ impl Resolver {
         Ok((obj(m), said.map(Said::One)))
     }
 
-    /// The overrides of a request, resolved.
+    /// The overrides of a request, resolved; `asof` is the instant the request itself named.
     fn change_of(&self, given: &[OverrideArg], asof: Option<&str>) -> Result<Change, Error> {
         let mut ovs = Vec::new();
         for o in given {
@@ -621,7 +623,7 @@ impl Resolver {
                 }
             });
         }
-        Ok(Change::new(ovs))
+        Ok(Change::new(ovs, asof.is_none()))
     }
 
     /// The scenarios of several requests under one set of overrides and as of one instant (provisional): one answer for
@@ -680,9 +682,12 @@ impl Resolver {
             let refs: Vec<CellRef> = targets.iter().map(|t| t.reference.clone()).collect();
             let (overrides, changed) = (engine_overrides(&change.ovs), change.changed(None));
             let engine = self.mesh().engine().clone();
-            let asked = self
-                .shared
-                .evaluating(|| with_changed(changed.clone(), || engine.whatif_many(&refs, Some(at), &overrides)));
+            // A pinned now is given as one: the engine keeps nothing of a scenario whose instant was named.
+            let ask = || match change.current {
+                true => engine.whatif_many_current(&refs, at, &overrides),
+                false => engine.whatif_many(&refs, Some(at), &overrides),
+            };
+            let asked = self.shared.evaluating(|| with_changed(changed.clone(), ask));
             if let Ok((answers, ctx)) = asked {
                 if ctx.unavailable.is_none() {
                     self.whatif_wrote(&ctx.added);
@@ -728,9 +733,12 @@ impl Resolver {
         let solve = solve.map(engine_solve);
         let engine = self.mesh().engine().clone();
         // The slices a read needs are fetched and kept first (item 12), as an evaluation does.
-        let asked = self.shared.evaluating(|| {
-            with_changed(changed.clone(), || engine.whatif(&target.reference, asof, &overrides, solve.as_ref()))
-        });
+        let pinned = asof.filter(|_| change.current && target.reference.asof.is_none());
+        let ask = || match pinned {
+            Some(at) => engine.whatif_current(&target.reference, at, &overrides, solve.as_ref()),
+            None => engine.whatif(&target.reference, asof, &overrides, solve.as_ref()),
+        };
+        let asked = self.shared.evaluating(|| with_changed(changed.clone(), ask));
         let (answer, ctx) = match asked {
             Ok(answered) => answered,
             Err(stop) => return Err(stop.into_error()),

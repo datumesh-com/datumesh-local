@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased: what-ifs read the lists once
+
+Requires the unreleased datumesh-store with `SqliteOptions::page_cache_mb`, and datumesh-engine with `whatif_current`.
+
+- **A what-if that names no instant keeps the lists of recorded rows it reads in memory**, as recorded and without its changes, for the next question or
+  what-if, as an ordinary question does; so does one of several requests, or of a slice. One with an `asof` keeps none. Like a question, such a
+  what-if now waits for a write in flight.
+- **Change of behaviour: a list in a what-if is in the order of its keys**, as the books give it; it was in the order of the cell ids. A Python
+  function whose value depends on the order of the rows can give another figure in a what-if than before. Formulas are as they were.
+
+- **Each connection to the home's store keeps up to 32 MB of the pages it has read**; it was SQLite's own 2 MB, so lists of some thousand rows were
+  read from the file again within one question. Questions asked one after the other use one connection. At most 2 stay open
+  when idle (8 before), 64 MB beside what `cache_mb` allows; questions side by side open their own and do not wait for one. A PostgreSQL store is as before.
+
 ## Unreleased: the first publish into a folder
 
 - **Fixed: `publish --to-folder` refused the first file with a formula when it made the key in the same step** (`E_KEY_NOT_VALID`, "issued is outside

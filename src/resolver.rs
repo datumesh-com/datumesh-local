@@ -10,7 +10,7 @@ use datumesh_core::json::{self, Value};
 use datumesh_core::{Arg, ErrorCode, Fault, FunctionDescriptor, Receipt, Request, Scalar, Stopped, Type};
 use datumesh_http::client::{Client, ClientConfig, ClientError};
 use datumesh_http::{Config as MeshConfig, Mesh};
-use datumesh_store::{SqliteStore, Store};
+use datumesh_store::{SqliteOptions, SqliteStore, Store};
 
 use crate::acceptance::{accept_hint, Acceptance};
 use crate::alias::{request_asof, request_head, AliasMap};
@@ -500,6 +500,14 @@ impl std::fmt::Debug for Resolver {
     }
 }
 
+/// The megabytes of the home's store that each of its connections keeps in memory once read
+/// ([`SqliteOptions::page_cache_mb`]); with SQLite's own 2 MB, lists of 5,000 rows were read from the file over and over.
+/// A question reads with one connection at a time.
+const STORE_PAGES_MB: usize = 32;
+/// The connections to it that stay open when idle, so 64 MB of pages at most, beside what `cache_mb` allows. It bounds
+/// these alone: a question that finds none idle opens its own and never waits for one.
+const STORE_IDLE: usize = 2;
+
 fn open_store(config: &Config) -> Result<Arc<dyn Store + Send + Sync>, Error> {
     let target =
         config.store.clone().unwrap_or_else(|| config.data_dir.join("store.sqlite").to_string_lossy().into_owned());
@@ -509,7 +517,8 @@ fn open_store(config: &Config) -> Result<Arc<dyn Store + Send + Sync>, Error> {
         return Ok(Arc::new(s));
     }
     let path = target.strip_prefix("sqlite://").unwrap_or(&target);
-    let s = SqliteStore::open(path).map_err(|e| Error::Store(format!("{path}: {e}")))?;
+    let options = SqliteOptions::new().page_cache_mb(STORE_PAGES_MB).max_size(STORE_IDLE);
+    let s = SqliteStore::open_with(path, options).map_err(|e| Error::Store(format!("{path}: {e}")))?;
     datumesh_store::migrate::sqlite::apply(&s).map_err(|e| Error::Store(e.to_string()))?;
     Ok(Arc::new(s))
 }
