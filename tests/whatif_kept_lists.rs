@@ -28,6 +28,8 @@ const ROWS_TX: &str = "2026-11-15T11:00:00.000000Z";
 const LATER_TX: &str = "2026-11-15T11:30:00.000000Z";
 const LINE_SIG: &str = r#"{"args": {"line": {"type": "string", "valid": false}}, "order": ["line"], "returns": {"type": "number", "unit": "1"}}"#;
 const NO_ARGS_SIG: &str = r#"{"args": {}, "order": [], "returns": {"type": "number", "unit": "1"}}"#;
+/// A `count` is in the unit `count`.
+const COUNT_SIG: &str = r#"{"args": {}, "order": [], "returns": {"type": "number", "unit": "count"}}"#;
 const CELLS: [&str; 3] = ["local/total()", "local/rows()", "local/twice()"];
 
 fn publish(r: &Resolver, rows: &[(&str, &str)], tx: &str) {
@@ -51,12 +53,12 @@ fn home() -> (TempDir, Arc<Resolver>) {
     let clock = ManualClock::new("2026-11-15T10:00:00.000000Z");
     let r = Arc::new(resolver_at(&dir, &up, &clock));
     r.define_stored("local/item", &sig(LINE_SIG)).unwrap();
-    for (name, formula) in [
-        ("local/total", "sum(local.invalid/item(line: *))"),
-        ("local/rows", "count(local.invalid/item(line: *))"),
-        ("local/twice", "2 * local.invalid/total()"),
+    for (name, formula, signature) in [
+        ("local/total", "sum(local.invalid/item(line: *))", NO_ARGS_SIG),
+        ("local/rows", "count(local.invalid/item(line: *))", COUNT_SIG),
+        ("local/twice", "2 * local.invalid/total()", NO_ARGS_SIG),
     ] {
-        r.define_formula(name, formula, &sig(NO_ARGS_SIG)).unwrap();
+        r.define_formula(name, formula, &sig(signature)).unwrap();
     }
     clock.set(ROWS_TX);
     publish(&r, &[("a", "1"), ("b", "2"), ("c", "3")], ROWS_TX);
