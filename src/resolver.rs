@@ -501,7 +501,7 @@ impl std::fmt::Debug for Resolver {
 }
 
 /// The megabytes of the home's store that each of its connections keeps in memory once read
-/// ([`SqliteOptions::page_cache_mb`]); with SQLite's own 2 MB, lists of 5,000 rows were read from the file over and over.
+/// ([`SqliteOptions::sqlite_cache_mb`]); with SQLite's own 2 MB, lists of 5,000 rows were read from the file over and over.
 /// A question reads with one connection at a time.
 const STORE_PAGES_MB: usize = 32;
 /// The connections to it that stay open when idle, so 64 MB of pages at most, beside what `cache_mb` allows. It bounds
@@ -517,7 +517,7 @@ fn open_store(config: &Config) -> Result<Arc<dyn Store + Send + Sync>, Error> {
         return Ok(Arc::new(s));
     }
     let path = target.strip_prefix("sqlite://").unwrap_or(&target);
-    let options = SqliteOptions::new().page_cache_mb(STORE_PAGES_MB).max_size(STORE_IDLE);
+    let options = SqliteOptions::new().sqlite_cache_mb(STORE_PAGES_MB).max_size(STORE_IDLE);
     let s = SqliteStore::open_with(path, options).map_err(|e| Error::Store(format!("{path}: {e}")))?;
     datumesh_store::migrate::sqlite::apply(&s).map_err(|e| Error::Store(e.to_string()))?;
     Ok(Arc::new(s))

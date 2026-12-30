@@ -2,7 +2,7 @@
 
 ## Unreleased: what-ifs read the lists once
 
-Requires the unreleased datumesh-store with `SqliteOptions::page_cache_mb`, and datumesh-engine with `whatif_current`.
+Requires the unreleased datumesh-store with `SqliteOptions::sqlite_cache_mb`, and datumesh-engine with `whatif_current`.
 
 - **A what-if that names no instant keeps the lists of recorded rows it reads in memory**, as recorded and without its changes, for the next question or
   what-if, as an ordinary question does; so does one of several requests, or of a slice. One with an `asof` keeps none. Like a question, such a
