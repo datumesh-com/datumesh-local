@@ -105,7 +105,7 @@ fn held(dir: &TempDir, call: &str) -> Option<(String, String)> {
 
 /// Whether `text` names `word` as the licence: the private word begins its message (`private: ...`), since the word is
 /// a common one; any other word is looked for as it is.
-fn names(text: &str, word: &str) -> bool {
+fn names_word(text: &str, word: &str) -> bool {
     if word == PRIVATE {
         text.contains(&format!("{word}: "))
     } else {
@@ -117,7 +117,7 @@ fn refused(what: &str, got: &(i32, String, String), word: &str) {
     let (code, out, err) = got;
     assert_ne!(*code, 0, "{what} is refused\nstdout: {out}");
     assert!(err.contains(CODE), "{what}: the code: {err}");
-    assert!(names(err, word), "{what}: the word {word}: {err}");
+    assert!(names_word(err, word), "{what}: the word {word}: {err}");
 }
 
 /// A home with `local/lvl` and a row of it under `licence`; with `figure`, the formula `local/dbl` over it with its
@@ -356,7 +356,7 @@ fn every_way_out_is_refused(w: &W, names: &[&str]) {
     let v = tool(&mcp(w), "publish_public", &args);
     assert!(is_error(&v), "publish_public: {}", jcs(&v));
     assert_eq!(s(structured(&v), "error"), CODE, "{}", jcs(structured(&v)));
-    assert!(names(&everything(&v), PRIVATE), "{}", everything(&v));
+    assert!(names_word(&everything(&v), PRIVATE), "{}", everything(&v));
     assert!(w.stub.posts().is_empty(), "nothing is sent: {:?}", w.stub.posts());
 }
 
