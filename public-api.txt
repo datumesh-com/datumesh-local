@@ -42,6 +42,7 @@ pub fn datumesh_local::acceptance::RegisteredDataset::fmt(&self, &mut core::fmt:
 impl core::marker::StructuralPartialEq for datumesh_local::acceptance::RegisteredDataset
 pub const datumesh_local::acceptance::LICENCES_FILE: &str
 pub const datumesh_local::acceptance::NOT_PUBLISHABLE: &str
+pub const datumesh_local::acceptance::PRIVATE_LICENCE: &str
 pub fn datumesh_local::acceptance::is_restricted(&str) -> bool
 pub mod datumesh_local::alias
 pub struct datumesh_local::alias::AliasMap
