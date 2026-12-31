@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased: private rows
+
+Requires the unreleased datumesh-http with `publish::PRIVATE_LICENCE`.
+
+- **One's own rows can be recorded in one's own home under `LicenseRef-private`** (the word is provisional): with `publish`, `import-table --publish`,
+  `import-file` and the MCP tool `publish`. Before, every restricted licence was refused there, so a company's private books could be recorded only
+  under a licence that gives them to everybody. Figures over them need `licence accept LicenseRef-private` once and carry the word.
+- **Nothing private leaves the home:** `export`, `root`, `publish --to`, `publish --to-folder`, `import-table --to-folder` and the MCP tool
+  `publish_public` refuse such rows and the figures over them with `E_LICENCE_NOT_PUBLISHABLE`. So `export` is no copy of such books: copy the folder.
+- Every other restricted licence is refused at home as before.
+
 ## Unreleased: what-ifs read the lists once
 
 Requires the unreleased datumesh-store with `SqliteOptions::sqlite_cache_mb`, and datumesh-engine with `whatif_current`.

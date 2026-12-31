@@ -1913,9 +1913,9 @@ impl Resolver {
                 }
             }
             let v = Value::Object(m);
-            // L5: a cell this machine would sign under a restricted licence is not published.
+            // L5: a cell this machine would sign under a restricted licence is not published, one's own private row excepted.
             if let Some(l) = v.get("licence").and_then(Value::as_str) {
-                if crate::acceptance::is_restricted(l) {
+                if !crate::acceptance::may_record(l) {
                     return Err(crate::acceptance::not_publishable(l));
                 }
             }

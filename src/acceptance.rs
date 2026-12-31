@@ -10,7 +10,8 @@
 //! more. No MCP tool accepts a licence: an agent's refusal says the user must accept it.
 //!
 //! A result this machine signed under a restricted licence, or under [`LOCAL_DERIVATION_LICENCE`],
-//! is never published or exported ([`NOT_PUBLISHABLE`], L5).
+//! is never published or exported ([`NOT_PUBLISHABLE`], L5). One's own rows may be recorded under one restricted word,
+//! [`PRIVATE_LICENCE`]; they and the figures over them are answered at home and leave it by no way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,7 +29,17 @@ use crate::{Error, Resolver};
 pub const LICENCES_FILE: &str = "licences.json";
 
 /// The error code of a result this machine may not publish or export (L5).
-pub const NOT_PUBLISHABLE: &str = "E_LICENCE_NOT_PUBLISHABLE";
+pub const NOT_PUBLISHABLE: &str = datumesh_http::publish::LICENCE_NOT_PUBLISHABLE;
+
+/// The licence word of one's own rows that are given to nobody (provisional). It is restricted (SPEC 8.5), and the one
+/// restricted licence under which a row may be recorded in one's own home; every way out refuses it.
+pub const PRIVATE_LICENCE: &str = datumesh_http::publish::PRIVATE_LICENCE;
+
+/// Whether a row under `licence` may be recorded in this home: under an open licence, or as one's own private row. Somebody
+/// else's restricted data, under its own licence, is not.
+pub(crate) fn may_record(licence: &str) -> bool {
+    licence == PRIVATE_LICENCE || !is_restricted(licence)
+}
 
 /// The licence of a local result over two or more restricted licences (engine 0.6.1, E1).
 pub use datumesh_engine::LOCAL_DERIVATION_LICENCE;
@@ -191,6 +202,14 @@ impl Acceptance {
 
 /// The error of a result this machine may not publish or export (L5): its code and the licence.
 pub(crate) fn not_publishable(licence: &str) -> Error {
+    if licence == PRIVATE_LICENCE {
+        return Error::Client {
+            code: NOT_PUBLISHABLE.into(),
+            detail: format!(
+                "{licence}: these rows, and every figure over them, are private: they are never published or exported"
+            ),
+        };
+    }
     Error::Client {
         code: NOT_PUBLISHABLE.into(),
         detail: format!(
