@@ -462,9 +462,9 @@ result is signed by this machine's key, and it is **never published or exported*
 
 ### Private books
 
-Rows of your own that are given to nobody are recorded under the licence word `LicenseRef-private` (provisional): in a publish file's
-`licence`, or with `import-table ... --licence LicenseRef-private --publish`. It is the one restricted licence that `publish` takes at home;
-somebody else's data under a restricted licence is refused as before. Run `datumesh licence accept LicenseRef-private` once in the home, or no
+Rows of your own that are given to nobody are recorded under the licence word `private`: in a publish file's
+`licence`, or with `import-table ... --licence private --publish`. It is the one restricted licence that `publish` takes at home;
+somebody else's data under a restricted licence is refused as before. Run `datumesh licence accept private` once in the home, or no
 figure over the rows is computed. Rows and figures are answered by the program, by `serve` and by `mcp`, on this machine only. Every way out refuses
 them: `export`, `root`, `publish --to`, `publish --to-folder`, `import-table --to-folder` and `publish_public`. So `export` is no copy of private
 books: copy the home's folder while nothing is written to it.

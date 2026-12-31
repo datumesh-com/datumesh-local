@@ -4,12 +4,15 @@
 
 Requires the unreleased datumesh-http with `publish::PRIVATE_LICENCE`.
 
-- **One's own rows can be recorded in one's own home under `LicenseRef-private`** (the word is provisional): with `publish`, `import-table --publish`,
+- **One's own rows can be recorded in one's own home under the licence word `private`**: with `publish`, `import-table --publish`,
   `import-file` and the MCP tool `publish`. Before, every restricted licence was refused there, so a company's private books could be recorded only
-  under a licence that gives them to everybody. Figures over them need `licence accept LicenseRef-private` once and carry the word.
+  under a licence that gives them to everybody. Figures over them need `licence accept private` once and carry the word.
 - **Nothing private leaves the home:** `export`, `root`, `publish --to`, `publish --to-folder`, `import-table --to-folder` and the MCP tool
   `publish_public` refuse such rows and the figures over them with `E_LICENCE_NOT_PUBLISHABLE`. So `export` is no copy of such books: copy the folder.
 - Every other restricted licence is refused at home as before.
+- **Fixed: `publish --to-folder` and `import-table --to-folder` wrote a row under `LicenseRef-datumesh-local-derivation` into the folder**, the word of a
+  result over several restricted licences, which no other way out gives (all versions with `--to-folder`). A publisher's own rows under
+  its own restricted terms go into a folder as before.
 
 ## Unreleased: what-ifs read the lists once
 

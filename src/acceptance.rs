@@ -31,7 +31,7 @@ pub const LICENCES_FILE: &str = "licences.json";
 /// The error code of a result this machine may not publish or export (L5).
 pub const NOT_PUBLISHABLE: &str = datumesh_http::publish::LICENCE_NOT_PUBLISHABLE;
 
-/// The licence word of one's own rows that are given to nobody (provisional). It is restricted (SPEC 8.5), and the one
+/// The licence word of one's own rows that are given to nobody. It is restricted (SPEC 8.5), and the one
 /// restricted licence under which a row may be recorded in one's own home; every way out refuses it.
 pub const PRIVATE_LICENCE: &str = datumesh_http::publish::PRIVATE_LICENCE;
 
@@ -206,7 +206,7 @@ pub(crate) fn not_publishable(licence: &str) -> Error {
         return Error::Client {
             code: NOT_PUBLISHABLE.into(),
             detail: format!(
-                "{licence}: these rows, and every figure over them, are private: they are never published or exported"
+                "{licence}: these rows, and every figure over them, are private and are never published or exported"
             ),
         };
     }

@@ -1,4 +1,4 @@
-//! Rows of one's own under `LicenseRef-private` (BRIEF-private-licence.md, planner's note 31-02). Written before the
+//! Rows of one's own under the licence word `private` (BRIEF-private-licence.md, note 31-02). Written before the
 //! source: the one word may be recorded at home (`publish`, `import-table --publish`, the MCP tool `publish`), answered
 //! at home (`get`, the home's door), and used by a formula only after `licence accept`; every other restricted licence
 //! stays refused at home; and no way out takes it: `export`, `root`, `publish --to`, `publish_public`,
@@ -43,7 +43,7 @@ use tools::{everything, is_error, jcs, q, structured, tool, write_key};
 use whatif_stub::{DocMode, WhatifStub};
 
 const CODE: &str = "E_LICENCE_NOT_PUBLISHABLE";
-const PRIVATE: &str = "LicenseRef-private";
+const PRIVATE: &str = "private";
 const DERIVATION: &str = "LicenseRef-datumesh-local-derivation";
 const OPEN: &str = "CC0-1.0";
 /// A restricted licence of the publisher's own: an https URL.
@@ -103,11 +103,21 @@ fn held(dir: &TempDir, call: &str) -> Option<(String, String)> {
     Some((s(rc, "value"), s(rc, "licence")))
 }
 
+/// Whether `text` names `word` as the licence: the private word begins its message (`private: ...`), since the word is
+/// a common one; any other word is looked for as it is.
+fn names(text: &str, word: &str) -> bool {
+    if word == PRIVATE {
+        text.contains(&format!("{word}: "))
+    } else {
+        text.contains(word)
+    }
+}
+
 fn refused(what: &str, got: &(i32, String, String), word: &str) {
     let (code, out, err) = got;
     assert_ne!(*code, 0, "{what} is refused\nstdout: {out}");
     assert!(err.contains(CODE), "{what}: the code: {err}");
-    assert!(err.contains(word), "{what}: the word {word}: {err}");
+    assert!(names(err, word), "{what}: the word {word}: {err}");
 }
 
 /// A home with `local/lvl` and a row of it under `licence`; with `figure`, the formula `local/dbl` over it with its
@@ -221,7 +231,7 @@ fn the_mcp_publish_records_a_private_row_and_get_answers_it_with_the_licence() {
 
 #[test]
 fn every_other_restricted_licence_is_refused_at_home_and_nothing_is_recorded() {
-    for licence in [OWN_TERMS, "LicenseRef-other", "LicenseRef-private-extra", DERIVATION] {
+    for licence in ["Private", "private-extra", "LicenseRef-private", OWN_TERMS, DERIVATION] {
         let up = upstream();
         let dir = fresh_home(&[(HOST, &up.origin)]);
         define_lvl(&dir);
@@ -268,7 +278,7 @@ fn a_formula_over_private_rows_is_refused_before_the_acceptance_and_answered_aft
     assert_eq!(put(&dir, PRIVATE).0, 0);
     let (code, out, err) = cli(&dir, &["get", FIGURE]);
     assert!(held(&dir, FIGURE).is_none(), "refused before the acceptance: {code}\n{out}\n{err}");
-    assert!(format!("{out}{err}").contains(PRIVATE), "the word is named: {out}{err}");
+    assert!(format!("{out}{err}").contains(&format!("accept '{PRIVATE}'")), "the word is named: {out}{err}");
     ok(&dir, &["licence", "accept", PRIVATE]);
     assert_eq!(held(&dir, FIGURE), Some(("2".to_string(), PRIVATE.to_string())));
     // The row itself was never in question.
@@ -346,7 +356,7 @@ fn every_way_out_is_refused(w: &W, names: &[&str]) {
     let v = tool(&mcp(w), "publish_public", &args);
     assert!(is_error(&v), "publish_public: {}", jcs(&v));
     assert_eq!(s(structured(&v), "error"), CODE, "{}", jcs(structured(&v)));
-    assert!(everything(&v).contains(PRIVATE), "{}", everything(&v));
+    assert!(names(&everything(&v), PRIVATE), "{}", everything(&v));
     assert!(w.stub.posts().is_empty(), "nothing is sent: {:?}", w.stub.posts());
 }
 
@@ -505,6 +515,15 @@ fn publish_to_folder_refuses_a_private_row_and_makes_no_folder_and_no_key() {
         refused("publish --to-folder", &got, PRIVATE);
         f.nothing_made();
     }
+}
+
+#[test]
+fn publish_to_folder_refuses_the_derivation_word_and_makes_no_folder_and_no_key() {
+    let f = Folder::new("pr-folder-0");
+    let got = f.publish(&folder_lines(&[DERIVATION, OPEN]));
+    assert_eq!(got.0, 1, "refused: {got:?}");
+    refused("publish --to-folder", &got, DERIVATION);
+    f.nothing_made();
 }
 
 #[test]

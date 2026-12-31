@@ -141,11 +141,14 @@ pub(crate) fn publish_to_folder(
     for (l, at) in lines.iter_mut().zip(&places) {
         unread.take(l, || at.clone()).map_err(|e| Error::Request(format!("{at}: {e}")))?;
     }
-    // A folder is for others: a private row is refused before a key is made or the folder is looked at.
-    let private = |l: &Value| l.get("licence").and_then(Value::as_str) == Some(crate::acceptance::PRIVATE_LICENCE);
-    if let Some((_, at)) = lines.iter().zip(&places).find(|(l, _)| private(l)) {
-        writeln!(err, "{at}: a private row").map_err(|e| Error::Request(e.to_string()))?;
-        return Err(crate::acceptance::not_publishable(crate::acceptance::PRIVATE_LICENCE));
+    // A folder is for others: a private row, or a result over several restricted licences, is refused before a key is made or
+    // the folder is looked at. A publisher's own rows under its own restricted terms are its own to give out.
+    for (l, at) in lines.iter().zip(&places) {
+        let licence = l.get("licence").and_then(Value::as_str).unwrap_or("");
+        if [crate::acceptance::PRIVATE_LICENCE, crate::acceptance::LOCAL_DERIVATION_LICENCE].contains(&licence) {
+            writeln!(err, "{at}: under {licence}").map_err(|e| Error::Request(e.to_string()))?;
+            return Err(crate::acceptance::not_publishable(licence));
+        }
     }
     // Without --own, every cell line says where its data came from (a relay's `source`); checked before a key is made.
     if !own {
